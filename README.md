@@ -1333,6 +1333,17 @@ to carry is not added, or the tab would fill with history), and sorts newest fir
 moved, it returns the same array, so the list does not re-render.
 `launcher/conversations-recency-check.mjs` runs the patched memo out of the served bundle.
 
+## A time on every reply
+
+The VS Code extension stamps each prompt and each response with its time. CloudCLI has every
+message's timestamp, but shows it only on a message that is not grouped with the row before
+it, and a reply that follows a tool call always is. So most replies had no time at all. Patch 21
+shows the time in every reply's footer, beside the model label. Tool rows have no footer, and
+the extension stamps none either. A time that is not today's has its date in front ("Nov 23,
+3:42:15 PM"), with the year only when it is another year's. The user-message and reply times
+also carry the full date on hover.
+`node launcher/reply-times-check.mjs <package dir>` reads the served bundle.
+
 ## The agent map
 
 Upstream shows running background work as a strip of purple chips at the top of the transcript,

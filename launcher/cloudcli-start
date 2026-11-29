@@ -1076,6 +1076,45 @@ elif len(um) == 1:
 else:
     missing.append('header sync (%d matches)' % len(um))
 
+# (21) A time on every reply, as the VS Code extension stamps each prompt and
+# each response. Upstream shows a message's time only when it is not "grouped"
+# with the row before it, and every reply after a tool call is grouped, so most
+# replies had none. The time now shows wherever the reply's footer does (every
+# reply with text; a tool row has no footer, and the extension stamps none
+# either), and the user-message and reply times carry the full date on hover,
+# since a bare clock time does not say which day; a time that is not today's
+# says its date in front as well. Scoped to the message
+# component: from its formatted time to the end of its footer.
+TIME = re.compile(r'(\w+)=\w+\.useMemo\(\(\)=>new Date\((\w+)\.timestamp\)\.toLocaleTimeString\(\),\[\2\.timestamp\]\)')
+tm = TIME.findall(s)
+if '_kitStamp' in s:
+    missing.append('reply times (already in place)')
+elif len(tm) == 1:
+    when, msg = tm[0]
+    t0 = TIME.search(s).end()
+    FOOT = re.compile(r'!\w+&&(\w+)\.jsx\("span",\{children:%s\}\)\]\}\)' % re.escape(when))
+    fm = FOOT.search(s, t0)
+    region = s[t0:fm.end()] if fm and fm.start() - t0 < 60000 else ''
+    span = re.compile(r'(\w+)\.jsx\("span",\{children:%s\}\)' % re.escape(when))
+    if region and len(FOOT.findall(region)) == 1 and len(span.findall(region)) >= 2:
+        stamped = FOOT.sub(lambda m: '%s.jsx("span",{children:%s})]})' % (m.group(1), when), region, count=1)
+        stamped = span.sub(lambda m: '%s.jsx("span",{title:new Date(%s.timestamp).toLocaleString()/*_kitStamp*/,children:%s})'
+                           % (m.group(1), msg, when), stamped)
+        # And the date in front when it is not today's ("Nov 23, 3:42:15 PM"),
+        # with the year only when it is not this year's.
+        day = ('((_d,_n)=>_d.toDateString()===_n.toDateString()?_d.toLocaleTimeString()'
+               ':_d.toLocaleDateString(void 0,{month:"short",day:"numeric",'
+               '..._d.getFullYear()===_n.getFullYear()?{}:{year:"numeric"}})+", "+_d.toLocaleTimeString())'
+               '(new Date(%s.timestamp),new Date())/*_kitDay*/' % msg)
+        tmatch = TIME.search(s)
+        head = s[tmatch.start():t0].replace('new Date(%s.timestamp).toLocaleTimeString()' % msg, day, 1)
+        s = s[:tmatch.start()] + head + stamped + s[fm.end():]
+        applied.append('reply times')
+    else:
+        missing.append('reply times (footer: %d)' % (len(FOOT.findall(region)) if region else 0))
+else:
+    missing.append('reply times (%d formatted times)' % len(tm))
+
 # (14) Which checkout a new session runs in, in the panel that asks the rest of
 # it. A new conversation opens with the provider/model card at the top of the
 # transcript -- present only until the first message -- which is where this
