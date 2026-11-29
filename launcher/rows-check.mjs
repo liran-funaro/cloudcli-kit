@@ -44,16 +44,17 @@ if (!src.includes('const _kitDone=') && sessionsModule.includes('compact_boundar
       { kind: 'text', role: 'assistant', content: 'Waiting (old)', wait: { phase: 'holding' } },
       { kind: 'text', role: 'assistant', content: 'Waiting (new)', wait: { phase: 'started' } },
     ]);
-    assert.deepEqual(w.map((r) => r.content), ['Waiting (new)']);
-    assert.ok(w[0].wait, 'the row must carry its wait');
+    // What is being waited on, and for how long, is the agents pill's (patch 26):
+    // a live wait row is never drawn, old or new.
+    assert.deepEqual(w.map((r) => r.content), [], 'live wait rows are the pill\'s now');
     w = waitRun([
-      { kind: 'text', role: 'assistant', content: 'Done waiting', wait: { phase: 'done' } },
+      { kind: 'text', role: 'assistant', content: 'Done waiting', wait: { phase: 'reported' } },
       { kind: 'text', role: 'assistant', content: 'Waiting now', wait: { phase: 'holding', tasks: [{ task_type: 'local_bash' }] } },
       { kind: 'text', role: 'assistant', content: 'hello' },
     ]);
-    assert.deepEqual(w.map((r) => r.content), ['Done waiting', 'Waiting now', 'hello']);
-    assert.equal(w[1].wait.tasks.length, 1);
-    assert.equal(w[2].fellThrough, 'text');
+    assert.deepEqual(w.map((r) => r.content), ['Done waiting', 'hello'], 'how a wait ended stays in the transcript');
+    assert.ok(w[0].wait, 'and carries its wait');
+    assert.equal(w[1].fellThrough, 'text');
     assert.ok(src.includes('className:"kit-row kit-wait"'), 'wait rows: renderer branch missing');
     console.log('rows: upstream draws compaction; the kit wait rows checked');
     process.exit(0);
@@ -181,17 +182,17 @@ assert.equal(out.length, 1);
 assert.equal(out[0].compact.phase, 'done');
 assert.equal(out[0].compactSummary, 'Orphan summary');
 
-// 6. only the newest live wait row is drawn; a finished one stays
+// 6. live wait rows are the agents pill's (patch 26); how a wait ended stays
 out = run([
   { kind: 'text', role: 'assistant', content: 'Waiting (old)', wait: { phase: 'holding' } },
   { kind: 'text', role: 'assistant', content: 'Waiting (new)', wait: { phase: 'started' } },
 ]);
-assert.deepEqual(out.map((r) => r.content), ['Waiting (new)']);
+assert.deepEqual(out.map((r) => r.content), []);
 out = run([
-  { kind: 'text', role: 'assistant', content: 'Done waiting', wait: { phase: 'done' } },
+  { kind: 'text', role: 'assistant', content: 'Done waiting', wait: { phase: 'reported' } },
   { kind: 'text', role: 'assistant', content: 'Waiting now', wait: { phase: 'holding' } },
 ]);
-assert.deepEqual(out.map((r) => r.content), ['Done waiting', 'Waiting now']);
+assert.deepEqual(out.map((r) => r.content), ['Done waiting']);
 
 // 7. ordinary rows still reach upstream's switch, and subagent rows never do
 out = run([

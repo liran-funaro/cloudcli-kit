@@ -107,4 +107,31 @@ map = readAgentMap(where, { running: true, taskIds: new Set() });
 assert.equal(map.tasks.find((x) => x.id === 'b2').status, 'stopped', 'a job the tracker dropped is not running');
 assert.equal(map.tasks.find((x) => x.id === 'b2').stoppable, false, 'and offers no Stop');
 assert.deepEqual(readTaskOutput(where, 'b2', false), { text: '', size: 0, truncated: false, missing: true });
+
+// A Monitor names its task `taskId`, not `backgroundTaskId`, and carries its own
+// deadline. Missing it left a session waiting on a Monitor with no pill at all.
+fs.appendFileSync(transcript,
+  assistant(50, 'claude-main', [{ type: 'tool_use', id: 'tu_mon', name: 'Monitor',
+    input: { description: 'CI checks', timeout_ms: 1800000, command: 'gh pr checks' } }], usage(3100))
+  + result(51, 'tu_mon', 'Monitor started (task m1, expires in 30m unless the source ends first)',
+    { toolUseResult: { taskId: 'm1', timeoutMs: 1800000, persistent: false } }));
+const until = Date.parse(t(52)) + 20 * 60000;
+map = readAgentMap(where, { running: true, taskIds: new Set(['m1', 'x9']), hold: { since: Date.parse(t(52)), until },
+  tasks: [{ taskId: 'm1', taskType: 'monitor', description: 'CI checks', toolUseId: 'tu_mon' },
+    { taskId: 'x9', taskType: 'local_workflow', description: 'Work no transcript line names', startedAt: 7 },
+    { taskId: 'a9', taskType: 'local_agent', description: 'an agent' }] }, Date.parse(t(53)));
+const mon = map.tasks.find((x) => x.id === 'm1');
+assert.deepEqual([mon.type, mon.status, mon.name], ['monitor', 'running', 'CI checks'], 'a Monitor is a job');
+assert.equal(mon.expiresAt - mon.startedAt, 1800000, 'and says when it expires');
+assert.deepEqual(map.tasks.filter((x) => x.id === 'x9').map((x) => [x.type, x.status, x.name, x.stoppable]),
+  [['workflow', 'running', 'Work no transcript line names', true]], 'whatever the tracker holds is listed, even unparsed');
+assert.ok(!map.tasks.some((x) => x.id === 'a9'), 'an agent task is drawn as an agent, not as a job');
+assert.deepEqual(map.hold, { since: Date.parse(t(52)), until }, 'the hold the process is under');
+assert.equal(readAgentMap(where, { running: false, hold: { since: 1, until } }, Date.parse(t(53))).hold, null, 'no run, no hold');
+assert.equal(readAgentMap(where, { running: true, hold: { since: 1, until } }, until + 1).hold, null, 'a hold past its end is over');
+const persistent = path.join(root, 'p.jsonl');
+fs.writeFileSync(persistent, assistant(1, 'm', [{ type: 'tool_use', id: 'tu_p', name: 'Monitor', input: { description: 'forever', persistent: true } }])
+  + result(2, 'tu_p', 'Monitor started', { toolUseResult: { taskId: 'p1', timeoutMs: 3600000, persistent: true } }));
+assert.equal(readAgentMap({ transcript: persistent, subagentDir: root }, { running: true, taskIds: new Set(['p1']) }).tasks[0].expiresAt, null,
+  'a persistent Monitor has no expiry');
 console.log('agent map: all checks passed');

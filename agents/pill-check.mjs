@@ -21,6 +21,7 @@ const min = 60 * 1000;
 const busy = {
   now,
   main: { model: 'claude-main', contextTokens: 120000, running: true },
+  hold: { since: now - min, until: now + 24 * min },
   agents: [
     { id: 'done', parentId: 'main', name: 'Finished agent', status: 'completed', startedAt: now - 9 * min, endedAt: now - 8 * min, toolCalls: 3 },
     { id: 'bad', parentId: 'main', name: 'Failed agent', status: 'failed', startedAt: now - 7 * min, endedAt: now - 6 * min, toolCalls: 1 },
@@ -30,7 +31,7 @@ const busy = {
   tasks: [
     { id: 'old', name: 'Old build', type: 'shell', status: 'completed', startedAt: now - 40 * min, endedAt: now - 30 * min },
     { id: 'fresh', name: 'Fresh build', type: 'shell', status: 'completed', startedAt: now - 6 * min, endedAt: now - 5 * min },
-    { id: 'live', name: 'npm run watch', type: 'shell', status: 'running', startedAt: now - 3 * min, stoppable: true },
+    { id: 'live', name: 'npm run watch', type: 'monitor', status: 'running', startedAt: now - 3 * min, stoppable: true, expiresAt: now + 12 * min },
   ],
 };
 
@@ -66,7 +67,8 @@ assert.notEqual(window.getComputedStyle(document.getElementById('export')).displ
 const pill = document.querySelector('.kit-ag-pill');
 assert.ok(pill, 'the pill is drawn');
 assert.equal(pill.previousElementSibling?.id, 'tokens', 'beside the token-count pill');
-assert.equal(pill.textContent, '2 agents · 1 job', 'while work runs, it counts what runs');
+assert.equal(pill.textContent, '2 agents · 1 job · 24m left', 'while work runs, it counts what runs, and how long the process is held');
+assert.match(pill.title, /held open until .*let go/, 'and says what happens then');
 assert.ok(pill.querySelector('.kit-ag-dot.run'), 'and its dot is green');
 
 pill.click();
@@ -78,6 +80,10 @@ const names = [...panel.querySelectorAll('.kit-ag-name')].map((e) => e.textConte
 assert.deepEqual(names, ['Main session', 'Working agent', 'Nested agent', 'Failed agent', 'Finished agent', 'npm run watch', 'Fresh build'],
   'working agents first with their children, then failed, then finished; a job 30 minutes old has left');
 
+assert.match(panel.querySelector('.kit-ag-hold')?.textContent ?? '', /^Held open for background work · 24m left, until /,
+  'the panel says how long the process is held');
+assert.ok([...panel.querySelectorAll('.kit-ag-row')].some((r) => r.textContent.includes('npm run watch') && r.textContent.includes('ends in 12m')),
+  "a monitor's row says when it expires");
 const stops = [...panel.querySelectorAll('.kit-ag-stop')];
 assert.equal(stops.length, 2, 'a ✕ on the working agent and the running job, and nothing else');
 stops[1].click();
@@ -102,13 +108,46 @@ await settle();
 assert.equal(document.querySelector('.kit-ag-pill')?.previousElementSibling?.id, 'tokens', 'put back after a re-render');
 
 // Idle: nothing runs, so the pill says how many agents the session had.
-map = { ...busy, main: { ...busy.main, running: false },
+map = { ...busy, hold: null, main: { ...busy.main, running: false },
   agents: busy.agents.map((a) => ({ ...a, status: a.status === 'running' ? 'completed' : a.status, endedAt: a.endedAt ?? now })),
   tasks: busy.tasks.filter((t) => t.status !== 'running') };
 await window.eval('new Promise((r) => setTimeout(r, 3100))');
 const idle = document.querySelector('.kit-ag-pill');
 assert.equal(idle.textContent, '4 agents');
 assert.ok(idle.querySelector('.kit-ag-dot.fail'), 'idle with a failed agent: red');
+
+// No hold (the turn is still going), but a monitor with a deadline: the pill says when it ends.
+map = { ...busy, hold: null, agents: [] };
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+assert.equal(document.querySelector('.kit-ag-pill').textContent, '1 job · ends in 12m');
+
+// Switching sessions. React re-renders on navigation, which is when the switch is
+// noticed: the last session's pill goes at once, not at the next poll.
+const other = { ...busy, hold: null, agents: [busy.agents[0]], tasks: [] };
+const later = () => { let open; const p = new Promise((r) => { open = r; }); return [p, open]; };
+const reply = (m) => ({ ok: true, json: async () => m });
+const navigate = async (to) => { window.history.pushState({}, '', to); document.body.append(document.createElement('i')); await settle(); };
+let [s2ready, s2go] = later();
+window.fetch = async (url) => (String(url).endsWith('/s2') ? (await s2ready, reply(other)) : reply(map));
+await navigate('/session/s2');
+assert.equal(document.querySelector('.kit-ag-pill').style.display, 'none', "the last session's pill is gone before the new map arrives");
+s2go();
+await settle();
+assert.equal(document.querySelector('.kit-ag-pill').textContent, '1 agent', "then the new session's pill");
+
+// An answer that arrives for a session already left behind is dropped.
+const [s1ready, s1go] = later();
+window.fetch = async (url) => (String(url).endsWith('/s1') ? (await s1ready, reply(busy)) : reply(other));
+await navigate('/session/s1'); // its poll is still out ...
+await navigate('/session/s2'); // ... when this one is answered
+s1go();
+await settle();
+assert.equal(document.querySelector('.kit-ag-pill').textContent, '1 agent', 'a late answer for another session is dropped');
+
+// A failed poll (a restart, a transcript not indexed yet) keeps what was last read.
+window.fetch = async () => { throw new Error('connection refused'); };
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+assert.equal(document.querySelector('.kit-ag-pill').textContent, '1 agent', 'a failed poll does not take the pill away');
 console.log('agent pill: all checks passed');
 // The script polls forever, as a page does: end here rather than tear the page down under it.
 process.exit(0);

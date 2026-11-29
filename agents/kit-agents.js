@@ -149,7 +149,10 @@ export function applyLine(state, entry) {
     const resultText = textOf(block.content);
     const done = state.activity.find((a) => a.kind === 'tool' && a.id === id);
     if (done && block.is_error) done.error = true;
-    const bgId = entry.toolUseResult?.backgroundTaskId;
+    // A background Bash names its task `backgroundTaskId`; a Monitor names it
+    // `taskId`, with its own deadline beside it.
+    const launched = entry.toolUseResult && typeof entry.toolUseResult === 'object' ? entry.toolUseResult : {};
+    const bgId = launched.backgroundTaskId ?? launched.taskId;
     const tool = state.tools.get(id);
     if (bgId && tool) {
       const task = state.tasks.get(bgId) ?? {
@@ -158,6 +161,7 @@ export function applyLine(state, entry) {
         startedAt: ms(tool.ts), endedAt: null, status: null, outputFile: null, summary: null,
       };
       task.outputFile ??= resultText.match(OUTPUT_AT)?.[1] ?? null;
+      if (Number(launched.timeoutMs) > 0 && launched.persistent !== true) task.timeoutMs = Number(launched.timeoutMs);
       state.tasks.set(bgId, task);
     }
     const call = state.agentCalls.get(id);
@@ -205,11 +209,13 @@ class Reader {
 const readers = new Map();
 function stateOf(file) {
   let r = readers.get(file);
-  if (!r) {
+  if (r) {
+    readers.delete(file); // least recently used goes first: re-insert on every use
+  } else {
     if (readers.size >= MAX_READERS) readers.delete(readers.keys().next().value);
     r = new Reader(file);
-    readers.set(file, r);
   }
+  readers.set(file, r);
   return r.read();
 }
 
@@ -225,7 +231,8 @@ const readMeta = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8
  * in claudecodeui#1656) is otherwise `running` forever while the session lives.
  * Foreground agents run inside the turn, so they run while the run is up.
  */
-const NOT_LIVE = { running: false, taskIds: new Set(), toolUseIds: new Set() };
+const NOT_LIVE = { running: false, taskIds: new Set(), toolUseIds: new Set(), tasks: [], hold: null };
+const LIVE_TYPE = { local_bash: 'shell', monitor: 'monitor', local_monitor: 'monitor', local_workflow: 'workflow' };
 export function readAgentMap({ transcript, subagentDir }, live = NOT_LIVE, now = Date.now()) {
   live = { ...NOT_LIVE, ...live };
   const main = stateOf(transcript);
@@ -276,11 +283,28 @@ export function readAgentMap({ transcript, subagentDir }, live = NOT_LIVE, now =
         startedAt: t.startedAt, endedAt: t.endedAt ?? (status === 'running' ? null : t.startedAt),
         hasOutput: Boolean(t.outputFile),
         stoppable: status === 'running',
+        expiresAt: status === 'running' && t.timeoutMs && t.startedAt ? t.startedAt + t.timeoutMs : null,
       });
     }
   }
+  // Whatever the tracker holds that the transcript did not show (a tool this
+  // reader does not know, a line not yet flushed) still runs, so it is listed:
+  // a job that runs must never leave the pill.
+  const listed = new Set(tasks.map((t) => t.id));
+  for (const t of live.tasks) {
+    if (listed.has(t.taskId) || t.taskType === 'local_agent') continue;
+    tasks.push({
+      id: t.taskId, name: clip(t.description) || t.taskType || t.taskId, type: LIVE_TYPE[t.taskType] ?? t.taskType ?? 'task',
+      status: 'running', summary: null, startedAt: t.startedAt ?? null, endedAt: null,
+      hasOutput: false, stoppable: true, expiresAt: null,
+    });
+  }
+  // How long the process is held open for background work. When it runs out
+  // the CLI is let go and the work with it: the pill counts down to it.
+  const hold = live.running && live.hold && live.hold.until > now ? { since: live.hold.since, until: live.hold.until } : null;
   return {
     now,
+    hold,
     main: { model: main.model, contextTokens: main.contextTokens, running: live.running },
     agents: agents.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
     tasks: tasks.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
@@ -327,14 +351,28 @@ export function readAgentActivity({ transcript, subagentDir }, agentId) {
 }
 
 /** The routes, given how to find a session's files, what its live run knows, and how to stop a task. */
+// Why a session's map could not be read, said once per change: the pill keeps
+// its last map through a failure, so the journal is where one shows.
+const lastOutcome = new Map();
+function note(sessionId, outcome) {
+  if (lastOutcome.get(sessionId) === outcome) return;
+  if (lastOutcome.size > 500) lastOutcome.clear();
+  if (outcome !== 'ok' || lastOutcome.has(sessionId)) console.log(`[KIT] agent map ${sessionId}: ${outcome}`);
+  lastOutcome.set(sessionId, outcome);
+}
+
 export function createKitAgentsRoutes({ locate, liveOf, stopTask }) {
   const router = express.Router();
   const withSession = (handler) => (req, res) => {
+    const id = req.params.sessionId;
     try {
-      const where = locate(req.params.sessionId);
-      if (!where) return res.status(404).json({ error: 'no transcript for this session' });
-      return handler(req, res, where);
+      const where = locate(id);
+      if (!where) { note(id, 'no transcript for this session'); return res.status(404).json({ error: 'no transcript for this session' }); }
+      const out = handler(req, res, where);
+      if (req.method === 'GET' && req.path === `/${id}`) note(id, 'ok');
+      return out;
     } catch (error) {
+      note(id, `failed: ${error?.message || error}`);
       return res.status(500).json({ error: error?.message || String(error) });
     }
   };
@@ -385,6 +423,7 @@ export async function kitAgentsRoutes() {
     const running = [...keys].some((k) => runtime.getClaudeSDKSessionStartTime?.(k));
     const taskIds = new Set();
     const toolUseIds = new Set();
+    const tasks = [];
     const byTask = new Map();     // taskId -> { key, taskId }: what a stop names
     const byToolUse = new Map();  // launching call -> the same
     for (const entry of runtime.listClaudeSDKBackgroundWork?.() ?? []) {
@@ -392,11 +431,13 @@ export async function kitAgentsRoutes() {
       for (const t of entry.tasks) {
         const target = { key: entry.sessionId, taskId: t.taskId };
         taskIds.add(t.taskId);
+        tasks.push(t);
         byTask.set(t.taskId, target);
         if (t.toolUseId) { toolUseIds.add(t.toolUseId); byToolUse.set(t.toolUseId, target); }
       }
     }
-    return { running: running || taskIds.size > 0, taskIds, toolUseIds, byTask, byToolUse };
+    const hold = [...keys].map((k) => runtime.kitHolds?.get(k)).find(Boolean) ?? null;
+    return { running: running || taskIds.size > 0, taskIds, toolUseIds, tasks, hold, byTask, byToolUse };
   };
   return createKitAgentsRoutes({ locate, liveOf, stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
 }

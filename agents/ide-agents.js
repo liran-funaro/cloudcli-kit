@@ -54,6 +54,7 @@
 .kit-ag-stop:hover{color:#ef4444;background:hsl(var(--accent))}
 .kit-ag-bar .kit-ag-stop.big{border:1px solid #ef4444;color:#ef4444;padding:2px 10px}
 .kit-ag-note{padding:6px 12px;color:#ef4444;font-size:12px}
+.kit-ag-hold{padding:6px 12px;font-size:12px;color:hsl(var(--muted-foreground));border-bottom:1px solid hsl(var(--border))}
 /* The map replaces upstream's background-tasks strip (the purple chips at the top
    of the transcript); the export menu beside it stays. */
 .chat-messages-pane > div.sticky > div:first-child > [role="status"]{display:none!important}`;
@@ -65,8 +66,8 @@
     return e;
   };
   const token = () => { try { return localStorage.getItem('auth-token'); } catch { return null; } };
-  const api = async (path, options = {}) => {
-    const res = await fetch(`/api/kit/agents/${encodeURIComponent(state.sessionId)}${path}`, {
+  const api = async (path, options = {}, sessionId = state.sessionId) => {
+    const res = await fetch(`/api/kit/agents/${encodeURIComponent(sessionId)}${path}`, {
       ...options,
       headers: token() ? { Authorization: `Bearer ${token()}` } : {},
     });
@@ -107,6 +108,15 @@
     if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
     return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   };
+  // Time left until a deadline, on the server's clock (the map's `now`).
+  const left = (until, m) => dur(m.now, until).replace(/ 0s$/, '');
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  /** What the pill says about time while work runs: the hold first, since it ends the work. */
+  function deadline(m, active) {
+    if (m.hold) return { text: `${left(m.hold.until, m)} left`, title: `held open until ${clock(m.hold.until)}; then the CLI is let go, and its background work with it` };
+    const soon = active.map((t) => t.expiresAt).filter(Boolean).sort((a, b) => a - b)[0];
+    return soon ? { text: `ends in ${left(soon, m)}`, title: `a monitor expires at ${clock(soon)}` } : null;
+  }
   const toks = (n) => (n == null ? '' : n >= 1000 ? `${Math.round(n / 1000)}k ctx` : `${n} ctx`);
   const shortModel = (m) => (m ? String(m).replace(/^claude-/, '').replace(/^(aws|bedrock)\//, '') : '');
   const dotClass = (status) => `kit-ag-dot${status === 'running' ? ' run' : status === 'failed' ? ' fail' : ''}`;
@@ -169,8 +179,9 @@
       ? [workingAgents && plural(workingAgents, 'agent'), j.active.length && plural(j.active.length, 'job')].filter(Boolean).join(' · ')
       : agents.length ? plural(agents.length, 'agent') : plural(j.recent.length, 'finished job');
     const failed = agents.some((a) => a.status === 'failed') && !running;
-    p.title = running ? 'Agents or jobs are working · click for the agent map' : 'Click for the agent map';
-    p.replaceChildren(el('span', dotClass(running ? 'running' : failed ? 'failed' : 'done')), el('span', null, label));
+    const due = running ? deadline(m, j.active) : null;
+    p.title = running ? `Agents or jobs are working${due ? ` · ${due.title}` : ''} · click for the agent map` : 'Click for the agent map';
+    p.replaceChildren(el('span', dotClass(running ? 'running' : failed ? 'failed' : 'done')), el('span', null, due ? `${label} · ${due.text}` : label));
   }
 
   // ------------------------------------------------------------- the panel
@@ -203,6 +214,10 @@
     const m = state.map;
     const out = [header('Agents and background jobs')];
     if (state.notice) { out.push(el('div', 'kit-ag-note', state.notice)); state.notice = null; }
+    if (m?.hold) {
+      out.push(el('div', 'kit-ag-hold', `Held open for background work · ${left(m.hold.until, m)} left, until ${clock(m.hold.until)}. `
+        + 'Then the CLI is let go, and anything still running with it.'));
+    }
     const j = m ? jobs(m) : { active: [], recent: [] };
     if (!m || (!m.agents.length && !j.active.length && !j.recent.length)) {
       out.push(el('div', 'kit-ag-empty', 'No agents or background jobs in this session.'));
@@ -244,6 +259,7 @@
       row.title = t.summary || t.name;
       row.append(el('span', dotClass(t.status)), el('span', 'kit-ag-name', t.name || t.id),
         el('span', 'kit-ag-meta', t.type), el('span', 'kit-ag-meta', dur(t.startedAt, t.status === 'running' ? null : t.endedAt)));
+      if (t.expiresAt) row.append(el('span', 'kit-ag-meta', `ends in ${left(t.expiresAt, m)}`));
       if (t.stoppable) row.append(stopButton('task', t));
       row.addEventListener('click', () => { state.view = { kind: 'task', id: t.id, name: t.name, full: false }; render(); });
       return row;
@@ -342,22 +358,34 @@
     if (state.open && panel && !panel.contains(e.target) && !e.target.closest?.('.kit-ag-pill')) close();
   }, true);
   window.addEventListener('resize', place);
+  window.addEventListener('popstate', () => tick());
 
   // ------------------------------------------------------------- polling
   const sessionFromUrl = () => location.pathname.match(/\/session\/([^/?#]+)/)?.[1] ?? null;
+  // One poll at a time per session: a first read of a large transcript can
+  // outlast the interval, and a second request would only race the first.
+  let inflight = null;
   async function tick() {
     const id = sessionFromUrl();
     if (id !== state.sessionId) {
+      // Another session: the last one's map goes at once, not at the next poll.
       state.sessionId = id;
       state.map = null;
       close();
+      drawPill();
     }
-    if (state.sessionId && document.visibilityState === 'visible' && token()) {
+    if (id && inflight !== id && document.visibilityState === 'visible' && token()) {
+      inflight = id;
       try {
-        state.map = await api('');
+        const map = await api('', {}, id);
+        if (id === state.sessionId) state.map = map;
       } catch {
-        state.map = null;
+        // A failed poll keeps what was last read: a server restart, or a session
+        // whose transcript is not indexed yet, is not "no agents".
+      } finally {
+        if (inflight === id) inflight = null;
       }
+      if (id !== state.sessionId) return; // answered for a session no longer shown
       if (state.open && !state.view) render();
     }
     drawPill();
@@ -371,6 +399,8 @@
   // The composer row re-renders often: put the pill back beside the token pill
   // whenever it has lost its place.
   new MutationObserver(() => {
+    // Navigation re-renders the page before the next poll: notice a switch here.
+    if (sessionFromUrl() !== state.sessionId) { tick(); return; }
     if (!state.map) return;
     const p = document.querySelector('.chat-composer-shell .kit-ag-pill');
     const shell = document.querySelector('.chat-composer-shell');

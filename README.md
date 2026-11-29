@@ -680,7 +680,9 @@ a gap of 0 to 187 minutes, then a human typing *continue* and getting
 Three things were wrong, so patch 10 is three things.
 
 **The wait is drawn.** The hold, the report-back, and the expiry each become an ordinary
-assistant row, so the transcript says what the session is doing:
+assistant row, so the transcript says what the session is doing. Since the agent map, the two
+live rows (what is running, and the countdown) are drawn by its pill instead, and the browser
+drops them; the server still sends them, so an unpatched bundle reads them as sentences:
 
 ```
 ● Running in the background · errors in deploy.log                        3m 12s
@@ -1352,6 +1354,21 @@ agents the session had, with a grey dot, or red if one failed. Clicking it opens
 Click a job for its output: the last 64 KB, refreshed while it runs, or the whole file (up to
 4 MB) on request.
 
+**How long the work has.** When a turn ends with work still running, CloudCLI holds the CLI
+open for it (patch 10) until a deadline, then lets the process go, and the work with it. While
+that hold is on, the pill counts down to it ("1 job · 24m left"), and the map says until when.
+Without a hold, a Monitor's own expiry is shown instead ("ends in 12m"), and each Monitor's row
+says when it ends. The countdown used to be a "Waiting on …" row in the transcript, with "what it
+is waiting for" folded under it, and "Running in the background" before it. Those live rows are
+gone; the one line saying how a wait ended stays.
+
+**A running job never leaves the pill.** A Monitor names its task `taskId` in its tool result,
+not `backgroundTaskId` as a background shell does. The map read only the latter, so a session
+waiting on a Monitor looked idle, and the pill went away 15 minutes after the last shell job
+ended. Monitors are read now, with their deadline. And whatever the runtime's tracker still
+holds is listed even when no transcript line explains it, so a tool the reader does not know
+still shows as a running job.
+
 **Stop.** A running job or agent has a ✕ on its row and a Stop button in its view. A stop goes
 through the runtime's own `stopClaudeSDKTask`, which only counts it once the task has left the
 runtime's tracker. A task the tracker no longer holds is not running any more. That is the
@@ -1366,6 +1383,15 @@ therefore reads `stopped`, not `running`, for as long as the session lives. An `
 in the background unless it says `run_in_background: false`, as the runtime reads it. Its tool
 result is then only the launch acknowledgement, so its end comes from its notification and its
 answer from its own last message.
+
+**The pill belongs to the session on screen.** It used to notice a switch only at its next
+3-second poll, and the observer that puts it back after a re-render drew the last session's map
+in the meantime. A switch is now noticed when the page re-renders for it. The old map goes at
+once, and an answer that arrives afterwards for the session left behind is dropped. A failed
+poll (a restart, a transcript not indexed yet) keeps the last map rather than hiding the pill;
+the server says why in the journal, once per change (`[KIT] agent map <id>: …`). Only one poll
+per session is out at a time. The readers are kept least recently used first, so moving between
+sessions does not evict the transcript on screen and re-read it on the next poll.
 
 Everything is read from what Claude Code writes to disk: the session's transcript, and
 `<session>/subagents/agent-<id>.jsonl` with its `.meta.json`, which names the call that
@@ -1391,7 +1417,7 @@ script in a page shaped like the composer: where the pill goes, what it says, th
 and the 15-minute expiry, plus Stop and the hidden strip. `node agents/refresh-check.mjs
 <package dir>` drives the real runtime with a scripted CLI. It starts a background job and agent,
 ends the turn, and reads the real route as two page loads would: both see the work running. It
-then stops the job through the runtime.
+then stops the job through the runtime, and checks that both loads see the hold's deadline.
 
 ## A session runs where it lives
 

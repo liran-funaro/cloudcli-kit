@@ -105,6 +105,10 @@ for (const [label, map] of [['first load', first], ['after a refresh', second]])
   assert.deepEqual(map.agents.map((a) => [a.id, a.status, a.stoppable]), [['x1', 'running', true]], `${label}: the agent runs`);
 }
 assert.equal(first.main.running, true, 'the turn ended, but its process is held for the work');
+for (const map of [first, second]) {
+  assert.ok(map.hold && map.hold.until > map.now && map.hold.since <= map.now,
+    'and how long it is held is on every load: what the pill counts down to');
+}
 
 const stop = await fetch(`${base}/tasks/b1/stop`, { method: 'POST' });
 assert.equal(stop.status, 200, 'the job stops through the runtime');

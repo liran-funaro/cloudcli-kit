@@ -583,9 +583,10 @@ def kit_row_map(m):
         'transcriptAnchorId:%(it)s.transcriptAnchorId,'
         # the two the row is drawn from
         'compact:%(it)s.compact,wait:%(it)s.wait};'
+        # The live wait rows (what is being waited on, and for how long) are the
+        # agents pill's now (patch 26); only the line saying how a wait ended stays.
         'if(%(it)s.wait){'
-        'if((%(it)s.wait.phase==="holding"||%(it)s.wait.phase==="started")'
-        '&&%(lst)s.indexOf(%(it)s)<_kitWait)continue;'
+        'if(%(it)s.wait.phase==="holding"||%(it)s.wait.phase==="started")continue;'
         '%(out)s.push({type:"assistant",content:%(it)s.content||"",'
         'timestamp:%(it)s.timestamp,...%(ex)s});continue}'
         # Either copy of the summary, whichever order the two arrive in: a later
@@ -718,8 +719,8 @@ WAIT_MAP = re.compile(r'(for\(const (\w+) of (\w+)\)\{if\(\2\.parentToolUseId\)c
 def kit_wait_map(m):
     whole, it, lst, out, ex = m.groups()
     return ('const _kitWait=%(lst)s.findLastIndex(_x=>_x.wait);' + whole +
-            'if(%(it)s.wait){if((%(it)s.wait.phase==="holding"||%(it)s.wait.phase==="started")'
-            '&&%(lst)s.indexOf(%(it)s)<_kitWait)continue;'
+            # Live wait rows are the agents pill's now (patch 26): only the outcome stays.
+            'if(%(it)s.wait){if(%(it)s.wait.phase==="holding"||%(it)s.wait.phase==="started")continue;'
             '%(out)s.push({type:"assistant",content:%(it)s.content||"",'
             'timestamp:%(it)s.timestamp,...%(ex)s,wait:%(it)s.wait});continue}'
             ) % {'it': it, 'lst': lst, 'out': out, 'ex': ex}
@@ -1880,6 +1881,11 @@ WAIT_BLOCK = r'''
 // is torn down can only ever look like work that never reported.
 const KIT_WAIT_CEILING_MAX_MS = 60 * 60 * 1000;
 /**
+ * KIT: the holds in progress, by session key: when the process is let go if
+ * nothing reports. The agents pill (patch 26) reads it; nothing here does.
+ */
+export const kitHolds = new Map();
+/**
  * KIT: a wait, as a row. Everything it says is in `content`, so a bundle without
  * the kit's browser half reads it as the sentence it is; `wait` beside it is only
  * how the patched one draws it (a countdown, a draining bar, the task list).
@@ -2014,6 +2020,7 @@ WAIT_TIMER = r'''        idleReleaseTimer = setTimeout(() => {
                     `Background work never reported back · waited ${kitFor(Date.now() - kitHoldStartedAt)}`,
                     { phase: 'expired', ms: Date.now() - kitHoldStartedAt, tasks: kitTasks }));
                 kitHoldStartedAt = 0;
+                kitHolds.delete(capturedSessionId || sessionId);
             }
             maybeReleasePromptStream(true);
         }, kitCeilingMs());
@@ -2030,6 +2037,7 @@ WAIT_TASKS = r'''            // KIT: the CLI's own accounting of outstanding tas
                         `Background work reported back after ${kitFor(Date.now() - kitHoldStartedAt)}`,
                         { phase: 'reported', ms: Date.now() - kitHoldStartedAt }));
                     kitHoldStartedAt = 0;
+                    kitHolds.delete(capturedSessionId || sessionId);
                 }
                 else if (kitTasks.length > kitWere) {
                     // KIT: work has just been armed, and nothing said so except the
@@ -2063,6 +2071,8 @@ WAIT_HOLD = r'''                if (backgroundWorkPending || kitTasks.length) {
                     // session that stopped.
                     kitHoldStartedAt = Date.now();
                     const kitMs = kitCeilingMs();
+                    kitHolds.set(capturedSessionId || sessionId,
+                        { since: kitHoldStartedAt, until: kitHoldStartedAt + kitMs });
                     ws.send(kitWaitRow(capturedSessionId || sessionId || null,
                         kitWaitText(kitTasks, kitMs),
                         {
@@ -2115,6 +2125,7 @@ RESUME_CLOSURE = r'''        // KIT: and how a message reaches this run once its
                     kitKeptText(kitTasks),
                     { phase: 'resumed', ms: Date.now() - kitHoldStartedAt, tasks: kitTasks }));
                 kitHoldStartedAt = 0;
+                kitHolds.delete(capturedSessionId || sessionId);
             }
             console.log(`[KIT] ${sessionKey()} took a message into its held run (${text.length} chars)`);
             return new Promise((resolve) => {
@@ -2176,6 +2187,8 @@ WAIT = [
      '                // session that stopped.\n'
      '                kitHoldStartedAt = Date.now();\n'
      '                const kitMs = kitCeilingMs();\n'
+     '                kitHolds.set(capturedSessionId || sessionId,\n'
+     '                    { since: kitHoldStartedAt, until: kitHoldStartedAt + kitMs });\n'
      '                ws.send(kitWaitRow(capturedSessionId || sessionId || null,\n'
      '                    kitWaitText(kitTasks, kitMs),\n'
      '                    {\n'
