@@ -67,11 +67,54 @@ merge *plus* a vite + tsc build with two native modules.)
 | **curl and jq** | the Cost tab's report script and the Slack report command — `--no-cost` and `--no-slack` skip them |
 | **Linux, or macOS without the units** | everything is POSIX except `systemd/`, which is Linux; on macOS run the launcher directly or wrap it in a launchd plist |
 
-Written against **CloudCLI 1.37.9** and **Claude Code 2.1.328** (first written against 1.37.3). The bundle and server patches
+Written against **CloudCLI 1.37.11** and **Claude Code 2.1.332** (first written against 1.37.3). The bundle and server patches
 are anchored on text upstream chose, so a later release can move an anchor: the launcher then
 reports that patch as `MISSING`, applies the rest, and leaves the file it could not patch
 untouched — see [the anchor self-check](#the-anchor-self-check). Nothing here forks or vendors
 CloudCLI; it patches the installed package in place, on every start.
+
+## Upgrading to 1.37.11
+
+No anchor moved: every patch applies, with the same report as on 1.37.10 (frontend 21/22, the
+compaction rows standing down). One check needed fixing. `rows-check` stands in for upstream's
+row switch with a tail that named the loop's row `m`, as the minifier had. In 1.37.11 the row is
+`h` and `m` is its tool result, so the stand-in read a null. The check now takes the row, the
+list, the output and the folder's options from the bundle itself.
+
+[#1876](https://github.com/siteboon/claudecodeui/pull/1876) changes upstream's cap to
+`max(54.25rem, 80%)`, so narrow panes keep their full width. The theme's full-width rule still
+undoes it, and `theme-width-check` counts it.
+
+## Upgrading to 1.37.10
+
+One anchor moved. Pinned sessions ([#1812](https://github.com/siteboon/claudecodeui/pull/1812))
+import `sessionPinsDb` on the line patch 23 anchored its import on, so the sessions feed was left
+as upstream shipped it (`WARNING: sessions.service.js NOT patched`). The anchor now matches that
+import line whatever else it brings in.
+
+The wider layout ([#1830](https://github.com/siteboon/claudecodeui/pull/1830)) collided with the
+theme's full width. Upstream used to cap the transcript and composer with
+`max-w-[54.25rem]`, which the theme's `[class*="max-w-"]` rule undoes. #1830 moved the cap to a
+class of its own, `.chat-content-width` at 80% of the pane. That rule never matched it, so the
+chat stopped covering the pane. The theme now names that class as well, and
+`launcher/theme-width-check.mjs` fails on any `chat-*` class the shipped stylesheet caps that the
+theme leaves capped. A bubble's width inside the column (85% for yours, 95% for a reply) is not a
+column cap and stays. `~/.config/cloudcli/ide-theme.css` is seeded once and then yours, so an
+existing install takes the change with `install.sh --force` (it backs your copy up first), or
+by adding `.chat-content-width` to that rule by hand. The composer and the transcript's strip
+did not change otherwise, so the agents pill still finds the token pill and still hides the
+strip.
+
+Install into the prefix the service runs, `~/.npm-global` (`PREFIX` in the launcher). A shell
+whose npm prefix is somewhere else, `~/.local` here, installs a second copy that nothing runs,
+and the service keeps the old one:
+
+```bash
+npm install -g --prefix ~/.npm-global @cloudcli-ai/cloudcli@1.37.10
+CLOUDCLI_PATCH_ONLY=1 cloudcli-start     # every patch reported, no WARNING
+```
+
+The startup report: frontend 21/22 (the compaction rows stand down), every server patch applied.
 
 ## Upgrading to 1.37.9
 

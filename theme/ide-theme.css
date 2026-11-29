@@ -188,8 +188,12 @@ a:hover > .kit-path {
 
 /* --- layout --------------------------------------------------------------
    Upstream caps the chat column with Tailwind max-w-* (2xl 672px .. 7xl
-   1280px), wasting most of a wide display.                              */
-[class*="max-w-"] { max-width: 100% !important; }
+   1280px), wasting most of a wide display. Since 1.37.10 (claudecodeui#1830)
+   the transcript, composer and banners share .chat-content-width instead, at
+   80% of the pane; launcher/theme-width-check.mjs fails on any chat-* class
+   the shipped stylesheet caps that this rule does not undo.              */
+[class*="max-w-"],
+.chat-content-width { max-width: 100% !important; }
 
 /* --- kit rows: compaction, and waiting on background work -----------------
    Patches 9 and 10 draw two things the transcript used to drop, in the shape

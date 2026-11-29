@@ -3562,7 +3562,11 @@ if 'KIT: the repository owns the row' in s:
     print('sessions feed: already in place')
     sys.exit(0)
 
-IMPORT = "import { projectsDb, sessionsDb } from '../../../modules/database/index.js';\n"
+# 1.37.10 imports sessionPinsDb on the same line (#1812): match the line
+# whatever else it brings in.
+import re
+IMPORT = re.search(r"import \{ projectsDb,[^}]*\} from '\.\./\.\./\.\./modules/database/index\.js';\n", s)
+IMPORT = IMPORT.group(0) if IMPORT else "import { projectsDb, sessionsDb } from '../../../modules/database/index.js';\n"
 NEW_IMPORT = IMPORT + ("import { kitWorktreeIndex } from '../../../modules/projects/services/"
                        "projects-with-sessions-fetch.service.js';\n"
                        "// KIT: the repository owns the row a worktree session is shown under.\n"

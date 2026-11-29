@@ -27,9 +27,16 @@ if (!src.includes('const _kitDone=') && sessionsModule.includes('compact_boundar
     // The loop reads lookup maps and a projection cache declared above it, under
     // names the minifier picks per release. Rather than name them, retry with
     // each name the engine reports as undefined declared as an empty Map.
-    const code = loop.replace(/if\(!\w+\([^{]*$/, '') + `t.push({fellThrough:m.kind,content:m.content});}return t;`;
+    // The loop's own names, which the minifier picks per release: the row it
+    // walks, the list, the output, and the folder's two options (1.37.11 renamed
+    // the row from `m` to `h`, and `m` became the row's tool result).
+    const [, row, list] = loop.match(/for\(const (\w+) of (\w+)\)/);
+    const out = loop.match(/const \w+=(\w+)\.length,\w+=\{displayText:/)[1];
+    const [, hasRow, folded] = loop.match(/hasCompactionRow:(\w+),foldedSummaries:(\w+)/);
+    const code = loop.replace(/if\(!\w+\([^{]*$/, '')
+      + `${out}.push({fellThrough:${row}.kind,content:${row}.content});}return ${out};`;
     const stubs = new Set([fold]);
-    const build = () => new Function('e', `const t=[],u=false,p=new Set;`
+    const build = () => new Function(list, `const ${out}=[],${hasRow}=false,${folded}=new Set;`
       + [...stubs].map((n) => n === fold ? `const ${n}=()=>false;` : `const ${n}=new Map;`).join('') + code);
     const waitRun = (rows) => {
       for (let tries = 0; ; tries += 1) {
