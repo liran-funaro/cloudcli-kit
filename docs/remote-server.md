@@ -134,24 +134,11 @@ installed file is, the npm prefix trap that upgrades a copy nothing runs, and th
 (`--no-cost`, `--no-apply`, `--force`).
 
 `~/bin/cloudcli-start` is what the service below runs. On every start it re-applies the whole
-set — so a package upgrade cannot silently revert any of it — and prints one line per patch
-into the journal:
-
-| | |
-|---|---|
-| [appearance](../README.md#retuning-the-appearance) | your stylesheet, linked after the app's own, plus a generated accent substitution for the blue Tailwind utilities no variable reaches |
-| [nine bundle edits](../README.md#nine-small-edits-in-the-bundle) | sidebar default, model descriptions, ⌘/Ctrl+Enter to send, send while running, the CLI's own slash commands, the cost chip, compaction and wait rows, clickable paths, the token chip |
-| [the model menu](../README.md#the-model-menu) | each option described and priced; options a deployment cannot serve dropped |
-| [a Stop that always stops](../README.md#a-stop-that-always-stops) | an interrupt that cannot wedge on a CLI that has stopped reading |
-| [steering](../README.md#steering-a-turn-in-flight) | a message typed mid-turn changes course in that same turn |
-| [compaction](../README.md#compaction-said-out-loud) | drawn where it happens, with the summary folded in |
-| [waiting](../README.md#waiting-said-out-loud) | what the session has running says so while it runs, a turn held open for it says so, and your next message goes into the same process |
-| [clickable paths](../README.md#a-path-in-the-chat-clickable) | a file path in a message opens the file, including one an agent wrote outside the project |
-| [the token counter](../README.md#the-token-counter-and-the-three-ways-it-read-wrong) | only a complete account is published — a partial one leaves the last real reading standing (history and the per-call read are upstream's own since 1.37.3) |
-
-Each is anchored on text upstream chose, so a later CloudCLI release can move an anchor: that
-patch then reports `MISSING`, the rest still apply, and nothing is left half-edited — see [the
-anchor self-check](../README.md#the-anchor-self-check).
+set, so a package upgrade cannot silently revert any of it, and prints one line per patch into
+the journal. [The README's table](../README.md#what-it-adds) lists what each part adds and how to
+turn it off. Each patch is anchored on text upstream chose, so a later release can move an
+anchor: that patch then reports `MISSING` or `WARNING`, the rest still apply, and nothing is left
+half-edited (see [How the patching works](../README.md#how-the-patching-works)).
 
 ---
 
