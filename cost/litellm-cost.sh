@@ -91,12 +91,17 @@ NOW="$(date -u '+%Y-%m-%d %H:%M:%S')"
 
 # Same definitions as litellm-spend.sh: money, percentages, compact counts.
 JQ_LIB='
-def d2: (. * 100 | round) as $c
+# k: a thousands separator for the page; n2 stays plain for the JSON sidecar,
+# which the launcher reads back with Number().
+def k: tostring | capture("^(?<i>-?[0-9]+)(?<f>.*)$") as $m
+  | ($m.i | gsub("(?<d>[0-9])(?=([0-9]{3})+$)"; "\(.d),")) + $m.f;
+def n2: (. * 100 | round) as $c
   | (($c / 100) | floor | tostring) + "."
   + ((($c % 100) | tostring) | if length == 1 then "0" + . else . end);
-def d3: (. * 1000 | round) as $c
+def d2: n2 | k;
+def d3: ((. * 1000 | round) as $c
   | (($c / 1000) | floor | tostring) + "."
-  + ((($c % 1000) | tostring) as $f | ("000"[0:3 - ($f | length)]) + $f);
+  + ((($c % 1000) | tostring) as $f | ("000"[0:3 - ($f | length)]) + $f)) | k;
 def pct: (. * 1000 | round) / 10;
 def h:
   if   . >= 1000000000 then ((. / 1000000000 * 100 | round) / 100 | tostring) + "B"
@@ -592,7 +597,7 @@ render() {
           | [ .m,
               "$" + (.s | d2),
               (if $tot > 0 then (.s / $tot | pct | tostring) + "%" else "—" end),
-              (.r | tostring),
+              (.r | k),
               (if .r > 0 then "$" + ((.s / .r) | d3) else "—" end) ] ) )
     | @tsv
   ' "$TMP/day.json" | table
@@ -610,7 +615,7 @@ render() {
                r: sum(.metrics.api_requests // 0),
                n: length})
         | sort_by(.mo)[]
-        | [ .mo, "$" + (.s | d2), (.r | tostring), (.n | tostring),
+        | [ .mo, "$" + (.s | d2), (.r | k), (.n | k),
             (if .n > 0 then "$" + ((.s / .n) | d2) else "—" end) ] ) )
     | @tsv
   ' "$TMP/day.json" | table
@@ -635,8 +640,8 @@ render() {
         ["cache read",     ($m.total_cache_read_input_tokens // 0 | h),
                            (if $p > 0 then (($m.total_cache_read_input_tokens // 0) / $p | pct | tostring) + "% of prompt" else "" end)],
         ["cache write",    ($m.total_cache_creation_input_tokens // 0 | h), ""],
-        ["requests",       ($req | tostring), ""],
-        ["failed",         ($m.total_failed_requests // 0 | tostring),
+        ["requests",       ($req | k), ""],
+        ["failed",         ($m.total_failed_requests // 0 | k),
                            (if $req > 0 then (($m.total_failed_requests // 0) / $req | pct | tostring) + "%" else "" end)]
       ][] | @tsv
   ' "$TMP/day.json" | table --no-head
@@ -757,20 +762,20 @@ write_json() {
     | (($keys[0].keys // []) | map(.max_budget // 0) | add // 0) as $kc
     | (($team | first | (.team_info // .)) // {}) as $t
     | { generated: $gen,
-        today:  (($r | map(select(.date == $today)) | sum(.metrics.spend)) | d2),
-        last7:  (($r | map(select(.date >= $d7))    | sum(.metrics.spend)) | d2),
+        today:  (($r | map(select(.date == $today)) | sum(.metrics.spend)) | n2),
+        last7:  (($r | map(select(.date >= $d7))    | sum(.metrics.spend)) | n2),
         # The counters, because these are the budget -- the chip says what is
         # left of a cap, and a ledger sum would say something slightly else.
-        cycle: { spend: ($ks | d2),
-                 cap: (if $kc > 0 then ($kc | d2) else null end),
+        cycle: { spend: ($ks | n2),
+                 cap: (if $kc > 0 then ($kc | n2) else null end),
                  pct: (if $kc > 0 then ($ks / $kc | pct) else null end),
                  start: (if $cstart == "" then null else $cstart end),
                  resets: (if $creset == "" then null else $creset end),
                  days_left: $dleft },
         team: (if ($t.team_id // null) then
                  { alias: ($t.team_alias // null),
-                   spend: (($t.spend // 0) | d2),
-                   cap: (if ($t.max_budget // 0) > 0 then ($t.max_budget | d2) else null end),
+                   spend: (($t.spend // 0) | n2),
+                   cap: (if ($t.max_budget // 0) > 0 then ($t.max_budget | n2) else null end),
                    pct: (if ($t.max_budget // 0) > 0 then (($t.spend // 0) / $t.max_budget | pct) else null end) }
                else null end) }
   ' >"$TMP/out.json" || return 1
