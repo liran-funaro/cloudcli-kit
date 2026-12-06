@@ -4446,6 +4446,49 @@ ROUTEPY
   fi
 fi
 
+# --- patch 28: `auto` in the Agent API ---------------------------------------
+# POST /api/agent checks permissionMode against a per-provider list, and the
+# Claude list stops at 'plan', so a caller asking for "auto" gets a 400. The PR
+# review plugin runs its reviews through that route and needs auto mode (no one
+# is there to answer prompts), so the list gains 'auto'. There is no off switch:
+# it only widens what an API-key caller may ask for.
+AGR="$PKG/dist-server/server/modules/agent/agent.routes.js"
+if [[ -f $AGR ]]; then
+  if ! grep -q KIT "$AGR"; then
+    cp "$AGR" "$AGR.kitorig"
+  elif [[ -f $AGR.kitorig ]]; then
+    cp "$AGR.kitorig" "$AGR"
+  fi
+  cp "$AGR" "$AGR.prepatch"
+  if python3 - "$AGR" <<'AGRPY'
+import sys
+
+path = sys.argv[1]
+s = open(path).read()
+if 'KIT: auto for the Agent API' in s:
+    print('agent api auto: already in place')
+    sys.exit(0)
+
+OLD = "    claude: ['bypassPermissions', 'default', 'acceptEdits', 'plan'],\n"
+NEW = ("    claude: ['bypassPermissions', 'default', 'acceptEdits', 'plan', 'auto'],\n"
+       "    // KIT: auto for the Agent API (patch 28)\n")
+assert s.count(OLD) == 1, 'permissionMode list anchor'
+open(path, 'w').write(s.replace(OLD, NEW, 1))
+print('agent api auto: applied')
+AGRPY
+  then
+    if node --check "$AGR" >/dev/null 2>&1; then
+      rm -f "$AGR.prepatch"
+    else
+      mv "$AGR.prepatch" "$AGR"
+      echo "WARNING: the agent api auto patch broke syntax, reverted" >&2
+    fi
+  else
+    mv "$AGR.prepatch" "$AGR"
+    echo "WARNING: agent.routes.js NOT patched -- an anchor moved; the PR review plugin cannot start auto-mode runs" >&2
+  fi
+fi
+
 # --- anchor self-check ------------------------------------------------------
 # Every patch above hangs off something upstream happens to do: a Tailwind
 # class, a CSS variable, a localStorage key. None of that is a published

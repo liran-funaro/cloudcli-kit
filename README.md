@@ -27,6 +27,7 @@ reason it went, is in [history.md](history.md).
 | [Conversations in recency order](#conversations-in-recency-order) | the Conversations tab stays current without a reload | `CLOUDCLI_FRONTEND=0` |
 | [A time on every reply](#a-time-on-every-reply) | a time on every reply, with the date when it is not today's | `CLOUDCLI_FRONTEND=0` |
 | [Autonomous sessions](#autonomous-sessions) | a session that keeps working while you are away, and survives a server restart | `CLOUDCLI_AUTONOMY=0` |
+| Agent API auto mode | API-key callers can ask for permissionMode "auto" | — |
 | [The Cost tab](#the-cost-tab) | what the proxy has billed, against the budget cycle | `CLOUDCLI_COST=0`, `--no-cost` |
 | [Reporting to Slack](#reporting-to-slack) | a finished run reported to your phone | `--no-slack` |
 
@@ -230,6 +231,7 @@ token usage: applied counter after compaction
 file reads: upstream reader, ~ expanded
 worktrees: applied / broadcast: applied / sessions feed: applied
 session cwd: applied / session titles: applied / autonomy: applied / autonomy route: applied
+agent api auto: applied
 anchors: 5/5 ok
 ```
 
@@ -245,6 +247,8 @@ needs re-pointing. It only reports.
 
 **What lands when.** A browser-side patch is live on the next reload. A server-side one is in
 node's memory, so it lands on the next server start, which the launcher never forces.
+
+**The Agent API accepts `auto`.** CloudCLI's `POST /api/agent` refuses `permissionMode: "auto"`; the PR review plugin runs unattended and needs it, so the launcher adds it to the accepted list. It lands on the next server restart.
 
 ## Appearance
 
