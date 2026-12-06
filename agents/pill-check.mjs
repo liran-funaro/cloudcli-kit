@@ -202,20 +202,25 @@ assert.ok(chip().previousElementSibling?.classList.contains('kit-ag-pill'), 'bes
 assert.equal(document.querySelectorAll('.kit-ag-pill').length, 1, 'the chip is not mistaken for the pill');
 chipNow().click();
 await settle();
-assert.deepEqual([...chip().querySelectorAll('.kit-cwd-list button')].map((b) => b.dataset.path), ['/r', '/r-wt'],
+assert.deepEqual([...document.querySelectorAll('.kit-cwd-list button')].map((b) => b.dataset.path), ['/r', '/r-wt'],
   "it lists the repository's worktrees, main first");
-const menu = chip().querySelector('.kit-cwd-menu');
-assert.equal(window.getComputedStyle(menu).position, 'fixed',
-  "the list is placed on the page, so the composer's overflow-hidden box cannot clip it");
+const menu = document.querySelector('.kit-cwd-menu');
+assert.equal(menu?.parentElement, document.body,
+  "the list lives on the page, like the agents panel: the composer's blurred, overflow-hidden box would place and clip it");
+assert.equal(window.getComputedStyle(menu).position, 'fixed');
 assert.match(menu.style.bottom, /^\d+px$/, 'above the chip');
-chip().querySelector('.kit-cwd-list button[data-path="/r"]').click();
+document.querySelector('.kit-cwd-path').click();
+await settle();
+assert.equal(chip().open, true, 'a click in the list is not a click outside it');
+document.querySelector('.kit-cwd-list button[data-path="/r"]').click();
 await settle();
 assert.deepEqual(puts, ['/r'], 'a worktree click moves the session there');
 assert.equal(chipNow().textContent, 'main · trunk', 'and the chip says so');
 assert.equal(chip().open, false, 'the list closes on a pick');
+assert.equal(document.querySelector('.kit-cwd-menu'), null, 'and leaves the page');
 chipNow().click();
 await settle();
-const focused = chip().querySelector('.kit-cwd-list button[data-path="/r-wt"]');
+const focused = document.querySelector('.kit-cwd-list button[data-path="/r-wt"]');
 focused.focus();
 await window.eval('new Promise((r) => setTimeout(r, 3100))');
 assert.equal(document.activeElement, focused, 'a poll does not rebuild the list under the keyboard');
@@ -226,7 +231,7 @@ putReply = (folder) => ({ status: 200, body: { folder, pending: true, sameRepo: 
 cwdInfo = { ...cwdInfo, folder: '/r-wt', pending: true };
 chipNow().click();
 await settle();
-chip().querySelector('.kit-cwd-list button[data-path="/r-wt"]').click();
+document.querySelector('.kit-cwd-list button[data-path="/r-wt"]').click();
 await settle();
 assert.equal(chip().querySelector('.kit-cwd-pending')?.textContent, 'after the current process',
   'a live process keeps its folder until it ends, and the chip says so');
@@ -237,7 +242,7 @@ assert.equal(chip().querySelector('.kit-cwd-pending'), null, 'the chip re-reads 
 const typeAndEnter = async (value) => {
   chipNow().click();
   await settle();
-  const input = chip().querySelector('input.kit-cwd-path');
+  const input = document.querySelector('input.kit-cwd-path');
   input.value = value;
   input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await settle();

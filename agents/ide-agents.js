@@ -540,23 +540,33 @@
       d.open = false;
       moveTo(input.value.trim());
     });
-    // Placed on the page above the chip, as the agents panel is: the composer box
-    // is overflow-hidden, and a menu inside it would be clipped to its last rows.
+    // On the page body above the chip, as the agents panel is: the composer box is
+    // blurred (so it, not the page, places a fixed child) and overflow-hidden (so it
+    // clips one). Attached while open, removed on close.
     const place = () => {
       const r = now.getBoundingClientRect();
       menu.style.left = `${Math.max(16, Math.min(r.left, window.innerWidth - menu.offsetWidth - 16))}px`;
       menu.style.bottom = `${Math.max(16, Math.round(window.innerHeight - r.top + 6))}px`;
     };
-    d.addEventListener('toggle', () => { if (d.open) { input.value = ''; drawCwd(); place(); } });
+    d.addEventListener('toggle', () => {
+      if (!d.open) { menu.remove(); return; }
+      input.value = '';
+      document.body.append(menu);
+      drawCwd();
+      place();
+    });
     menu.append(rows, input, list);
-    d.append(now, menu);
+    d.append(now);
+    d._kitMenu = menu;
     return d;
   }
 
   function drawCwd() {
     const shell = document.querySelector('.chat-composer-shell');
     let d = shell?.querySelector('.kit-cwd') ?? null;
-    if (!state.sessionId || !cwd.info || cwd.sessionId !== state.sessionId || !shell) { d?.remove(); return; }
+    // A list left open by a chip the composer re-render took away goes with it.
+    document.querySelectorAll('body > .kit-cwd-menu').forEach((m) => { if (m !== d?._kitMenu) m.remove(); });
+    if (!state.sessionId || !cwd.info || cwd.sessionId !== state.sessionId || !shell) { d?._kitMenu?.remove(); d?.remove(); return; }
     const p = shell.querySelector('.kit-ag-pill');
     if (!p) return;
     if (!d) d = buildCwd();
@@ -570,7 +580,7 @@
     now.replaceChildren(cwdLabel(info), ...(pending ? [' ', pending] : []));
     now.title = cwd.error || (info.exists ? info.folder
       : `${info.folder} no longer exists. Pick another folder for the next turn.`);
-    const rows = d.querySelector('.kit-cwd-list');
+    const rows = d._kitMenu.querySelector('.kit-cwd-list');
     // Rebuilt only when what it lists changes: a poll must not pull a focused row out.
     const key = JSON.stringify([info.folder, info.worktrees]);
     if (rows.dataset.key === key) return;
@@ -589,7 +599,7 @@
   // <details> does not close when you click elsewhere.
   document.addEventListener('click', (e) => {
     const d = document.querySelector('details.kit-cwd[open]');
-    if (d && !d.contains(e.target)) d.open = false;
+    if (d && !d.contains(e.target) && !d._kitMenu?.contains(e.target)) d.open = false;
   });
 
   // ------------------------------------------------------------- polling
