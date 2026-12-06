@@ -176,14 +176,15 @@ assert.equal(sent.length, 1);
 server.close();
 
 // The session's folder: kept by the kit, set through the route, refused unless it is a real directory.
-const { readSessionCwd } = await import(`${pkg}/dist-server/server/kit-agents.js`);
+const { readSessionCwd, sessionMover } = await import(`${pkg}/dist-server/server/kit-agents.js`);
 const row = { session_id: 'app1', provider: 'claude', provider_session_id: 'claude1', project_path: '/r', jsonl_path: transcript };
 const moved = [];
-let hold = null;
+let live = { running: false, keys: new Set(['app1']), hold: null, startedAt: null };
 const cwdApp = express();
+let shown = row;
 cwdApp.use(createKitAgentsRoutes({
-  locate: () => ({ ...bw, row }),
-  liveOf: () => ({ running: false, keys: new Set(['app1']), hold }),
+  locate: () => ({ ...bw, row: shown }),
+  liveOf: () => live,
   stopTask: async () => false,
   interruptTurn: async () => false,
   moveSession: async (r, folder) => { moved.push([r.session_id, folder]); },
@@ -196,13 +197,14 @@ const put = (folder) => at('/app1/cwd', { method: 'PUT', headers: { 'content-typ
 let got = await at('/app1/cwd');
 assert.equal(got.status, 200);
 assert.equal(got.body.folder, '/r', 'no choice yet: the folder the row records');
-assert.equal(got.body.held, false);
+assert.equal(got.body.pending, false);
 assert.equal(got.body.worktrees.length, 2);
-const elsewhere = fs.mkdtempSync(path.join(root, 'elsewhere-'));
+const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(root, 'elsewhere-')));
 got = await put(elsewhere + '/');
 assert.equal(got.status, 200);
 assert.equal(got.body.folder, elsewhere, 'stored normalized: a trailing slash is not a second folder');
 assert.equal(got.body.sameRepo, false, 'not one of the worktrees');
+assert.equal(got.body.pending, false, 'no process alive: the next turn starts there');
 assert.equal(readSessionCwd('claude1'), elsewhere, 'keyed by the Claude session id');
 assert.deepEqual(moved, [['app1', elsewhere]], 'the row moves with it');
 assert.equal((await at('/app1/cwd')).body.folder, elsewhere, 'read back');
@@ -212,15 +214,48 @@ for (const bad of ['relative/dir', path.join(root, 'missing'), path.join(root, '
   assert.equal((await put(bad)).status, 400, `refused: ${JSON.stringify(bad)}`);
 }
 assert.equal(moved.length, 1, 'a refused folder moves nothing');
-hold = { since: 1, until: 2 };
-got = await put(path.join(root, '..', path.basename(root), path.basename(elsewhere)));
+got = await put(`${root}/../${path.basename(root)}/${path.basename(elsewhere)}`);
 assert.equal(got.body.folder, elsewhere, '".." is resolved');
-assert.equal(got.body.held, true, 'a held process keeps its folder until the hold ends');
+const link = path.join(root, 'link-to-elsewhere');
+fs.symlinkSync(elsewhere, link);
+assert.equal((await put(link)).body.folder, elsewhere, 'a symlink is the folder it points to, not a second one');
+
+// Pending: a process alive since before the move keeps its folder; the next one starts in the new one.
+live = { ...live, running: true, hold: { since: Date.now() - 1000, until: Date.now() + 60000 }, startedAt: Date.now() - 2000 };
+got = await put('/tmp');
+assert.equal(got.body.pending, true, 'a held process started before the move keeps its folder for now');
+assert.equal((await at('/app1/cwd')).body.pending, true, 'and a reload still says so');
+live = { ...live, hold: null, startedAt: Date.now() + 1000 };
+assert.equal((await at('/app1/cwd')).body.pending, false, 'a process started after the move runs in the new folder');
+live = { ...live, running: false, startedAt: null };
+assert.equal((await at('/app1/cwd')).body.pending, false, 'no process, nothing pending');
+await put(elsewhere);
+
 fs.rmSync(elsewhere, { recursive: true });
 assert.equal((await at('/app1/cwd')).body.exists, false, 'a folder deleted since is reported missing');
+shown = { ...row, provider: 'codex' };
+assert.equal((await at('/app1/cwd')).status, 404, 'only Claude sessions: no other synchronizer keeps the choice');
+assert.equal((await put('/tmp')).status, 400);
+shown = row;
 fs.writeFileSync(process.env.KIT_SESSION_CWD_FILE, '{');
 assert.equal(readSessionCwd('claude1'), null, 'a corrupt map is no choice');
 cwdServer.close();
+
+// The row move, against the real sessions table: the project changes, nothing else does.
+process.env.DATABASE_PATH = path.join(root, 'auth.db');
+const db = await import(`${pkg}/dist-server/server/modules/database/index.js`);
+await db.initializeDatabase?.();
+db.sessionsDb.createSession('claude9', 'claude', '/old', null, '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', transcript);
+const appId = db.sessionsDb.getSessionByProviderSessionId('claude9').session_id;
+db.sessionsDb.updateSessionIsArchived(appId, 1);
+const before = db.sessionsDb.getSessionById(appId);
+const announced = [];
+await sessionMover(db.sessionsDb, async (id) => announced.push(id))(before, '/new');
+const after = db.sessionsDb.getSessionById(appId);
+assert.equal(after.project_path, '/new', 'the row is filed under the new folder');
+assert.equal(after.isArchived, before.isArchived, 'an archived session stays archived');
+assert.equal(after.updated_at, before.updated_at, 'and keeps its place in the list');
+assert.deepEqual(announced, [appId], 'the move is broadcast for the row');
 
 // The worktree list, from a real repository with one extra worktree.
 const { worktreesOf } = await import(`${pkg}/dist-server/server/kit-agents.js`);

@@ -580,9 +580,11 @@ whose folder was removed.
   session id to folder); the next turn runs there, and the sidebar files the session under it.
 - **Another repository moves the row there.** The page reloads with the session under its new
   project. In a terminal, `claude -r` still lists it under the repository it started in.
-- **A turn already running keeps its folder, and so does a held process** (one kept open for
-  background work, which a message goes into). The chip marks the new folder "after the background
-  work" until the hold ends.
+- **A live process keeps its folder**: a turn already running, or one held open for background work
+  (a message, or a steer, goes into it). The chip marks the new folder "after the current process"
+  until a process started after the move takes over. Claude sessions only.
+- **The choice outranks the row.** The next turn runs in the chosen folder even while a sync racing
+  the move still has the row in the old project.
 
 **A session a terminal has open is not resumed a second time.** The CLI registers each live
 process in `~/.claude/sessions/<pid>.json`. Before any turn starts (from the composer, the queue or

@@ -65,6 +65,14 @@ assert.equal(map({ providerSessionId: 'sess-unknown', cwd: other }).cwd, other, 
 assert.equal(map({ providerSessionId: 'sess-gone', cwd: other }).cwd, other,
     'a home that was removed is not forced on the turn');
 
+// A folder chosen from the folder chip outranks the row: a sync racing the move
+// can put the row back for a while, and the turn must still run where it was sent.
+process.env.KIT_SESSION_CWD_FILE = path.join(root, 'session-cwd.json');
+fs.writeFileSync(process.env.KIT_SESSION_CWD_FILE, JSON.stringify({ 'sess-a': other }));
+assert.equal(map({ providerSessionId: 'sess-a', cwd: home }).cwd, other, 'the chosen folder wins over the row');
+fs.writeFileSync(process.env.KIT_SESSION_CWD_FILE, '{');
+assert.equal(map({ providerSessionId: 'sess-a', cwd: other }).cwd, home, 'a corrupt map is no choice');
+delete process.env.KIT_SESSION_CWD_FILE;
 assert.throws(() => map({ providerSessionId: 'sess-gone', cwd: path.join(root, 'removed.wt') }),
     /no longer exists: .*removed\.wt\. Pick another folder from the folder chip under the prompt/,
     'a dead folder is refused with the way out: the folder chip');

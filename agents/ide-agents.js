@@ -21,10 +21,10 @@
   const state = { sessionId: null, map: null, open: false, view: null, timer: null, viewTimer: null };
 
   const css = `
-.kit-ag-pill{display:inline-flex;flex:none;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;
+.kit-ag-pill,.kit-ag-chip{display:inline-flex;flex:none;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;
   border:1px solid hsl(var(--border)/.7);background:hsl(var(--background)/.7);color:hsl(var(--muted-foreground));
   box-shadow:0 1px 2px rgba(0,0,0,.05);font-size:12px;white-space:nowrap;cursor:pointer;user-select:none}
-.kit-ag-pill:hover{color:hsl(var(--foreground));border-color:hsl(var(--primary)/.25)}
+.kit-ag-pill:hover,.kit-ag-chip:hover{color:hsl(var(--foreground));border-color:hsl(var(--primary)/.25)}
 .kit-ag-pill.kit-ag-alone{margin:6px 0 0 4px}
 .kit-ag-dot{width:7px;height:7px;border-radius:50%;background:#9ca3af;flex:none}
 .kit-ag-dot.run{background:#22c55e;box-shadow:0 0 0 2px rgba(34,197,94,.25)}
@@ -450,7 +450,7 @@
   // only that and which project files the session (kit-agents.js); nothing on
   // disk moves. A move to another repository reloads the page, so the sidebar is
   // rebuilt with the row under its new project rather than left in both.
-  const cwd = { sessionId: null, info: null, pending: false, error: null, errorTimer: null };
+  const cwd = { sessionId: null, info: null, error: null, errorTimer: null, loading: null, ticks: 0 };
   const baseName = (p) => p.replace(/\/+$/, '').split('/').pop() || p;
   const wtOf = (info) => info.worktrees.find((w) => w.path === info.folder);
   const cwdLabel = (info) => {
@@ -459,12 +459,18 @@
   };
   const authHeaders = () => (token() ? { Authorization: `Bearer ${token()}` } : {});
 
+  // Re-read on a switch, every poll while there is nothing to show or a move is
+  // pending, and every tenth poll otherwise (a folder deleted meanwhile).
   async function loadCwd(id) {
+    if (cwd.loading === id) return;
+    cwd.loading = id;
     try {
       const info = await api('/cwd', {}, id);
       if (id === state.sessionId && Array.isArray(info?.worktrees) && typeof info.folder === 'string') cwd.info = info;
     } catch {
-      // No transcript yet, or a restart: no chip until the next switch or pick.
+      // No transcript yet, a Claude-only refusal, or a restart: no chip for now.
+    } finally {
+      if (cwd.loading === id) cwd.loading = null;
     }
     drawCwd();
   }
@@ -492,8 +498,7 @@
       return;
     }
     if (!body.sameRepo) { location.reload(); return; }
-    cwd.info = { ...cwd.info, folder: body.folder, exists: true };
-    cwd.pending = Boolean(body.held);
+    cwd.info = { ...cwd.info, folder: body.folder, exists: true, pending: Boolean(body.pending) };
     drawCwd();
   }
 
@@ -519,7 +524,7 @@
 
   function buildCwd() {
     const d = el('details', 'kit-cwd');
-    const now = el('summary', 'kit-ag-pill kit-cwd-now');
+    const now = el('summary', 'kit-ag-chip kit-cwd-now');
     const menu = el('div', 'kit-cwd-menu');
     const rows = el('div', 'kit-cwd-list');
     const input = el('input', 'kit-cwd-path');
@@ -552,11 +557,17 @@
     const { info } = cwd;
     d.classList.toggle('kit-cwd-missing', !info.exists);
     const now = d.querySelector('.kit-cwd-now');
-    const pending = cwd.pending && state.map?.hold ? el('span', 'kit-cwd-pending', 'after the background work') : null;
+    // A live process (a running turn, or one held for background work) keeps the
+    // folder it started in; the server says when the move is still waiting on one.
+    const pending = info.pending ? el('span', 'kit-cwd-pending', 'after the current process') : null;
     now.replaceChildren(cwdLabel(info), ...(pending ? [' ', pending] : []));
     now.title = cwd.error || (info.exists ? info.folder
       : `${info.folder} no longer exists. Pick another folder for the next turn.`);
     const rows = d.querySelector('.kit-cwd-list');
+    // Rebuilt only when what it lists changes: a poll must not pull a focused row out.
+    const key = JSON.stringify([info.folder, info.worktrees]);
+    if (rows.dataset.key === key) return;
+    rows.dataset.key = key;
     rows.replaceChildren(...info.worktrees.map((w) => {
       const b = el('button', w.path === info.folder ? 'now' : '');
       b.type = 'button';
@@ -589,10 +600,9 @@
       drawPill();
       cwd.sessionId = id;
       cwd.info = null;
-      cwd.pending = false;
       cwd.error = null;
+      cwd.ticks = 0;
       drawCwd();
-      if (id && token()) loadCwd(id);
     }
     if (id && inflight !== id && document.visibilityState === 'visible' && token()) {
       inflight = id;
@@ -611,6 +621,8 @@
     drawPill();
     decorateSteer();
     drawCwd();
+    if (id && token() && document.visibilityState === 'visible'
+      && (!cwd.info || cwd.info.pending || ++cwd.ticks % 10 === 0)) loadCwd(id);
   }
 
   const style = el('style');

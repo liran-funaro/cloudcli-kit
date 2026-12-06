@@ -2624,8 +2624,19 @@ HOME_CWD = [
      '    if (providerSessionId && !resumeFromScratch) {\n'
      '        // A lookup that fails leaves the run where the client sent it.\n'
      '        let kitHome = null;\n'
+     '        // A folder chosen from the folder chip (agents/kit-agents.js keeps the\n'
+     '        // map) outranks the row, which a sync racing the move can put back.\n'
      '        try {\n'
-     '            kitHome = sessionsDb.getSessionByProviderSessionId(providerSessionId)?.project_path;\n'
+     "            const kitMap = process.env.KIT_SESSION_CWD_FILE ?? process.getBuiltinModule('path').join(\n"
+     "                process.getBuiltinModule('os').homedir(), '.config', 'cloudcli', 'session-cwd.json');\n"
+     "            const kitChosen = JSON.parse(process.getBuiltinModule('fs').readFileSync(kitMap, 'utf8'))[providerSessionId];\n"
+     "            kitHome = typeof kitChosen === 'string' ? kitChosen : null;\n"
+     '        }\n'
+     '        catch {\n'
+     '            // No map, or an unreadable one: no choice.\n'
+     '        }\n'
+     '        try {\n'
+     '            kitHome ??= sessionsDb.getSessionByProviderSessionId(providerSessionId)?.project_path;\n'
      '        }\n'
      '        catch (error) {\n'
      '            console.warn(`[KIT] no session row for ${providerSessionId}: ${error?.message || error}`);\n'

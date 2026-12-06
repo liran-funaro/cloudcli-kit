@@ -178,10 +178,10 @@ assert.equal(document.querySelector('.kit-steer-why'), null, 'and so does the li
 assert.notEqual(window.getComputedStyle(waitCard).display, 'none', "and upstream's own line is back");
 
 // The folder chip: where the next turn runs, and a way to change it.
-let cwdInfo = { folder: '/r-wt', exists: true, held: false,
+let cwdInfo = { folder: '/r-wt', exists: true, pending: false,
   worktrees: [{ path: '/r', branch: 'trunk', label: 'main' }, { path: '/r-wt', branch: 'feat', label: 'r-wt' }] };
 const puts = [];
-let putReply = (folder) => ({ status: 200, body: { folder, held: false, sameRepo: true } });
+let putReply = (folder) => ({ status: 200, body: { folder, pending: false, sameRepo: true } });
 window.fetch = async (url, options = {}) => {
   url = String(url);
   if (url.endsWith('/cwd') && options.method === 'PUT') {
@@ -199,6 +199,7 @@ await navigate('/session/s3');
 assert.equal(chipNow()?.textContent, 'r-wt · feat', 'the chip names the worktree and its branch');
 assert.equal(chipNow().title, '/r-wt', 'and gives the full path on hover');
 assert.ok(chip().previousElementSibling?.classList.contains('kit-ag-pill'), 'beside the agents pill');
+assert.equal(document.querySelectorAll('.kit-ag-pill').length, 1, 'the chip is not mistaken for the pill');
 chipNow().click();
 await settle();
 assert.deepEqual([...chip().querySelectorAll('.kit-cwd-list button')].map((b) => b.dataset.path), ['/r', '/r-wt'],
@@ -208,16 +209,26 @@ await settle();
 assert.deepEqual(puts, ['/r'], 'a worktree click moves the session there');
 assert.equal(chipNow().textContent, 'main · trunk', 'and the chip says so');
 assert.equal(chip().open, false, 'the list closes on a pick');
-
-current = { ...current, hold: { since: now, until: now + 60 * min } };
+chipNow().click();
+await settle();
+const focused = chip().querySelector('.kit-cwd-list button[data-path="/r-wt"]');
+focused.focus();
 await window.eval('new Promise((r) => setTimeout(r, 3100))');
-putReply = (folder) => ({ status: 200, body: { folder, held: true, sameRepo: true } });
+assert.equal(document.activeElement, focused, 'a poll does not rebuild the list under the keyboard');
+chipNow().click();
+await settle();
+
+putReply = (folder) => ({ status: 200, body: { folder, pending: true, sameRepo: true } });
+cwdInfo = { ...cwdInfo, folder: '/r-wt', pending: true };
 chipNow().click();
 await settle();
 chip().querySelector('.kit-cwd-list button[data-path="/r-wt"]').click();
 await settle();
-assert.equal(chip().querySelector('.kit-cwd-pending')?.textContent, 'after the background work',
-  'a held process keeps its folder until the hold ends, and the chip says so');
+assert.equal(chip().querySelector('.kit-cwd-pending')?.textContent, 'after the current process',
+  'a live process keeps its folder until it ends, and the chip says so');
+cwdInfo = { ...cwdInfo, pending: false };
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+assert.equal(chip().querySelector('.kit-cwd-pending'), null, 'the chip re-reads while pending, and clears when the server says so');
 
 const typeAndEnter = async (value) => {
   chipNow().click();

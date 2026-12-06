@@ -476,38 +476,65 @@ export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn,
   }));
   // The folder chip. A move only changes where the session runs and which project
   // files it: the transcript stays put, as `cd <dir> && claude -r <id>` leaves it.
+  // Claude sessions only: no other provider's synchronizer reads the choice, so a
+  // move there would be undone by its next sync.
   const folderOf = (row) => readSessionCwd(row.provider_session_id) ?? row.project_path;
+  // Pending: a process alive since before the move (a running turn, or one held
+  // for background work) keeps the folder it started in; the next one starts in
+  // the new folder. In memory: a server restart ends every process anyway.
+  const movedAt = new Map();
+  const pendingOf = (sessionId, where) => {
+    const moved = movedAt.get(where.row.provider_session_id);
+    const { startedAt } = liveOf(sessionId, where);
+    return Boolean(moved && startedAt && startedAt < moved);
+  };
   router.get('/:sessionId/cwd', withSession((req, res, where) => {
+    if (where.row.provider !== 'claude') return res.status(404).json({ error: 'only Claude sessions can change folder' });
     const folder = folderOf(where.row);
     const exists = isDir(folder);
     return res.json({
       folder,
       exists,
-      held: Boolean(liveOf(req.params.sessionId, where).hold),
+      pending: pendingOf(req.params.sessionId, where),
       worktrees: listWorktrees(exists ? folder : where.row.project_path),
     });
   }));
   router.put('/:sessionId/cwd', express.json(), withSession(async (req, res, where) => {
+    if (where.row.provider !== 'claude') return res.status(400).json({ error: 'only Claude sessions can change folder' });
     const asked = req.body?.folder;
     if (typeof asked !== 'string' || !path.isAbsolute(asked) || !isDir(asked)) {
       return res.status(400).json({ error: `not an existing folder: ${asked}` });
     }
-    const folder = path.resolve(asked);
+    // The real path: a symlink to a folder is that folder, not a second project.
+    const folder = fs.realpathSync(asked);
     const before = folderOf(where.row);
     const sameRepo = listWorktrees(isDir(before) ? before : where.row.project_path).some((w) => w.path === folder);
     try {
       writeSessionCwd(where.row.provider_session_id, folder);
+      movedAt.set(where.row.provider_session_id, Date.now());
       await moveSession(where.row, folder);
     } catch (error) {
       return res.status(502).json({ error: error?.message || 'the move did not take' });
     }
-    return res.json({ folder, held: Boolean(liveOf(req.params.sessionId, where).hold), sameRepo });
+    return res.json({ folder, pending: pendingOf(req.params.sessionId, where), sameRepo });
   }));
   router.get('/:sessionId/agents/:agentId', withSession((req, res, where) => {
     const out = readAgentActivity(where, req.params.agentId);
     return out ? res.json(out) : res.status(404).json({ error: 'no such agent' });
   }));
   return router;
+}
+
+/**
+ * Moves a session's row to a folder through the synchronizer's own upsert, which
+ * records the project first. The row's own timestamps go with it, so the move
+ * neither un-archives the session nor lifts it to the top of the list.
+ */
+export function sessionMover(sessionsDb, broadcast) {
+  return async (row, folder) => {
+    sessionsDb.createSession(row.provider_session_id, row.provider, folder, null, row.created_at, row.updated_at, row.jsonl_path);
+    await broadcast(row.session_id);
+  };
 }
 
 /** Wired to the app: the session row says where the transcript is, the runtime what is live. */
@@ -538,17 +565,14 @@ export async function kitAgentsRoutes() {
       }
     }
     const hold = [...keys].map((k) => runtime.kitHolds?.get(k)).find(Boolean) ?? null;
-    return { running: running || taskIds.size > 0, taskIds, toolUseIds, tasks, hold, byTask, byToolUse, keys };
+    // When the live process started (running or held): what "pending" compares a move against.
+    const startedAt = [...keys].map((k) => runtime.getClaudeSDKSessionStartTime?.(k)).filter(Boolean).sort()[0] ?? null;
+    return { running: running || taskIds.size > 0, taskIds, toolUseIds, tasks, hold, byTask, byToolUse, keys, startedAt };
   };
   const interruptTurn = async (keys) => {
     const key = [...keys].find((k) => runtime.getClaudeSDKSessionStartTime?.(k));
     return key ? Boolean(await runtime.kitInterruptTurn?.(key)) : false;
   };
   const { broadcastSessionUpserted } = await import('./modules/websocket/services/session-upsert-broadcast.service.js');
-  // The synchronizer's own upsert: it records the project, then the row's path.
-  const moveSession = async (row, folder) => {
-    sessionsDb.createSession(row.provider_session_id, row.provider, folder, null, null, null, row.jsonl_path);
-    await broadcastSessionUpserted(row.session_id);
-  };
-  return createKitAgentsRoutes({ locate, liveOf, interruptTurn, moveSession, stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
+  return createKitAgentsRoutes({ locate, liveOf, interruptTurn, moveSession: sessionMover(sessionsDb, broadcastSessionUpserted), stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
 }
