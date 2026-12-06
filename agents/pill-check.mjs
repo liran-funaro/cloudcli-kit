@@ -176,6 +176,76 @@ await window.eval('new Promise((r) => setTimeout(r, 3100))');
 assert.equal(document.querySelector('.kit-steer-int'), null, 'once the call returns, the button goes');
 assert.equal(document.querySelector('.kit-steer-why'), null, 'and so does the line');
 assert.notEqual(window.getComputedStyle(waitCard).display, 'none', "and upstream's own line is back");
+
+// The folder chip: where the next turn runs, and a way to change it.
+let cwdInfo = { folder: '/r-wt', exists: true, held: false,
+  worktrees: [{ path: '/r', branch: 'trunk', label: 'main' }, { path: '/r-wt', branch: 'feat', label: 'r-wt' }] };
+const puts = [];
+let putReply = (folder) => ({ status: 200, body: { folder, held: false, sameRepo: true } });
+window.fetch = async (url, options = {}) => {
+  url = String(url);
+  if (url.endsWith('/cwd') && options.method === 'PUT') {
+    const { folder } = JSON.parse(options.body);
+    puts.push(folder);
+    const { status, body } = putReply(folder);
+    return { ok: status === 200, status, json: async () => body };
+  }
+  if (url.endsWith('/cwd')) return reply(cwdInfo);
+  return reply(current);
+};
+const chip = () => document.querySelector('.chat-composer-shell .kit-cwd');
+const chipNow = () => chip()?.querySelector('.kit-cwd-now');
+await navigate('/session/s3');
+assert.equal(chipNow()?.textContent, 'r-wt · feat', 'the chip names the worktree and its branch');
+assert.equal(chipNow().title, '/r-wt', 'and gives the full path on hover');
+assert.ok(chip().previousElementSibling?.classList.contains('kit-ag-pill'), 'beside the agents pill');
+chipNow().click();
+await settle();
+assert.deepEqual([...chip().querySelectorAll('.kit-cwd-list button')].map((b) => b.dataset.path), ['/r', '/r-wt'],
+  "it lists the repository's worktrees, main first");
+chip().querySelector('.kit-cwd-list button[data-path="/r"]').click();
+await settle();
+assert.deepEqual(puts, ['/r'], 'a worktree click moves the session there');
+assert.equal(chipNow().textContent, 'main · trunk', 'and the chip says so');
+assert.equal(chip().open, false, 'the list closes on a pick');
+
+current = { ...current, hold: { since: now, until: now + 60 * min } };
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+putReply = (folder) => ({ status: 200, body: { folder, held: true, sameRepo: true } });
+chipNow().click();
+await settle();
+chip().querySelector('.kit-cwd-list button[data-path="/r-wt"]').click();
+await settle();
+assert.equal(chip().querySelector('.kit-cwd-pending')?.textContent, 'after the background work',
+  'a held process keeps its folder until the hold ends, and the chip says so');
+
+const typeAndEnter = async (value) => {
+  chipNow().click();
+  await settle();
+  const input = chip().querySelector('input.kit-cwd-path');
+  input.value = value;
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+};
+putReply = () => ({ status: 400, body: { error: 'not an existing folder: /nope' } });
+await typeAndEnter('/nope');
+assert.match(chipNow().title, /not an existing folder: \/nope/, 'a refused folder says why');
+
+putReply = (folder) => ({ status: 200, body: { folder, held: false, sameRepo: false } });
+const jsdomErrors = [];
+const consoleError = console.error;
+console.error = (...args) => jsdomErrors.push(args.map(String).join(' '));
+await typeAndEnter('/tmp/x');
+console.error = consoleError;
+assert.equal(puts.at(-1), '/tmp/x', 'a typed folder moves the session there');
+assert.ok(jsdomErrors.some((e) => /navigation/i.test(e)), 'another repository: the page reloads, filing the row under it');
+
+cwdInfo = { ...cwdInfo, folder: '/gone', exists: false };
+await navigate('/session/s4');
+assert.ok(chip()?.classList.contains('kit-cwd-missing'), 'a folder that no longer exists is marked');
+assert.equal(chipNow().textContent, 'gone');
+await navigate('/');
+assert.equal(chip(), null, 'no session, no chip');
 console.log('agent pill: all checks passed');
 // The script polls forever, as a page does: end here rather than tear the page down under it.
 process.exit(0);

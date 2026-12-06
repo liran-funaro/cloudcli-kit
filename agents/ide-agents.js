@@ -64,7 +64,24 @@
   border-radius:6px;padding:2px 10px;font-size:12px;cursor:pointer}
 .kit-steer-int:hover{background:hsl(var(--primary)/.1)}
 .kit-steer-int:disabled{opacity:.6;cursor:default}
-.kit-steer-int:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}`;
+.kit-steer-int:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
+/* The folder chip: where the next turn runs. */
+.kit-cwd{position:relative;flex:none;margin-left:6px}
+.kit-cwd>summary{list-style:none}.kit-cwd>summary::-webkit-details-marker{display:none}
+.kit-cwd-now::before{content:"\\1F4C1";margin-right:2px}
+.kit-cwd-now:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
+.kit-cwd-missing .kit-cwd-now{color:#d97706;text-decoration:line-through}
+.kit-cwd-pending{color:#d97706;font-size:11px}
+.kit-cwd-menu{position:absolute;bottom:calc(100% + 6px);left:0;z-index:60;width:min(460px,calc(100vw - 32px));padding:6px 0;
+  border:1px solid hsl(var(--border));border-radius:10px;background:hsl(var(--popover));color:hsl(var(--popover-foreground));
+  box-shadow:0 10px 30px rgba(0,0,0,.18);font-size:13px}
+.kit-cwd-list button{display:flex;width:100%;gap:12px;padding:5px 12px;border:0;background:none;color:inherit;text-align:left;cursor:pointer}
+.kit-cwd-list button:hover,.kit-cwd-list button:focus-visible{background:hsl(var(--accent))}
+.kit-cwd-list button.now{font-weight:600}
+.kit-cwd-list .l{flex:0 0 40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kit-cwd-list .b{flex:1;min-width:0;color:hsl(var(--muted-foreground));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kit-cwd-path{display:block;width:calc(100% - 24px);margin:6px 12px 2px;padding:4px 8px;border:1px solid hsl(var(--border));
+  border-radius:6px;background:hsl(var(--background));color:hsl(var(--foreground));font:12px ui-monospace,monospace}`;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -428,6 +445,135 @@
     await tick();
   }
 
+  // ------------------------------------------------------------- the folder chip
+  // Where the session's next turn runs, beside the agents pill. A move changes
+  // only that and which project files the session (kit-agents.js); nothing on
+  // disk moves. A move to another repository reloads the page, so the sidebar is
+  // rebuilt with the row under its new project rather than left in both.
+  const cwd = { sessionId: null, info: null, pending: false, error: null, errorTimer: null };
+  const baseName = (p) => p.replace(/\/+$/, '').split('/').pop() || p;
+  const wtOf = (info) => info.worktrees.find((w) => w.path === info.folder);
+  const cwdLabel = (info) => {
+    const w = wtOf(info);
+    return w ? `${w.label}${w.branch ? ` · ${w.branch}` : ''}` : baseName(info.folder);
+  };
+  const authHeaders = () => (token() ? { Authorization: `Bearer ${token()}` } : {});
+
+  async function loadCwd(id) {
+    try {
+      const info = await api('/cwd', {}, id);
+      if (id === state.sessionId && Array.isArray(info?.worktrees) && typeof info.folder === 'string') cwd.info = info;
+    } catch {
+      // No transcript yet, or a restart: no chip until the next switch or pick.
+    }
+    drawCwd();
+  }
+
+  async function moveTo(folder) {
+    const id = state.sessionId;
+    let res, body;
+    try {
+      res = await fetch(`/api/kit/agents/${encodeURIComponent(id)}/cwd`, {
+        method: 'PUT',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder }),
+      });
+      body = await res.json();
+    } catch (error) {
+      res = { ok: false };
+      body = { error: error?.message };
+    }
+    if (id !== state.sessionId) return;
+    if (!res.ok) {
+      cwd.error = body?.error || 'the move did not take';
+      clearTimeout(cwd.errorTimer);
+      cwd.errorTimer = setTimeout(() => { cwd.error = null; drawCwd(); }, 5000);
+      drawCwd();
+      return;
+    }
+    if (!body.sameRepo) { location.reload(); return; }
+    cwd.info = { ...cwd.info, folder: body.folder, exists: true };
+    cwd.pending = Boolean(body.held);
+    drawCwd();
+  }
+
+  // Completion for a typed folder: the parent's subfolders, from upstream's own
+  // folder browser.
+  let completeTimer = null;
+  function complete(input, list) {
+    clearTimeout(completeTimer);
+    completeTimer = setTimeout(async () => {
+      const typed = input.value;
+      if (!typed.startsWith('/')) return;
+      const parent = typed.endsWith('/') ? typed : typed.slice(0, typed.lastIndexOf('/') + 1);
+      try {
+        const res = await fetch(`/api/file-tree/browse-filesystem?path=${encodeURIComponent(parent)}`, { headers: authHeaders() });
+        const { suggestions = [] } = res.ok ? await res.json() : {};
+        list.replaceChildren(...suggestions.filter((d) => d.path?.startsWith(typed)).slice(0, 50)
+          .map((d) => { const o = el('option'); o.value = d.path; return o; }));
+      } catch {
+        // No completion: the field still takes a typed path.
+      }
+    }, 200);
+  }
+
+  function buildCwd() {
+    const d = el('details', 'kit-cwd');
+    const now = el('summary', 'kit-ag-pill kit-cwd-now');
+    const menu = el('div', 'kit-cwd-menu');
+    const rows = el('div', 'kit-cwd-list');
+    const input = el('input', 'kit-cwd-path');
+    const list = el('datalist');
+    list.id = 'kit-cwd-dl';
+    input.setAttribute('list', list.id);
+    input.placeholder = 'Another folder, e.g. /home/you/repo';
+    input.setAttribute('aria-label', 'Run this session in another folder');
+    input.addEventListener('input', () => complete(input, list));
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || !input.value.trim()) return;
+      e.preventDefault();
+      d.open = false;
+      moveTo(input.value.trim());
+    });
+    d.addEventListener('toggle', () => { if (d.open) { input.value = ''; drawCwd(); } });
+    menu.append(rows, input, list);
+    d.append(now, menu);
+    return d;
+  }
+
+  function drawCwd() {
+    const shell = document.querySelector('.chat-composer-shell');
+    let d = shell?.querySelector('.kit-cwd') ?? null;
+    if (!state.sessionId || !cwd.info || cwd.sessionId !== state.sessionId || !shell) { d?.remove(); return; }
+    const p = shell.querySelector('.kit-ag-pill');
+    if (!p) return;
+    if (!d) d = buildCwd();
+    if (p.nextElementSibling !== d) p.after(d);
+    const { info } = cwd;
+    d.classList.toggle('kit-cwd-missing', !info.exists);
+    const now = d.querySelector('.kit-cwd-now');
+    const pending = cwd.pending && state.map?.hold ? el('span', 'kit-cwd-pending', 'after the background work') : null;
+    now.replaceChildren(cwdLabel(info), ...(pending ? [' ', pending] : []));
+    now.title = cwd.error || (info.exists ? info.folder
+      : `${info.folder} no longer exists. Pick another folder for the next turn.`);
+    const rows = d.querySelector('.kit-cwd-list');
+    rows.replaceChildren(...info.worktrees.map((w) => {
+      const b = el('button', w.path === info.folder ? 'now' : '');
+      b.type = 'button';
+      b.dataset.path = w.path;
+      b.title = w.path;
+      b.append(el('span', 'l', w.label), el('span', 'b', w.branch ?? 'detached'));
+      b.addEventListener('click', () => { d.open = false; if (w.path !== info.folder) moveTo(w.path); });
+      return b;
+    }));
+  }
+
+  // <details> does not close when you click elsewhere.
+  document.addEventListener('click', (e) => {
+    const d = document.querySelector('details.kit-cwd[open]');
+    if (d && !d.contains(e.target)) d.open = false;
+  });
+
   // ------------------------------------------------------------- polling
   const sessionFromUrl = () => location.pathname.match(/\/session\/([^/?#]+)/)?.[1] ?? null;
   // One poll at a time per session: a first read of a large transcript can
@@ -441,6 +587,12 @@
       state.map = null;
       close();
       drawPill();
+      cwd.sessionId = id;
+      cwd.info = null;
+      cwd.pending = false;
+      cwd.error = null;
+      drawCwd();
+      if (id && token()) loadCwd(id);
     }
     if (id && inflight !== id && document.visibilityState === 'visible' && token()) {
       inflight = id;
@@ -458,6 +610,7 @@
     }
     drawPill();
     decorateSteer();
+    drawCwd();
   }
 
   const style = el('style');
@@ -476,6 +629,8 @@
     const shell = document.querySelector('.chat-composer-shell');
     const tok = shell && tokenPill(shell);
     if (!p || (tok && p.previousElementSibling !== tok)) drawPill();
+    const d = document.querySelector('.chat-composer-shell .kit-cwd');
+    if (cwd.info && (!d || d.previousElementSibling?.classList.contains('kit-ag-pill') !== true)) drawCwd();
   })
     .observe(document.body, { childList: true, subtree: true });
   tick();
