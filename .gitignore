@@ -21,3 +21,6 @@ id_rsa*
 .netrc
 
 .DS_Store
+
+# Claude Code worktrees; the project skills beside them are tracked.
+.claude/worktrees/
