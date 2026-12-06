@@ -498,6 +498,11 @@ are untouched, so a file outside the project opens but does not save.
 
 The window it measures against is `CONTEXT_WINDOW` (default 160,000); the unit sets 1,000,000.
 
+**Sessions auto-compact near 400K**, as the CLI and VS Code now do on 1M models. The CLI gives
+that default only to the entrypoints it knows, and CloudCLI's (`claudecodeui`) is not one of them,
+so the kit passes `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` to the CLI. Set that variable in the
+unit to choose another window (`1000000` restores upstream's behaviour).
+
 ## Worktrees
 
 ```bash

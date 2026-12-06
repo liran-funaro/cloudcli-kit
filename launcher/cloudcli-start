@@ -2650,6 +2650,30 @@ homed = group(runtime, HOME_CWD,
 if homed is not None:
     runtime = homed
 
+# --- patch 27: auto-compact near 400K, as the CLI and VS Code do ----------------
+# Claude Code 2.1.335 compacts 1M models near 400K by default, but only for the
+# entrypoints it lists (cli, claude-vscode, sdk-cli, sdk-ts, ...). CloudCLI runs
+# the CLI as CLAUDE_CODE_ENTRYPOINT=claudecodeui, which is not on that list, so
+# its sessions kept the full 1M window: `/autocompact` under that entrypoint says
+# "1m tokens (default for this model)", and every compaction in its sessions was
+# a manual one at 250K-640K. The window is set as a default under the host env,
+# so a CLAUDE_CODE_AUTO_COMPACT_WINDOW in the unit still wins.
+# ponytail: a fixed 400000, not the CLI's per-model "auto"; drop this patch once
+# the CLI lists claudecodeui, or once CloudCLI runs as sdk-ts.
+COMPACT_WINDOW = [
+    ('auto-compact window',
+     "        CLAUDE_CODE_ENTRYPOINT: 'claudecodeui',\n",
+     "        CLAUDE_CODE_ENTRYPOINT: 'claudecodeui',\n"
+     "        // KIT: the CLI's 400K auto-compact default skips this entrypoint (patch 27).\n"
+     "        CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000',\n", 1),
+]
+
+windowed = group(runtime, COMPACT_WINDOW,
+                 '  auto-compact window NOT applied -- anchors moved; sessions compact at '
+                 'the full 1M instead of near 400K')
+if windowed is not None:
+    runtime = windowed
+
 # --- patch 21: the counter after a compaction (live) ---------------------------
 # A compaction replaces the context, and nothing the counter reads says so. It
 # republishes only from a complete per-call assistant frame, and the one call a
