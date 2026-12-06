@@ -89,7 +89,8 @@
 .kit-cwd-list .l{flex:0 0 40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kit-cwd-list .b{flex:1;min-width:0;color:hsl(var(--muted-foreground));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kit-cwd-path{display:block;width:calc(100% - 24px);margin:6px 12px 2px;padding:4px 8px;border:1px solid hsl(var(--border));
-  border-radius:6px;background:hsl(var(--background));color:hsl(var(--foreground));font:12px ui-monospace,monospace}`;
+  border-radius:6px;background:hsl(var(--background));color:hsl(var(--foreground));font:12px ui-monospace,monospace}
+.kit-tabs-icons [role="tab"][aria-selected="false"]>span.truncate{display:none!important}`;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -623,6 +624,30 @@
     if (d && !d.contains(e.target) && !d._kitMenu?.contains(e.target)) d.open = false;
   });
 
+  // ------------------------------------------------------------- the view tabs
+  // From 1024px up, upstream shows every tab's label and scrolls the strip when
+  // they don't fit, so plugin tabs fall off a small screen. When they don't fit,
+  // show what upstream shows below 1024px: the icons, and the active tab's label.
+  const tabList = () => document.querySelector('.overflow-x-auto > [role="tablist"]');
+  function fitTabs() {
+    const list = tabList();
+    if (!list) return;
+    // Both in one task, so the page never paints the measuring state.
+    list.classList.remove('kit-tabs-icons');
+    if (list.parentElement.scrollWidth > list.parentElement.clientWidth + 1) list.classList.add('kit-tabs-icons');
+  }
+  // The list resizes when the active tab changes, the strip when the header does.
+  const tabSizes = window.ResizeObserver && new ResizeObserver(fitTabs);
+  let watchedTabs = null;
+  function watchTabs() {
+    const list = tabList();
+    if (list === watchedTabs) return;
+    watchedTabs = list;
+    fitTabs();
+    if (tabSizes && list) { tabSizes.disconnect(); tabSizes.observe(list); tabSizes.observe(list.parentElement); }
+  }
+  window.addEventListener('resize', fitTabs);
+
   // ------------------------------------------------------------- polling
   const sessionFromUrl = () => location.pathname.match(/\/session\/([^/?#]+)/)?.[1] ?? null;
   // One poll at a time per session: a first read of a large transcript can
@@ -659,6 +684,7 @@
     drawPill();
     decorateSteer();
     drawCwd();
+    fitTabs(); // room the title side gives back resizes neither observed box
     if (id && token() && document.visibilityState === 'visible'
       && (!cwd.info || cwd.info.pending || ++cwd.ticks % 10 === 0)) loadCwd(id);
   }
@@ -672,6 +698,7 @@
   // whenever it has lost its place.
   new MutationObserver(() => {
     // Navigation re-renders the page before the next poll: notice a switch here.
+    watchTabs();
     if (sessionFromUrl() !== state.sessionId) { tick(); return; }
     // The header and the composer re-render: put the chip back where it belongs.
     const anchor = cwdAnchor();

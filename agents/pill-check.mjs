@@ -275,6 +275,22 @@ assert.ok(chip()?.classList.contains('kit-cwd-missing'), 'a folder that no longe
 assert.equal(chipNow().textContent, 'gone');
 await navigate('/');
 assert.equal(chip(), null, 'no session, no chip');
+
+// The view tabs: icons only while the labels don't fit (jsdom has no layout, so the widths are faked).
+document.body.insertAdjacentHTML('beforeend', `<div class="scrollbar-hide max-w-full overflow-x-auto"><div role="tablist">
+  <button role="tab" aria-selected="true"><svg></svg><span class="inline max-w-28 truncate">Chat</span></button>
+  <button role="tab" aria-selected="false"><svg></svg><span class="hidden truncate lg:inline">Review PRs</span></button></div></div>`);
+const tabs = document.querySelector('[role="tablist"]');
+let room = 300;
+Object.defineProperty(tabs.parentElement, 'clientWidth', { get: () => room });
+Object.defineProperty(tabs.parentElement, 'scrollWidth', { get: () => (tabs.classList.contains('kit-tabs-icons') ? 200 : 400) });
+await settle();
+const label = (i) => window.getComputedStyle(tabs.querySelectorAll('span.truncate')[i]).display;
+assert.equal(label(1), 'none', 'labels that do not fit: an inactive tab shows its icon only');
+assert.notEqual(label(0), 'none', 'the active tab keeps its label');
+room = 500;
+window.dispatchEvent(new window.Event('resize'));
+assert.ok(!tabs.classList.contains('kit-tabs-icons'), 'room for every label: the labels come back');
 console.log('agent pill: all checks passed');
 // The script polls forever, as a page does: end here rather than tear the page down under it.
 process.exit(0);

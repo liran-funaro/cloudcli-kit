@@ -14,7 +14,7 @@ reason it went, is in [history.md](history.md).
 | | What you get | Off switch |
 |---|---|---|
 | [Appearance](#appearance) | surfaces, accent, typography, inline code, a chat that uses the whole pane | delete the stylesheet |
-| [Sidebar and composer](#the-sidebar-and-composer) | Conversations as the default tab, model descriptions, the CLI's own commands, ⌘/Ctrl+Enter to send, today's spend in the footer | `CLOUDCLI_FRONTEND=0` |
+| [Sidebar and composer](#the-sidebar-and-composer) | Conversations as the default tab, model descriptions, the CLI's own commands, ⌘/Ctrl+Enter to send, today's spend in the footer, view tabs that fit a small screen | `CLOUDCLI_FRONTEND=0` |
 | [The model menu and the pinned alias](#the-model-menu-and-the-pinned-alias) | every option described, unservable ones dropped, `opus` pinned to the version the gateway serves | `CLOUDCLI_MODEL_PIN=none`, `CLOUDCLI_DROP_MODELS=` |
 | [A Stop that always stops](#a-stop-that-always-stops) | an interrupt that cannot wedge | — |
 | [Steering](#steering) | Enter steers a running turn; a message during a hold goes into the held process | `CLOUDCLI_STEER=0` |
@@ -310,6 +310,11 @@ URL.
   with the cap, the reset date and the team's figure in its tooltip. It reads the json beside
   the Cost report, so no key reaches the browser, and refreshes every minute. With no report on
   disk it reads `today —` and says why.
+- **The view tabs fit.** From 1024px up, upstream shows every tab's label and scrolls the strip
+  sideways when they don't fit, so plugin tabs fall off a small screen. When they don't fit,
+  the tabs show what upstream shows on a narrow screen: the icons, and the active tab's label.
+  The labels come back once there is room. This lives in the agent map's browser script, so
+  `CLOUDCLI_AGENTS=0` turns it off; `agents/pill-check.mjs` checks it.
 
 ## The model menu and the pinned alias
 
