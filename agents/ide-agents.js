@@ -72,7 +72,7 @@
 .kit-cwd-now:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
 .kit-cwd-missing .kit-cwd-now{color:#d97706;text-decoration:line-through}
 .kit-cwd-pending{color:#d97706;font-size:11px}
-.kit-cwd-menu{position:absolute;bottom:calc(100% + 6px);left:0;z-index:60;width:min(460px,calc(100vw - 32px));padding:6px 0;
+.kit-cwd-menu{position:fixed;z-index:60;width:min(460px,calc(100vw - 32px));max-height:min(60vh,420px);overflow:auto;padding:6px 0;
   border:1px solid hsl(var(--border));border-radius:10px;background:hsl(var(--popover));color:hsl(var(--popover-foreground));
   box-shadow:0 10px 30px rgba(0,0,0,.18);font-size:13px}
 .kit-cwd-list button{display:flex;width:100%;gap:12px;padding:5px 12px;border:0;background:none;color:inherit;text-align:left;cursor:pointer}
@@ -540,7 +540,14 @@
       d.open = false;
       moveTo(input.value.trim());
     });
-    d.addEventListener('toggle', () => { if (d.open) { input.value = ''; drawCwd(); } });
+    // Placed on the page above the chip, as the agents panel is: the composer box
+    // is overflow-hidden, and a menu inside it would be clipped to its last rows.
+    const place = () => {
+      const r = now.getBoundingClientRect();
+      menu.style.left = `${Math.max(16, Math.min(r.left, window.innerWidth - menu.offsetWidth - 16))}px`;
+      menu.style.bottom = `${Math.max(16, Math.round(window.innerHeight - r.top + 6))}px`;
+    };
+    d.addEventListener('toggle', () => { if (d.open) { input.value = ''; drawCwd(); place(); } });
     menu.append(rows, input, list);
     d.append(now, menu);
     return d;

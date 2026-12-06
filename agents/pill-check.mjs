@@ -204,6 +204,10 @@ chipNow().click();
 await settle();
 assert.deepEqual([...chip().querySelectorAll('.kit-cwd-list button')].map((b) => b.dataset.path), ['/r', '/r-wt'],
   "it lists the repository's worktrees, main first");
+const menu = chip().querySelector('.kit-cwd-menu');
+assert.equal(window.getComputedStyle(menu).position, 'fixed',
+  "the list is placed on the page, so the composer's overflow-hidden box cannot clip it");
+assert.match(menu.style.bottom, /^\d+px$/, 'above the chip');
 chip().querySelector('.kit-cwd-list button[data-path="/r"]').click();
 await settle();
 assert.deepEqual(puts, ['/r'], 'a worktree click moves the session there');
