@@ -1,0 +1,151 @@
+/* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
+   GET status every 30 s while mounted. Every string from the server goes in via
+   textContent: PR titles and details are written by other people.
+   The host calls mount(container, host) on activate, unmount(container) on leave. */
+
+const REFRESH_MS = 30 * 1000;
+
+const CSS = `
+  :host { display: block; }
+  .wrap { padding: 12px 16px; font-size: 13px; color: var(--foreground, inherit); }
+  .banner { margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--destructive, #c0392b);
+    background: var(--muted, rgba(127,127,127,.12)); line-height: 1.5; }
+  .meta, .err, .empty { color: var(--muted-foreground, #9aa1ac); margin: 0 0 10px; }
+  .err { color: var(--destructive, #c0392b); }
+  h3 { margin: 16px 0 6px; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+  td { padding: 6px 8px; border-top: 1px solid var(--border, #262a31); vertical-align: top; }
+  td.status { white-space: nowrap; font-weight: 600; }
+  .sub { color: var(--muted-foreground, #9aa1ac); font-size: 12px; }
+  .tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border, #262a31); font-size: 11px; }
+  a { color: inherit; text-decoration: underline; }
+  button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
+  pre { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; overflow: auto; max-height: 320px;
+    background: var(--muted, rgba(127,127,127,.12)); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; white-space: pre-wrap; }
+`;
+
+const pad = (n) => String(n).padStart(2, '0');
+// HH:MM local; "Dec 7 HH:MM" when not today.
+function fmt(ms) {
+  const d = new Date(ms);
+  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === new Date().toDateString()) return t;
+  return `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()} ${t}`;
+}
+
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'text') n.textContent = v;
+    else if (k === 'class') n.className = v;
+    else n.setAttribute(k, v);
+  }
+  n.append(...kids.filter(Boolean));
+  return n;
+}
+
+function build(root, host) {
+  const shadow = root.attachShadow({ mode: 'open' });
+  const wrap = el('div', { class: 'wrap' });
+  shadow.append(el('style', { text: CSS }), wrap);
+  const openLogs = new Map(); // key -> log text, so a refresh keeps panels open
+
+  function showLog(key, tr, text) {
+    tr.querySelector('pre')?.remove();
+    tr.children[1].append(el('pre', { text: text || '(empty)' }));
+    openLogs.set(key, text);
+  }
+
+  async function toggleLog(key, tr) {
+    const open = tr.querySelector('pre');
+    if (open) {
+      open.remove();
+      openLogs.delete(key);
+      return;
+    }
+    try {
+      showLog(key, tr, (await host.rpc('GET', 'log?key=' + encodeURIComponent(key))).text);
+    } catch (e) {
+      showLog(key, tr, `could not load the log: ${e?.message || e}`);
+    }
+  }
+
+  function row(p) {
+    const title = el('div', {}, el('a', { href: p.prUrl, target: '_blank', rel: 'noopener', text: `#${p.number} ${p.title}` }));
+    if (p.draft) title.append(el('span', { class: 'tag', text: 'draft' }));
+    if (p.mode === 'default') title.append(el('span', { class: 'tag', text: 'read-only' }));
+    if (p.mode === 'auto') title.append(el('span', { class: 'tag', text: 'auto' }));
+    if (p.imported) title.append(el('span', { class: 'tag', text: 'imported' }));
+    const sub = el('div', { class: 'sub', text: `by ${p.author}` });
+    if (p.lastRunAt) sub.append(` · last run ${fmt(p.lastRunAt)}`);
+    if (p.nextRunAt) sub.append(` · next run after ${fmt(p.nextRunAt)}`);
+    const main = el('td', {}, title, sub);
+    if (p.statusDetail) main.append(el('div', { class: 'sub', text: p.statusDetail }));
+    const links = [];
+    if (p.sessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.sessionId)}`, text: 'Open session' }));
+    if (p.earlierSessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.earlierSessionId)}`, text: 'Earlier session' }));
+    const tr = el('tr', {}, el('td', { class: 'status', text: p.status }), main);
+    if (p.liranChanges > 0) {
+      const b = el('button', { class: 'link', type: 'button', text: `${p.liranChanges} of your comments changed` });
+      b.addEventListener('click', () => toggleLog(p.key, tr));
+      links.push(b);
+    }
+    const bar = el('div', { class: 'sub' });
+    links.forEach((l, i) => bar.append(i ? ' · ' : '', l));
+    main.append(bar);
+    if (openLogs.has(p.key)) showLog(p.key, tr, openLogs.get(p.key));
+    return tr;
+  }
+
+  function render(s) {
+    const kids = [];
+    const problems = [...(s.config?.ok ? [] : s.config?.problems ?? ['config problem']), ...(s.pollErrors ?? [])];
+    if (problems.length || s.autoPatchMissing) {
+      const b = el('div', { class: 'banner' });
+      for (const t of problems) b.append(el('div', { text: String(t) }));
+      if (s.autoPatchMissing) b.append(el('div', { text: 'CloudCLI patch 28 (allows auto permission mode in the Agent API) is missing: trusted PRs cannot run in auto mode.' }));
+      kids.push(b);
+    }
+    const meta = [s.running ? `running: ${s.running}` : 'idle'];
+    if (s.lastPollAt) meta.push(`last poll ${fmt(s.lastPollAt)}`);
+    if (s.nextPollAt) meta.push(`next poll ${fmt(s.nextPollAt)}`);
+    kids.push(el('p', { class: 'meta', text: meta.join(' · ') }));
+    const repos = [...new Set([...(s.config?.repos ?? []), ...s.prs.map((p) => p.repo)])];
+    for (const repo of repos) {
+      const prs = s.prs.filter((p) => p.repo === repo);
+      const table = el('table');
+      if (prs.length) table.append(...prs.map(row));
+      else table.append(el('tr', {}, el('td', { class: 'empty', text: 'no PRs' })));
+      kids.push(el('h3', { text: repo }), table);
+    }
+    return kids;
+  }
+
+  let timer = null;
+  async function load() {
+    let kids;
+    try {
+      kids = render(await host.rpc('GET', 'status'));
+    } catch (e) {
+      kids = [el('p', { class: 'err', text: `could not load status: ${e?.message || e}` })];
+    }
+    if (timer !== null) wrap.replaceChildren(...kids); // not after unmount
+  }
+  timer = setInterval(load, REFRESH_MS);
+  return { ready: load(), destroy() { clearInterval(timer); timer = null; } };
+}
+
+// Parked on the container: the host re-imports this module per mount.
+export async function mount(container, host) {
+  container.__prReview?.destroy(); // a second mount must not leak the first timer
+  const root = document.createElement('div');
+  container.replaceChildren(root);
+  container.__prReview = build(root, host);
+  await container.__prReview.ready;
+}
+
+export function unmount(container) {
+  container.__prReview?.destroy();
+  delete container.__prReview;
+  container.replaceChildren();
+}

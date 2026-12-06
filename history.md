@@ -57,6 +57,13 @@ all), is in git at `2aa4773`: `git show 2aa4773:README.md`.
 
 The startup report and what moved, release by release. Patch numbers are the launcher's.
 
+### The PR Reviews plugin
+
+New: a tab that drafts pending reviews of other people's PRs on the watched repos
+([README](README.md#pr-reviews)). `install.sh` copies it like the Cost tab and seeds its config
+once, mode 600. Launcher patch 28 lets the Agent API accept `permissionMode: "auto"`, which it
+needs. Nothing is submitted by it, and the draft's record is kept outside the agent's folder.
+
 ### Upgrading to 1.37.11
 
 No anchor moved: every patch applies, with the same report as on 1.37.10 (frontend 21/22, the

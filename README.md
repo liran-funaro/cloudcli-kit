@@ -30,6 +30,7 @@ reason it went, is in [history.md](history.md).
 | Agent API auto mode | API-key callers can ask for permissionMode "auto" | — |
 | [The Cost tab](#the-cost-tab) | what the proxy has billed, against the budget cycle | `CLOUDCLI_COST=0`, `--no-cost` |
 | [Reporting to Slack](#reporting-to-slack) | a finished run reported to your phone | `--no-slack` |
+| [PR Reviews](#pr-reviews) | pending reviews of other people's PRs, drafted overnight and never submitted | `--no-pr-review` |
 
 ## Why a launcher and not a plugin
 
@@ -104,12 +105,14 @@ cd cloudcli-kit
 ~/bin/cloudcli-model-check             says whether the model names still agree
 ~/.claude/skills/reporting-to-slack/   teaches Claude Code sessions to use the Slack command
 ~/.claude-code-ui/plugins/cost/        the Cost tab
+~/.claude-code-ui/plugins/pr-review/   the PR Reviews tab and its poller
+~/.config/cloudcli/pr-review.json      its config (written once, mode 600)
 ```
 
 Nothing is restarted, so it is safe while a session runs; reload the browser to see the browser
-half. `--no-cost` and `--no-slack` leave those parts out, `--no-apply` installs the files without
-patching the package, and `--force` replaces a stylesheet you have edited (backing it up first).
-Add `~/bin` to `PATH` if it is not there.
+half. `--no-cost`, `--no-slack` and `--no-pr-review` leave those parts out, `--no-apply` installs
+the files without patching the package, and `--force` replaces a stylesheet you have edited
+(backing it up first). Add `~/bin` to `PATH` if it is not there.
 
 ### 3. Run it
 
@@ -193,10 +196,11 @@ CLOUDCLI_LINKS=0 ~/bin/cloudcli-start       # no clickable paths, no ~ read
 rm ~/.config/cloudcli/ide-theme.css         # the stylesheet is un-linked on the next start
 ```
 
-The rest of the [switches](#switches) work the same way. To remove the kit altogether: delete
-what `install.sh` put in `~/bin`, `~/.config/cloudcli` and `~/.claude-code-ui/plugins/cost/`,
-then reinstall the package (or copy each `<file>.kitorig` in `dist-server/` back over its file)
-and start `~/.npm-global/bin/cloudcli` directly.
+The rest of the [switches](#switches) work the same way. To remove the kit altogether: delete what
+`install.sh` put in `~/bin`, `~/.config/cloudcli`, `~/.claude-code-ui/plugins/cost/` and
+`~/.claude-code-ui/plugins/pr-review/` (plus `~/.local/share/cloudcli-pr-review/`), then reinstall
+the package (or copy each `<file>.kitorig` in `dist-server/` back over its file) and start
+`~/.npm-global/bin/cloudcli` directly.
 
 ## How the patching works
 
@@ -248,7 +252,9 @@ needs re-pointing. It only reports.
 **What lands when.** A browser-side patch is live on the next reload. A server-side one is in
 node's memory, so it lands on the next server start, which the launcher never forces.
 
-**The Agent API accepts `auto`.** CloudCLI's `POST /api/agent` refuses `permissionMode: "auto"`; the PR review plugin runs unattended and needs it, so the launcher adds it to the accepted list. It lands on the next server restart.
+**The Agent API accepts `auto`.** CloudCLI's `POST /api/agent` refuses `permissionMode: "auto"`;
+the PR review plugin runs unattended and needs it, so the launcher adds it to the accepted list.
+It lands on the next server restart.
 
 ## Appearance
 
@@ -732,6 +738,57 @@ Slack says why (usually a declared variable that arrived empty).
 installed per user, and its description matches reporting situations only (a finished run, an
 unattended job, an explicit ask), not every mention of Slack.
 
+## PR Reviews
+
+A plugin tab that reviews other people's open PRs on the repos you watch, so a pending review is
+waiting for you in the morning. It polls GitHub, and for each PR that is new or has changed it
+makes a worktree at the PR head, opens a CloudCLI session in it, and has the agent write a draft.
+The plugin then puts that draft on GitHub as a **pending** review, visible only to you. It never
+submits one. Open the session from the tab to talk to the agent, edit the draft in GitHub as you
+like, and submit it yourself. Your edits are kept: the plugin tells yours from the agent's and
+merges on the next run.
+
+Config is `~/.config/cloudcli/pr-review.json` (mode 600, read again on every poll). `install.sh`
+seeds it once and never overwrites it:
+
+| Key | Default |
+|---|---|
+| `repos` | `owner/repo` mapped to your clone, for example `"Chaguar/committer": "~/workspace/chaguar-committer"` |
+| `apiKey` | `""`: create one in Settings > API & Tokens |
+| `cloudcliUrl` | `http://127.0.0.1:3001` |
+| `pollMinutes`, `perPrMinMinutes` | `10`, `60`: the poll interval, and the least time between runs of one PR |
+| `model` | `opus` |
+| `trustedAssociations` | `OWNER`, `MEMBER`, `COLLABORATOR` |
+| `ignoreAuthors` | `coveralls` |
+| `promptFile` | `null`: a replacement for [`review-prompt.md`](pr-review/plugin/review-prompt.md) |
+| `secretFiles` | `~/.config/secrets.sh`: `KEY=VALUE` files whose secret-named values join the secret scan |
+
+The PR is untrusted input, so:
+
+- **Auto mode only for trusted authors.** A PR whose `author_association` is in
+  `trustedAssociations` runs in `auto` (it can build and test); any other runs in `default`, where
+  only reads and your own allow rules run, and anything that would ask is denied.
+- **A PR that touches `.claude` or `.mcp.json` is skipped**, whoever wrote it, because its
+  hooks would run in the session. The check reads the commit checked out in the worktree, before
+  the plugin writes anything there.
+- **The plugin is the only writer to GitHub, and only to the pending review.** The agent produces
+  text; it is told never to touch GitHub, and nothing is ever submitted.
+- **A secret scan before every write.** The API key and the `gh` token must not appear in the
+  draft, nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
+  whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8
+  characters or more). A hit fails the run as `secret in review (value of <KEY>)`.
+- **The plugin's record of the draft is outside the agent's reach**, in
+  `~/.local/share/cloudcli-pr-review/`, and the worktree denies the agent that directory along
+  with `~/.ssh`, `~/.config`, `~/.claude`, `~/.claude-code-ui` and `~/.cloudcli`. An imported
+  session has no such deny file, so there the scan is the backstop.
+
+To review one PR now, run `node ~/.claude-code-ui/plugins/pr-review/server.mjs --once
+<owner/repo>#<n>`. It needs the config, ignores the per-PR interval, and still obeys the skip
+rule. Stop the plugin first (disable it in Settings > Plugins) so two runs do not collide.
+
+Checks: `node pr-review/plugin/check.mjs` is offline; `--live` adds read-only calls to GitHub, git
+and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom install will do.
+
 ## Checks
 
 Each check runs against the installed, patched package, so it tests what ships rather than a copy.
@@ -763,6 +820,7 @@ After an upgrade, run them all.
 | cost key order | `node cost/key-check.mjs` |
 | cost number formats | `bash cost/format-check.sh` |
 | Slack command | `notify/test-cloudcli-slack-report` |
+| PR reviews | `node pr-review/plugin/check.mjs [--live] [--dom <jsdom dir>]` |
 | Mac client | `node client/devproxyd-check.mjs` |
 | model names | `cloudcli-model-check --self-check` |
 

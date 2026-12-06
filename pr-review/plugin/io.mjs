@@ -1,0 +1,317 @@
+// Every side effect of the PR review plugin: GitHub, git, the Agent API, the session database, files.
+// Node built-ins only. Failures throw an Error carrying the command's stderr.
+//
+// GraphQL fields used (confirmed by introspection):
+//   PullRequest: id, reviews(states, author, first), reviewThreads(first)
+//   PullRequestReview: id, body, comments(first)
+//   PullRequestReviewComment: id, body, path, line, originalLine, startLine
+//     (no thread id and no diff side on the comment: both come from the thread)
+//   PullRequestReviewThread: id, diffSide, startDiffSide, comments(first){id}
+//   Inputs: AddPullRequestReviewInput{pullRequestId, commitOID}, UpdatePullRequestReviewInput{pullRequestReviewId, body},
+//     DeletePullRequestReviewCommentInput{id}, UpdatePullRequestReviewCommentInput{pullRequestReviewCommentId, body},
+//     AddPullRequestReviewThreadInput{pullRequestReviewId, path, line, side, startLine, startSide, body},
+//     AddPullRequestReviewThreadReplyInput{pullRequestReviewId, pullRequestReviewThreadId, body}
+import { execFile } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+
+// Hide only the node:sqlite ExperimentalWarning.
+const emit = process.emitWarning;
+process.emitWarning = (w, ...a) => (/SQLite/i.test(String(w?.message ?? w)) ? undefined : emit.call(process, w, ...a));
+
+export function run(cmd, args, { cwd, input } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = execFile(cmd, args, { cwd, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(`${cmd} ${args.join(' ')} failed: ${(stderr || err.message).trim()}`));
+      resolve(stdout);
+    });
+    if (input !== undefined) p.stdin.end(input);
+  });
+}
+
+// ---- GitHub
+
+export const ghJson = async (args) => JSON.parse(await run('gh', args));
+export const me = async () => (await run('gh', ['api', 'user', '--jq', '.login'])).trim();
+export const ghToken = async () => (await run('gh', ['auth', 'token'])).trim();
+
+// Paginated REST list as one flat array.
+const rest = async (endpoint) => (await ghJson(['api', endpoint, '--paginate', '--slurp'])).flat();
+
+async function gql(query, variables = {}) {
+  const out = JSON.parse(await run('gh', ['api', 'graphql', '--input', '-'], { input: JSON.stringify({ query, variables }) }));
+  if (out.errors?.length) throw new Error(`graphql failed: ${out.errors.map((e) => e.message).join('; ')}`);
+  return out.data;
+}
+
+export async function listOpenPRs(repo) {
+  const prs = await rest(`repos/${repo}/pulls?state=open&per_page=100`);
+  return prs.map((p) => ({
+    repo, number: p.number, nodeId: p.node_id, title: p.title, author: p.user.login, authorType: p.user.type,
+    association: p.author_association, draft: p.draft, headSha: p.head.sha, baseRef: p.base.ref, baseSha: p.base.sha,
+    body: p.body ?? '', labels: (p.labels ?? []).map((l) => l.name),
+  }));
+}
+
+export async function listEvents(repo, number) {
+  const [ic, rv, rc] = await Promise.all([
+    rest(`repos/${repo}/issues/${number}/comments?per_page=100`),
+    rest(`repos/${repo}/pulls/${number}/reviews?per_page=100`),
+    rest(`repos/${repo}/pulls/${number}/comments?per_page=100`),
+  ]);
+  const t = (s) => Date.parse(s);
+  return [
+    ...ic.map((c) => ({ kind: 'issue_comment', author: c.user.login, authorType: c.user.type, at: Math.max(t(c.created_at), t(c.updated_at)) })),
+    ...rv.filter((r) => r.state !== 'PENDING').map((r) => ({ kind: 'review', author: r.user.login, authorType: r.user.type, at: t(r.submitted_at) })),
+    ...rc.map((c) => ({ kind: 'review_comment', author: c.user.login, authorType: c.user.type, at: Math.max(t(c.created_at), t(c.updated_at)) })),
+  ];
+}
+
+const THREADS_Q = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{id path line originalLine isResolved isOutdated diffSide startDiffSide
+    comments(first:100){nodes{id body createdAt author{login}}}}}}}}`;
+
+// All review threads, paged (oldest first, so the newest are on the last page).
+async function threads(repo, number) {
+  const [owner, name] = repo.split('/');
+  const all = [];
+  for (let after = null; ;) {
+    const t = (await gql(THREADS_Q, { owner, name, number, after })).repository.pullRequest.reviewThreads;
+    all.push(...t.nodes);
+    if (!t.pageInfo.hasNextPage) return all;
+    after = t.pageInfo.endCursor;
+  }
+}
+
+export async function threadIds(repo, number) {
+  return new Set((await threads(repo, number)).map((t) => t.id));
+}
+
+export async function discussion(repo, number, sinceMs = 0) {
+  const [ic, rv, th] = await Promise.all([
+    rest(`repos/${repo}/issues/${number}/comments?per_page=100`),
+    rest(`repos/${repo}/pulls/${number}/reviews?per_page=100`),
+    threads(repo, number),
+  ]);
+  const mark = (at) => (Date.parse(at) > sinceMs ? ' **new**' : '');
+  const quote = (s) => (s || '').split('\n').map((l) => `> ${l}`).join('\n');
+  const out = [`# Discussion on ${repo}#${number}`, '', '## Issue comments', ''];
+  for (const c of ic) out.push(`### ${c.user.login}, ${c.created_at}${mark(c.updated_at)}`, quote(c.body), '');
+  out.push('## Reviews', '');
+  for (const r of rv.filter((x) => x.state !== 'PENDING')) {
+    out.push(`### ${r.user.login}, ${r.state}, ${r.submitted_at}${mark(r.submitted_at)}`, quote(r.body), '');
+  }
+  out.push('## Review threads', '');
+  for (const t of th) {
+    out.push(`### Thread ${t.id} — ${t.path}:${t.line ?? t.originalLine ?? '?'}${t.isResolved ? ' (resolved)' : ''}${t.isOutdated ? ' (outdated)' : ''}`);
+    for (const c of t.comments.nodes) out.push(`**${c.author?.login ?? 'ghost'}**, ${c.createdAt}${mark(c.createdAt)}`, quote(c.body), '');
+  }
+  return out.join('\n');
+}
+
+const PENDING_Q = `query($owner:String!,$name:String!,$number:Int!,$me:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){
+  reviews(states:PENDING,first:10,author:$me){nodes{id body author{login}
+    comments(first:100){nodes{id body path line originalLine startLine}}}}}}}`;
+
+export async function pendingReview(repo, number, login) {
+  const [owner, name] = repo.split('/');
+  const pr = (await gql(PENDING_Q, { owner, name, number, me: login })).repository.pullRequest;
+  const r = pr.reviews.nodes.find((n) => n.author?.login === login);
+  if (!r) return null;
+  const byComment = new Map();
+  for (const t of await threads(repo, number)) for (const c of t.comments.nodes) byComment.set(c.id, t);
+  return {
+    id: r.id,
+    body: r.body,
+    comments: r.comments.nodes.map((c) => {
+      const t = byComment.get(c.id);
+      if (!t) throw new Error(`pending comment ${c.id} on ${repo}#${number} matches no review thread`);
+      return {
+        id: c.id, threadId: t.id, path: c.path, line: c.line ?? null, side: t.diffSide,
+        startLine: c.startLine ?? null, startSide: c.startLine == null ? null : (t.startDiffSide ?? t.diffSide),
+        originalLine: c.originalLine ?? null, body: c.body,
+      };
+    }),
+  };
+}
+
+export async function latestSubmittedReviewSha(repo, number, login) {
+  const mine = (await rest(`repos/${repo}/pulls/${number}/reviews?per_page=100`))
+    .filter((r) => r.user.login === login && r.state !== 'PENDING')
+    .sort((a, b) => Date.parse(a.submitted_at) - Date.parse(b.submitted_at));
+  return mine.length ? mine.at(-1).commit_id : null;
+}
+
+export class PartialWriteError extends Error {
+  constructor(message, done, step) {
+    super(message);
+    this.name = 'PartialWriteError';
+    this.done = done;
+    this.step = step;
+  }
+}
+
+// The only writes in this module. Additive first, destructive last, so a failure part-way loses nothing:
+// review, new threads, replies, edits, body (only if it changed), deletes. `done` labels are
+// `create review`, `thread <path>:<line>`, `reply <thread>`, `edit <id>`, `update body`, `delete <id>`.
+// `send` is the GraphQL call (check.mjs passes a fake).
+export async function applyPlan({ prNodeId, reviewId, headSha, plan, currentBody = '', send = gql }) {
+  const done = [];
+  const step = async (what, query, input) => {
+    try {
+      const d = await send(query, { input });
+      done.push(what);
+      return d;
+    } catch (e) {
+      throw new PartialWriteError(`${what} failed after ${done.length} successful mutation(s): ${e.message}`, done, what);
+    }
+  };
+  if (!reviewId) {
+    const d = await step('create review',
+      'mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id}}}',
+      { pullRequestId: prNodeId, commitOID: headSha });
+    reviewId = d.addPullRequestReview.pullRequestReview.id;
+  }
+  for (const t of plan.threads) {
+    const input = { pullRequestReviewId: reviewId, path: t.path, line: t.line, side: t.side, body: t.body };
+    if (t.startLine != null) Object.assign(input, { startLine: t.startLine, startSide: t.startSide });
+    await step(`thread ${t.path}:${t.line}`, 'mutation($input:AddPullRequestReviewThreadInput!){addPullRequestReviewThread(input:$input){clientMutationId}}', input);
+  }
+  for (const r of plan.replies) {
+    await step(`reply ${r.threadId}`, 'mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){clientMutationId}}',
+      { pullRequestReviewId: reviewId, pullRequestReviewThreadId: r.threadId, body: r.body });
+  }
+  for (const e of plan.edits) {
+    await step(`edit ${e.id}`, 'mutation($input:UpdatePullRequestReviewCommentInput!){updatePullRequestReviewComment(input:$input){clientMutationId}}',
+      { pullRequestReviewCommentId: e.id, body: e.body });
+  }
+  if (plan.body !== currentBody) {
+    await step('update body', 'mutation($input:UpdatePullRequestReviewInput!){updatePullRequestReview(input:$input){clientMutationId}}',
+      { pullRequestReviewId: reviewId, body: plan.body });
+  }
+  for (const id of plan.deletes) {
+    await step(`delete ${id}`, 'mutation($input:DeletePullRequestReviewCommentInput!){deletePullRequestReviewComment(input:$input){clientMutationId}}', { id });
+  }
+  return reviewId;
+}
+
+// ---- git
+
+const git = (clone, args, o = {}) => run('git', ['-C', clone, ...args], o);
+
+// With `baseRef`, the base branch's tip comes too (as refs/pr-review/<N>-base), so the merge base exists in a stale clone.
+export async function fetchHead(clone, repo, number, baseRef) {
+  await git(clone, ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'fetch', '--quiet', '--no-write-fetch-head',
+    `https://github.com/${repo}.git`, `+pull/${number}/head:refs/pr-review/${number}`,
+    ...(baseRef ? [`+refs/heads/${baseRef}:refs/pr-review/${number}-base`] : [])]);
+  return (await git(clone, ['rev-parse', `refs/pr-review/${number}`])).trim();
+}
+
+export async function ensureWorktree(clone, number, sha) {
+  const wt = `${clone}.pr-review.${number}`; // matchSession accepts project paths of the form clone + '.'
+  if (!fs.existsSync(wt)) {
+    await git(clone, ['worktree', 'add', '--detach', wt, sha]);
+    return { path: wt, moved: true, dirty: false };
+  }
+  // Never touch a directory that is not this clone's worktree (Liran has hand-made `<clone>.pr-N` ones).
+  // A listed worktree whose directory was deleted (prunable) has no realpath; skip it, don't fail.
+  const listed = (await git(clone, ['worktree', 'list', '--porcelain'])).split('\n\n').flatMap((b) => {
+    const p = /^worktree (.*)$/m.exec(b)?.[1];
+    if (!p || /^prunable/m.test(b)) return [];
+    try { return [fs.realpathSync.native(p)]; } catch { return []; }
+  });
+  if (!listed.includes(fs.realpathSync.native(wt))) throw new Error(`${wt} exists but is not a worktree of ${clone}`);
+  if ((await git(wt, ['status', '--porcelain', '--untracked-files=no'])).trim()) return { path: wt, moved: false, dirty: true };
+  const was = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await git(wt, ['checkout', '--detach', sha]);
+  return { path: wt, moved: was !== sha, dirty: false };
+}
+
+export async function ensureExclude(clone, lines) {
+  const common = (await git(clone, ['rev-parse', '--git-common-dir'])).trim();
+  const file = path.join(path.resolve(clone, common), 'info', 'exclude');
+  const have = readText(file, '');
+  const missing = lines.filter((l) => !have.split('\n').includes(l));
+  if (!missing.length) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, (have && !have.endsWith('\n') ? '\n' : '') + missing.join('\n') + '\n');
+}
+
+export const mergeBase = async (clone, a, b) => (await git(clone, ['merge-base', a, b])).trim();
+
+// Paths the commit checked out in `worktree` changes against its merge base with `baseRef`: what the
+// session will actually load, which may be behind the PR head when the worktree is dirty.
+export async function changedFiles(worktree, baseRef) {
+  const base = await mergeBase(worktree, baseRef, 'HEAD');
+  const out = await git(worktree, ['diff', '--name-only', '-z', '--no-renames', '--no-relative', base, 'HEAD']);
+  return out.split('\0').filter(Boolean);
+}
+export const diff = (clone, from, to) => git(clone, ['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', from, to]);
+
+export async function reachable(clone, sha) {
+  try {
+    await git(clone, ['cat-file', '-e', `${sha}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---- Agent API
+
+// ponytail: no timeout by design (runs last hours); the caller owns cancellation via the session.
+export function runAgent({ url, apiKey, projectPath, sessionId, message, mode, model }) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify({ projectPath, sessionId, message, permissionMode: mode, model, unattended: true, stream: false });
+    const req = http.request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-api-key': apiKey },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', (e) => resolve({ status: res.statusCode, error: e.message }));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let j = null;
+        try { j = JSON.parse(raw); } catch { /* not JSON */ }
+        if (res.statusCode >= 300) return resolve({ status: res.statusCode, error: j?.error ?? j?.message ?? raw });
+        const str = (v) => (typeof v === 'string' ? v : Array.isArray(v) ? v.map((b) => (typeof b === 'string' ? b : b?.text ?? '')).join('') : '');
+        const text = (j?.messages ?? []).map((m) => (typeof m === 'string' ? m : str(m.content) || str(m.text))).join('\n');
+        resolve({ status: res.statusCode, sessionId: j?.sessionId, text, aborted: j?.aborted === true });
+      });
+    });
+    req.on('error', (e) => resolve({ status: 0, error: e.message }));
+    req.end(body);
+  });
+}
+
+// ---- Sessions
+
+export async function sessionRows(dbPath = path.join(os.homedir(), '.cloudcli', 'auth.db')) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db.prepare('SELECT session_id, custom_name, project_path, updated_at FROM sessions WHERE isArchived = 0 OR isArchived IS NULL').all();
+  } finally {
+    db.close();
+  }
+}
+
+// ---- Files
+
+export function readText(p, fallback) {
+  try { return fs.readFileSync(p, 'utf8'); } catch { return fallback; }
+}
+export function readJson(p, fallback) {
+  let s;
+  try { s = fs.readFileSync(p, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; }
+  return JSON.parse(s);
+}
+export function writeJsonAtomic(p, obj) {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
+  fs.renameSync(tmp, p);
+}

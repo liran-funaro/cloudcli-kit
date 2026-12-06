@@ -13,10 +13,13 @@
 #   ~/bin/cloudcli-model-check         says whether the model names still agree
 #   ~/.claude/skills/reporting-to-slack  teaches every Claude Code session to use it
 #   ~/.claude-code-ui/plugins/cost/    the tab that shows it
+#   ~/.claude-code-ui/plugins/pr-review/  the PR Reviews tab and its poller
+#   ~/.config/cloudcli/pr-review.json  its config, seeded once (mode 600, holds an API key)
 #
 #   --force        overwrite ide-theme.css with the repo's copy (backs up first)
 #   --no-cost      skip the Cost tab and its report script
 #   --no-slack     skip the Slack report script and its skill
+#   --no-pr-review skip the PR Reviews plugin and its config
 #   --no-apply     install the files but do not touch the package yet
 #
 # Never restarts anything: the running server and any in-flight session are left
@@ -32,12 +35,14 @@ FORCE=0
 APPLY=1
 COST=1
 SLACK=1
+PR_REVIEW=1
 
 for arg in "$@"; do
   case $arg in
     --force) FORCE=1 ;;
     --no-cost) COST=0 ;;
     --no-slack) SLACK=0 ;;
+    --no-pr-review) PR_REVIEW=0 ;;
     --no-apply) APPLY=0 ;;
     # The header comment above IS the help text, printed up to the first line
     # of code -- so editing one can never leave the other behind.
@@ -145,6 +150,45 @@ if [[ $COST == 1 ]]; then
     echo "    cp $REPO/systemd/cloudcli-cost.{service,timer} ~/.config/systemd/user/"
     echo "    systemctl --user daemon-reload && systemctl --user enable --now cloudcli-cost.timer"
   fi
+fi
+
+# --- the PR Reviews tab ------------------------------------------------------
+# Copied like the Cost tab. Its config is yours (it holds an API key), so it is
+# written once, mode 600, and never printed or overwritten afterwards.
+if [[ $PR_REVIEW == 1 ]]; then
+  echo "pr reviews:"
+  mkdir -p "$PLUGINS/pr-review"
+  for f in manifest.json index.js server.mjs logic.mjs io.mjs review-prompt.md icon.svg; do
+    cp -f "$REPO/pr-review/plugin/$f" "$PLUGINS/pr-review/$f"
+  done
+  echo "  installed $PLUGINS/pr-review"
+  if [[ -e $CONF/pr-review.json ]]; then
+    echo "  keeping your $CONF/pr-review.json"
+  else
+    (
+      umask 077
+      cat >"$CONF/pr-review.json" <<JSON
+{
+  "pollMinutes": 10,
+  "perPrMinMinutes": 60,
+  "model": "opus",
+  "trustedAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
+  "ignoreAuthors": ["coveralls"],
+  "cloudcliUrl": "http://127.0.0.1:3001",
+  "promptFile": null,
+  "secretFiles": ["~/.config/secrets.sh"],
+  "repos": {
+    "Chaguar/committer": "$HOME/workspace/chaguar-committer",
+    "Chaguar/common": "$HOME/workspace/chaguar-common"
+  },
+  "apiKey": ""
+}
+JSON
+    )
+    echo "  wrote $CONF/pr-review.json"
+  fi
+  echo "  next: create an API key in Settings > API & Tokens and put it in $CONF/pr-review.json,"
+  echo "  then enable PR Reviews in Settings > Plugins"
 fi
 
 # --- the Slack report command ------------------------------------------------

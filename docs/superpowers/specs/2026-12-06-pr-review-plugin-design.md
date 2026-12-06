@@ -171,12 +171,14 @@ edits apply without a restart:
   "model": "opus",
   "trustedAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
   "ignoreAuthors": ["coveralls"],
-  "promptFile": null
+  "promptFile": null,
+  "secretFiles": ["~/.config/secrets.sh"]
 }
 ```
 
 Each repo maps to Liran's local clone, which the worktrees are made from.
-`promptFile` null means the shipped `review-prompt.md`. If the file or the key
+`promptFile` null means the shipped `review-prompt.md`. `secretFiles` are
+shell-style env files whose values join the secret scan (Safety rule 4). If the file or the key
 is missing, the tab says how to fix it and nothing runs.
 
 ### On disk
@@ -190,26 +192,29 @@ is missing, the tab says how to fix it and nothing runs.
     uncommitted changes to tracked files (from Liran or the agent). In that
     case it is left alone, and the agent is told it is behind and why.
     Untracked build output doesn't count as a change.
-  - Inside it, `.pr-review/` holds the plugin's files for that PR (below).
+  - Inside it, `.pr-review/` holds the per-run `context/` (below).
     The plugin adds `.pr-review/` to the clone's shared `.git/info/exclude`
     once, so it never shows in `git status`.
-- **`.pr-review/` in each worktree:**
-  - `context/`: files the plugin writes before each run (below).
+- **`.pr-review/` in each worktree:** `context/` only: the files the plugin
+  writes before each run (below).
+- **The plugin's record per PR, outside the worktree:**
+  `~/.local/share/cloudcli-pr-review/prs/<owner>__<repo>/<N>/`. The plugin
+  owns the bookkeeping of Liran's edits, so it can't sit in the agent's cwd.
   - `posted.json`: the draft exactly as the plugin last left it, with each
     comment's node id and body. This is how Liran's edits are told apart from
     the agent's.
   - `your-comments.log.md`: the log of every change the agent made to one of
-    Liran's comments (below).
+    Liran's comments (below). The tab's `/log` reads it from here.
   - `backup/`: the live draft as it was just before each write, named by
     timestamp.
 - **`.claude/settings.local.json` in each worktree,** written by the plugin
   (and excluded the same way, if the repo doesn't already ignore it). It only
-  denies `Read` of secret locations (Safety rule 4).
+  denies access to secret locations and the record dir (Safety rule 4).
 - **Plugin state:** `~/.local/share/cloudcli-pr-review/state.json`, one entry
   per PR (below). Write it atomically (temp file, then rename).
-- **Imported sessions** keep their own folder (see Import). Their `.pr-review/`
-  files live in a `.pr-review.<N>/` directory in that folder instead, so two
-  PRs that shared a folder don't collide.
+- **Imported sessions** keep their own folder (see Import). Their `context/`
+  lives in a `.pr-review.<N>/` directory in that folder instead, so two PRs
+  that shared a folder don't collide. The record dir is the same as above.
 
 The plugin writes to Liran's clones only through `git worktree add`, `git fetch`
 into `refs/pr-review/*`, and the one exclude line.
@@ -230,12 +235,19 @@ PR's files are the session's project files.
    - Either way, once Liran opens the session and chats, his turns use his
      own mode.
 2. **A PR that changes Claude's own configuration is not run automatically,
-   whoever wrote it.** Before each run, the plugin checks the PR's diff
-   against the base branch. If it touches any of these, the PR is marked
-   `skipped: PR changes Claude settings` and the tab links the files:
-   - `.claude/**`;
-   - `.mcp.json`;
-   - any `settings*.json` under a `.claude` directory.
+   whoever wrote it.** Before each run, right after the worktree is created
+   or moved and **before the plugin writes anything into it**, the plugin
+   checks the commit actually checked out there:
+   `git diff --name-only <merge-base(base tip, worktree HEAD)> <worktree HEAD>`.
+   That is what the session will load, so it is checked rather than GitHub's
+   file list: a dirty worktree is left behind the PR head (see On disk), and
+   is checked as it is. If any changed path matches `(^|/)\.claude(/|$)` (any
+   `.claude` directory, its files, or a `.claude` symlink) or
+   `(^|/)\.mcp\.json$`, the PR is marked
+   `skipped: PR changes Claude settings` and the tab shows the files.
+   Checking before the write matters: the plugin's own
+   `.claude/settings.local.json` would overwrite a tracked one, leave the
+   worktree dirty, and pin it at that commit.
 
    Otherwise the session would load the PR author's hooks, which run commands
    in any mode, or their permission rules. A `CLAUDE.md` change is allowed: it
@@ -249,14 +261,30 @@ PR's files are the session's project files.
 4. **Secrets.** The worktree's `.claude/settings.local.json` denies `Read` on
    `~/.ssh/**`, `~/.config/**`, `~/.claude/**`, `~/.claude-code-ui/**` and
    `~/.cloudcli/**`. It also denies `AskUserQuestion` and `ExitPlanMode`, which
-   would hang a `default`-mode run. Before every write, the plugin scans the
-   review text for these values:
+   would hang a `default`-mode run. It also denies `Read`, `Edit` and `Write`
+   on `~/.local/share/cloudcli-pr-review/**`, the record dir, so the agent
+   can't rewrite the plugin's account of what Liran changed. Before every
+   write, the plugin scans the review text for these values:
    - the configured API key;
    - the `gh` token;
-   - every value in the `env` block of `~/.claude/settings.json`.
+   - the values in the `env` block of `~/.claude/settings.json`;
+   - the `KEY=VALUE` / `export KEY=VALUE` values in the files named by the
+     config's `secretFiles` (default `["~/.config/secrets.sh"]`).
+
+   The API key and the `gh` token are always scanned. An `env` or
+   `secretFiles` value is scanned only when its key name matches
+   `/TOKEN|KEY|SECRET|PASS|CRED|AUTH|URL|HOST/i` and the value is at least 8
+   characters: plain values (a database type, a locale) appear in ordinary
+   code and would fail every review.
+
+   Imported sessions run without this deny file, since the plugin doesn't own
+   their folder. For them the record dir's protection is partial (only the
+   auto-mode classifier stands in the way), and the secret scan is the
+   backstop.
 
    If it finds one, it writes nothing and marks the PR
-   `failed: secret in review`.
+   `failed: secret in review (value of <KEY>)`, naming the key, never the
+   value.
 5. **No hung runs.** The plugin keeps the HTTP call open with no timeout, so
    the queue waits for the run and parses its output when it ends. A run past
    60 minutes shows as `slow (1h20m)` in the tab, with the session link, so
@@ -286,7 +314,8 @@ Drafts are included. A remaining PR **needs a run** if any of these hold:
   open PR by someone else: 14 today, all queued (Liran's call).
 - Its head SHA differs from `lastReviewedSha`.
 - There is an issue comment, review, or review comment newer than
-  `lastEventAt` whose author is not Liran and not in `ignoreAuthors`.
+  `lastEventAt` whose author is not Liran, not in `ignoreAuthors`, and not
+  a bot (a Bot-type account, or a login ending in `[bot]`).
 
 A PR that needs a run is eligible when `now - lastRunAt >= perPrMinMinutes`
 and no run is active for it. Eligible PRs run **one at a time** (a global
@@ -321,7 +350,9 @@ a new session in a new worktree, and import never runs again for that repo.
   - The plugin doesn't move that folder's checkout. The agent is told where
     the PR worktree is: the plugin still creates `<clone>.pr-review.<N>` for
     the code, and `context/` points at it.
-  - The tab shows which PRs were imported.
+  - The tab shows which PRs were imported: those whose first run continued
+    an existing session or found a draft Liran had started, not every PR
+    that was open at first watch.
 - **Existing submitted reviews.** These are in `discussion.md`, and they set
   the baseline for `since-last.patch`. The prompt says not to repeat points
   Liran already made, and to focus on what is unresolved or new since then.
@@ -330,7 +361,9 @@ a new session in a new worktree, and import never runs again for that repo.
 ### A run
 
 1. **Prepare.** Fetch the PR head, then create or update the worktree (see On
-   disk). Check Safety rule 2, and choose the mode by rule 1. Write
+   disk). Check Safety rule 2 on the checked-out commit before writing
+   anything into the worktree, then write its `.claude/settings.local.json`,
+   and choose the mode by rule 1. Write
    `context/`:
    - `pr.md`: title, author and association, base/head, draft or not,
      description, labels, the linked issue numbers mentioned in the body, and
@@ -389,7 +422,10 @@ a new session in a new worktree, and import never runs again for that repo.
    - An entry with an `id` and an unchanged body keeps that comment.
    - An entry with an `id` and a different body edits it. Editing a
      `liran-*` comment requires a `reason`.
-   - An entry with a position is a new thread.
+   - An entry with a position is a new thread. A range (`start_line`) is
+     kept only if `start_line < line` and both lines anchor on the same side
+     in the same diff hunk; otherwise the range is dropped and it becomes a
+     one-line comment on `line` (not an error).
    - An entry with `replyTo` is a new pending reply.
    - **An `agent` comment left out of the list is deleted.**
    - **A `liran-*` comment is deleted only if `removed` lists it with a
@@ -414,13 +450,19 @@ a new session in a new worktree, and import never runs again for that repo.
    2. Run the secret scan (Safety rule 4), then save the live draft to
       `backup/`.
    3. If there is no pending review, create one with `addPullRequestReview`
-      (no `event`), using the head commit. Then set the body, delete the
-      removed comments, edit the changed ones, add the new threads, and add
-      the replies.
-   4. If a mutation fails, stop there and mark
-      `failed: partial write — backup at <path>`. Nothing has been lost: the
-      remaining old comments are still there, and the backup holds the
-      pre-write draft. This is the one state where Liran must look.
+      (no `event`), using the head commit. Then, additive first and
+      destructive last: add the new threads, add the replies, edit the
+      changed comments, set the body (only if it changed), and delete the
+      removed comments.
+   4. If a mutation fails, stop there. If nothing had landed, it is a plain
+      failure, retried on a later poll. Otherwise mark
+      `failed: partial write — backup at <path>; "<step>" failed after <n>
+      change(s) landed. Check the draft, then re-run: node <plugin>/server.mjs
+      --once <repo>#<n>`, and append the changes to Liran's comments that did
+      land to `your-comments.log.md`. Nothing has been lost: deletes come
+      last, so the old comments are still there, and the backup holds the
+      pre-write draft. This is the one state where Liran must look; it is not
+      retried on its own.
    5. Append to `your-comments.log.md` (below), re-read the draft, and save it
       as `posted.json`.
 5. **Record.** Set `lastRunAt`, `lastReviewedSha`, `lastEventAt` (the newest
@@ -483,7 +525,8 @@ with `promptFile`. It must:
 ### State entry per PR
 
 `{repo, number, title, author, association, mode, sessionId, sessionFolder,
-worktree, imported, earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
+worktree, importable (open at first watch), imported (it got an imported
+session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt}`, plus `importedAt` per repo.
 

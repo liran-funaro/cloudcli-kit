@@ -1,0 +1,13 @@
+{
+  "name": "pr-review",
+  "displayName": "PR Reviews",
+  "version": "1.0.0",
+  "description": "Overnight reviews of other people's PRs, left as pending GitHub reviews",
+  "author": "Liran Funaro",
+  "icon": "icon.svg",
+  "type": "module",
+  "slot": "tab",
+  "entry": "index.js",
+  "server": "server.mjs",
+  "permissions": []
+}

@@ -1,0 +1,298 @@
+// Pure decisions for the PR review plugin: what to watch, when to run, and how.
+// No imports; the backend feeds these functions and acts on the answers.
+
+/**
+ * @typedef {{repo:string, number:number, nodeId:string, title:string, author:string,
+ *   authorType:string, association:string, draft:boolean, headSha:string,
+ *   baseRef:string, baseSha:string}} PR
+ * @typedef {{kind:'issue_comment'|'review'|'review_comment', author:string, authorType?:string, at:number}} Event
+ *   `at` is ms epoch.
+ * @typedef {{key?:string, status:string, statusDetail?:string, needsRun?:boolean,
+ *   lastReviewedSha?:string, lastEventAt?:number, lastRunAt?:number,
+ *   runStartedAt?:number, changedAt?:number}} Entry
+ *   The spec's state entry; `changedAt` is the ms of the oldest unreviewed change.
+ * @typedef {{repos:Object<string,{importedAt:number}>, prs:Object<string,Entry>}} State
+ */
+
+const MIN = 60000;
+const BUSY = ['running', 'slow'];
+
+export const prKey = (repo, number) => `${repo}#${number}`;
+
+const ignored = (author, { me, ignoreAuthors = [] }) => author === me || ignoreAuthors.includes(author);
+const isBot = (e) => e.authorType === 'Bot' || /\[bot\]$/.test(e.author);
+
+export function shouldWatch(pr, opts) {
+  return pr.authorType !== 'Bot' && !ignored(pr.author, opts);
+}
+
+export function needsRun(entry, pr, events, opts) {
+  if (!entry) return { needed: true, reasons: ['new'] };
+  const reasons = [];
+  if (pr.headSha !== entry.lastReviewedSha) reasons.push('commits');
+  const since = entry.lastEventAt ?? 0;
+  if (events.some((e) => e.at > since && !ignored(e.author, opts) && !isBot(e))) reasons.push('discussion');
+  return { needed: reasons.length > 0, reasons };
+}
+
+export function isEligible(entry, now, perPrMinMinutes) {
+  if (!entry.needsRun || BUSY.includes(entry.status)) return false;
+  return !entry.lastRunAt || now - entry.lastRunAt >= perPrMinMinutes * MIN;
+}
+
+export function nextEligibleAt(entry, perPrMinMinutes) {
+  return entry.lastRunAt ? entry.lastRunAt + perPrMinMinutes * MIN : null;
+}
+
+// One run at a time: nothing is picked while any entry is running.
+export function pickNext(entries, now, perPrMinMinutes) {
+  if (entries.some((e) => BUSY.includes(e.status))) return null;
+  const ok = entries.filter((e) => isEligible(e, now, perPrMinMinutes));
+  if (!ok.length) return null;
+  return ok.reduce((a, b) => ((b.changedAt ?? 0) < (a.changedAt ?? 0) ? b : a)).key;
+}
+
+export const chooseMode = (association, trusted) => (trusted.includes(association) ? 'auto' : 'default');
+
+// `.claude` itself matches too: a symlink by that name could point the session at any settings.
+export function touchesClaudeConfig(paths) {
+  return paths.filter((p) => /(^|\/)\.claude(\/|$)/.test(p) || /(^|\/)\.mcp\.json$/.test(p));
+}
+
+const COMMAND_KEYS = ['apiKeyHelper', 'statusLine', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper'];
+const READ_ONLY_RULE = /^(Read|Grep|Glob)(\(.*\))?$/;
+
+export function folderSettingsProblems({ settings, settingsLocal, hasMcpJson }) {
+  const problems = [];
+  for (const [file, s] of [['settings.json', settings], ['settings.local.json', settingsLocal]]) {
+    if (!s) continue;
+    if (s.hooks) problems.push(`${file} defines hooks`);
+    for (const rule of s.permissions?.allow ?? []) {
+      if (!READ_ONLY_RULE.test(rule)) problems.push(`${file} allows ${rule}`);
+    }
+    if (s.enableAllProjectMcpServers) problems.push(`${file} enables all project MCP servers`);
+    if (s.enabledMcpjsonServers?.length) problems.push(`${file} enables project MCP servers`);
+    for (const key of COMMAND_KEYS) if (s[key]) problems.push(`${file} sets ${key}, which runs a command`);
+  }
+  if (hasMcpJson) problems.push('.mcp.json present');
+  return problems;
+}
+
+const ms = (t) => (typeof t === 'string' ? Date.parse(t.includes('T') ? t : t.replace(' ', 'T') + 'Z') : t);
+
+export function matchSession(rows, { number, clonePath }) {
+  const re = new RegExp('\\bPR\\s*#?' + number + '\\b', 'i');
+  const hits = rows.filter(
+    (r) => re.test(r.custom_name ?? '') && (r.project_path === clonePath || r.project_path?.startsWith(clonePath + '.')),
+  );
+  return hits.reduce((a, b) => (!a || ms(b.updated_at) > ms(a.updated_at) ? b : a), null);
+}
+
+export function recoverOnStart(state) {
+  const prs = {};
+  for (const [k, e] of Object.entries(state.prs)) {
+    prs[k] = BUSY.includes(e.status) ? { ...e, status: 'waiting', statusDetail: 'interrupted by restart' } : e;
+  }
+  return { ...state, prs };
+}
+
+export function statusFor(entry, now) {
+  if (entry.status === 'running' && now - entry.runStartedAt >= 60 * MIN) {
+    const m = Math.floor((now - entry.runStartedAt) / MIN);
+    return `slow (${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m)`;
+  }
+  return entry.status;
+}
+
+// ---- The draft: who wrote what, the agent's block, and the mutations it implies.
+
+/**
+ * @typedef {{id:string, threadId:string, path:string, line:number|null, side:string,
+ *   startLine:number|null, startSide:string|null, originalLine:number|null, body:string}} Comment
+ * @typedef {{id:string, body:string, comments:Comment[]}} Draft
+ */
+
+// Tags each live comment by who last wrote it, comparing with what the agent last posted.
+// posted.json marks Liran's comments (`liran:true`) and body (`bodyLiran`), so ones the agent kept stay his.
+export function tagOrigins(live, posted) {
+  const was = new Map((posted?.comments ?? []).map((c) => [c.id, c]));
+  const now = live?.comments ?? [];
+  const liveIds = new Set(now.map((c) => c.id));
+  const origin = (c) => {
+    const p = was.get(c.id);
+    if (!p) return 'liran-added';
+    if (p.body !== c.body) return 'liran-edited';
+    return p.liran ? 'liran-added' : 'agent';
+  };
+  return {
+    body: live?.body ?? '',
+    // Liran's only when there is a live body and it is not one the agent wrote.
+    bodyOrigin: live?.body && (live.body !== posted?.body || posted?.bodyLiran) ? 'liran' : 'agent',
+    comments: now.map((c) => ({ ...c, origin: origin(c) })),
+    deleted: (posted?.comments ?? []).filter((c) => !liveIds.has(c.id)),
+  };
+}
+
+export function extractReviewBlock(text) {
+  const blocks = [...text.matchAll(/^```json[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm)];
+  if (!blocks.length) return null;
+  try {
+    return JSON.parse(blocks[blocks.length - 1][1]);
+  } catch {
+    return null;
+  }
+}
+
+// Lines a review comment may anchor on, per file: RIGHT = added or context, LEFT = removed or context.
+// Each side maps line -> hunk index, since a multi-line comment must stay inside one hunk.
+export function diffAnchors(patch) {
+  const out = new Map();
+  let oldPath = null, cur = null, inHunk = false, o = 0, n = 0, h = -1;
+  const entry = (p) => out.get(p) ?? out.set(p, { RIGHT: new Map(), LEFT: new Map() }).get(p);
+  for (const l of patch.split('\n')) {
+    if (l.startsWith('diff --git ')) { oldPath = cur = null; inHunk = false; continue; }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+    if (hunk) { o = +hunk[1]; n = +hunk[2]; h++; inHunk = true; if (cur) entry(cur); continue; }
+    if (!inHunk) {
+      if (l.startsWith('--- ')) oldPath = l.slice(4).replace(/^a\//, '');
+      else if (l.startsWith('+++ ')) cur = l.slice(4) === '/dev/null' ? oldPath : l.slice(4).replace(/^b\//, '');
+      continue;
+    }
+    if (!cur) continue;
+    const e = entry(cur);
+    if (l.startsWith('+')) e.RIGHT.set(n++, h);
+    else if (l.startsWith('-')) e.LEFT.set(o++, h);
+    else if (l.startsWith(' ')) { e.RIGHT.set(n++, h); e.LEFT.set(o++, h); }
+  }
+  return out;
+}
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const nonEmpty = (s) => typeof s === 'string' && s.trim() !== '';
+
+// Shape problems in the agent's block, worded so the agent can fix it on retry.
+function shapeErrors(d) {
+  if (!isObj(d)) return ['the review block must be a JSON object'];
+  if (!Array.isArray(d.comments)) return ['the review block needs a "comments" array (an empty one deletes all your comments)'];
+  const errs = [];
+  if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
+  d.comments.forEach((e, i) => {
+    const at = `comments[${i}]`;
+    if (!isObj(e)) return errs.push(`${at} must be an object`);
+    if ('id' in e && 'replyTo' in e) return errs.push(`${at} has both "id" and "replyTo"`);
+    if ('id' in e) {
+      if (typeof e.id !== 'string') errs.push(`${at}.id must be a string`);
+      if (e.body !== undefined && typeof e.body !== 'string') errs.push(`${at}.body must be a string`);
+      if (e.reason !== undefined && !nonEmpty(e.reason)) errs.push(`${at}.reason must be a non-empty string`);
+    } else if ('replyTo' in e) {
+      if (typeof e.replyTo !== 'string') errs.push(`${at}.replyTo must be a string`);
+      if (!nonEmpty(e.body)) errs.push(`${at} (reply) needs a non-empty "body"`);
+    } else if ('path' in e && 'line' in e) {
+      if (!nonEmpty(e.path)) errs.push(`${at}.path must be a non-empty string`);
+      if (!Number.isInteger(e.line)) errs.push(`${at}.line must be an integer`);
+      if (e.start_line != null && !Number.isInteger(e.start_line)) errs.push(`${at}.start_line must be an integer`);
+      if (!nonEmpty(e.body)) errs.push(`${at} (new thread) needs a non-empty "body"`);
+    } else errs.push(`${at} must have "id" (existing comment), "replyTo" (reply) or "path"+"line" (new thread)`);
+  });
+  if (d.removed !== undefined) {
+    if (!Array.isArray(d.removed)) errs.push('"removed" must be an array');
+    else d.removed.forEach((r, i) => { if (!isObj(r) || typeof r.id !== 'string') errs.push(`removed[${i}] must be an object with a string "id"`); });
+  }
+  return errs;
+}
+
+const MOVED_HEADING ='\n\n### Comments on lines no longer in the diff\n';
+
+/**
+ * Checks the agent's block against the draft and turns it into a plan of mutations.
+ * `desired` is `{body?, bodyReason?, comments:[{id,body?,reason?} | {path,line,side?,start_line?,start_side?,body}
+ * | {replyTo,body}], removed?:[{id,reason}]}`.
+ */
+export function validateDesired(desired, tagged, threadIds, anchors) {
+  const shape = shapeErrors(desired);
+  if (shape.length) return { ok: false, errors: shape };
+  const errors = [];
+  const seen = new Set();
+  const once = (id) => (seen.has(id) ? (errors.push(`comment ${id} appears more than once in comments/removed`), false) : seen.add(id));
+  const byId = new Map(tagged.comments.map((c) => [c.id, c]));
+  const kept = new Set();
+  const plan = { body: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [], bodyChange: null };
+  const moved = [];
+  const hunkOf = (path, side, line) => anchors.get(path)?.[side]?.get(line);
+  const change = (c, action, reason, after) =>
+    plan.liranChanges.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, action, reason, before: c.body, after });
+
+  for (const e of desired.comments) {
+    if ('id' in e) {
+      if (!once(e.id)) continue;
+      const c = byId.get(e.id);
+      if (!c) { errors.push(`unknown comment id ${e.id}`); continue; }
+      kept.add(e.id);
+      if (e.body === undefined || e.body === c.body) continue;
+      if (c.origin === 'agent') { plan.edits.push({ id: c.id, body: e.body }); continue; }
+      if (!nonEmpty(e.reason)) { errors.push(`editing ${c.origin} comment ${c.id} needs a reason`); continue; }
+      plan.edits.push({ id: c.id, body: e.body });
+      change(c, 'edited', e.reason, e.body);
+    } else if ('replyTo' in e) {
+      if (threadIds.has(e.replyTo)) plan.replies.push({ threadId: e.replyTo, body: e.body });
+      else errors.push(`unknown thread ${e.replyTo}`);
+    } else {
+      const side = e.side ?? 'RIGHT';
+      const h = hunkOf(e.path, side, e.line);
+      if (h === undefined) { moved.push({ path: e.path, line: e.line, body: e.body }); continue; }
+      // A range GitHub would reject (backwards, across sides or across hunks) becomes a one-line comment.
+      const range = e.start_line != null && e.start_line < e.line && (e.start_side ?? side) === side
+        && hunkOf(e.path, side, e.start_line) === h;
+      plan.threads.push({ path: e.path, line: e.line, side, body: e.body, startLine: range ? e.start_line : null, startSide: range ? side : null });
+    }
+  }
+
+  for (const r of desired.removed ?? []) {
+    if (!once(r.id)) continue;
+    const c = byId.get(r.id);
+    if (!c || c.origin === 'agent') errors.push(`removed ${r.id} is not one of Liran's comments`);
+    else if (!nonEmpty(r.reason)) errors.push(`removing ${r.id} needs a reason`);
+    else { kept.add(r.id); plan.deletes.push(r.id); change(c, 'removed', r.reason, ''); }
+  }
+  // Omitted agent comments are deleted; omitted liran-* comments are left alone.
+  for (const c of tagged.comments) if (c.origin === 'agent' && !kept.has(c.id)) plan.deletes.push(c.id);
+
+  const body = desired.body ?? tagged.body;
+  if (body !== tagged.body && tagged.bodyOrigin === 'liran') {
+    if (nonEmpty(desired.bodyReason)) plan.bodyChange = { reason: desired.bodyReason, before: tagged.body, after: body };
+    else errors.push('changing the review body Liran wrote needs a bodyReason');
+  }
+  plan.body = body + (moved.length ? MOVED_HEADING + moved.map((m) => `- \`${m.path}:${m.line}\`: ${m.body}`).join('\n') : '');
+
+  return errors.length ? { ok: false, errors } : { ok: true, plan, moved };
+}
+
+const quote = (s) => s.split('\n').map((l) => `> ${l}`).join('\n');
+
+// What goes in the log: every change to something Liran wrote, with the reason.
+export function changeLogSection(plan, at, runLabel) {
+  const items = plan.liranChanges.map((c) => ({ ...c, title: `${c.path}:${c.line} — ${c.action}` }));
+  if (plan.bodyChange) items.push({ ...plan.bodyChange, title: 'review body — edited' });
+  if (!items.length) return '';
+  const parts = items.map((c) =>
+    [`### ${c.title}`, `Reason: ${c.reason}`, 'Before:', quote(c.before), ...(c.after ? ['After:', quote(c.after)] : [])].join('\n'));
+  return `## ${at.toISOString()} — ${runLabel}\n\n${parts.join('\n\n')}\n`;
+}
+
+const SECRET_KEY = /TOKEN|KEY|SECRET|PASS|CRED|AUTH|URL|HOST/i;
+
+// [name, value] pairs to scan for. `always` are scanned as given; `named` (env and secretFiles entries)
+// only under a secret-looking key name and from 8 characters, so a plain word doesn't block every review.
+export const secretsToScan = (always, named) => [
+  ...always, ...named.filter(([k, v]) => SECRET_KEY.test(k) && typeof v === 'string' && v.length >= 8),
+].filter(([, v]) => typeof v === 'string' && v);
+
+// The name of the first secret whose value is in the text, or null. Never the value.
+export const findSecrets = (text, secrets) => secrets.find(([, v]) => text.includes(v))?.[0] ?? null;
+
+// [KEY, VALUE] of `KEY=VALUE` / `export KEY=VALUE` lines in a shell env file, with matching surrounding quotes stripped.
+export function envFileEntries(text) {
+  return [...text.matchAll(/^[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=(.*)$/gm)]
+    .map((m) => [m[1], m[2].trim().replace(/^(["'])(.*)\1$/, '$2')])
+    .filter(([, v]) => v);
+}
