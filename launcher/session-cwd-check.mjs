@@ -82,6 +82,22 @@ for (const [file, want, why] of expected) {
     }
 }
 
+// 6. a folder chosen from the folder chip wins over the transcript, which never moves
+const chosen = transcript('-home-me-workspace-kit', 's-chosen', ['/home/me/workspace/kit']);
+process.env.KIT_SESSION_CWD_FILE = path.join(root, 'session-cwd.json');
+fs.writeFileSync(process.env.KIT_SESSION_CWD_FILE, JSON.stringify({ 's-chosen': '/tmp/elsewhere' }));
+if (await projectOf(chosen) !== '/tmp/elsewhere') {
+    throw new Error('a chosen folder must be where the session is filed: got ' + await projectOf(chosen));
+}
+if (await projectOf(plain) !== '/home/me/workspace/kit') {
+    throw new Error('a session with no choice must be filed as before');
+}
+fs.writeFileSync(process.env.KIT_SESSION_CWD_FILE, '{');
+if (await projectOf(chosen) !== '/home/me/workspace/kit') {
+    throw new Error('a corrupt map must count as no choice');
+}
+delete process.env.KIT_SESSION_CWD_FILE;
+
 // And the whole-directory scan reaches the same answer through synchronize().
 const seen = [];
 sync.claudeHome = root;

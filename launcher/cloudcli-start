@@ -3739,6 +3739,22 @@ async function kitTranscriptCwd(filePath, firstCwd) {
     }
     return firstCwd;
 }
+// KIT: a folder chosen from the folder chip (agents/kit-agents.js keeps the map,
+// keyed by the Claude session id). It wins: the transcript never moves, so its
+// directory still names where the session started. Read here, not imported, so
+// filing works with the agent map turned off. Missing or unreadable: no choice.
+// ponytail: read on every processed file; cache by mtime if syncs get hot.
+function kitChosenCwd(filePath) {
+    try {
+        const file = process.env.KIT_SESSION_CWD_FILE
+            ?? path.join(process.getBuiltinModule('os').homedir(), '.config', 'cloudcli', 'session-cwd.json');
+        const folder = JSON.parse(process.getBuiltinModule('fs').readFileSync(file, 'utf8'))[path.basename(filePath, '.jsonl')];
+        return typeof folder === 'string' ? folder : null;
+    }
+    catch {
+        return null;
+    }
+}
 """
 s = s.replace(IMPORT, IMPORT + HELPERS, 1)
 
@@ -3753,7 +3769,7 @@ OLD = """                projectPath,
 """
 NEW = OLD + """        // KIT: history carried in from another host can open the file, so trust
         // the directory the transcript lives in over the first line in it.
-        parsed.projectPath = await kitTranscriptCwd(filePath, parsed.projectPath);
+        parsed.projectPath = kitChosenCwd(filePath) ?? await kitTranscriptCwd(filePath, parsed.projectPath);
 """
 assert s.count(OLD) == 1, 'processSessionFile anchor'
 s = s.replace(OLD, NEW, 1)
