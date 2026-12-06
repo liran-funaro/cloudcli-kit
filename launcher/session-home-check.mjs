@@ -65,5 +65,8 @@ assert.equal(map({ providerSessionId: 'sess-unknown', cwd: other }).cwd, other, 
 assert.equal(map({ providerSessionId: 'sess-gone', cwd: other }).cwd, other,
     'a home that was removed is not forced on the turn');
 
+assert.throws(() => map({ providerSessionId: 'sess-gone', cwd: path.join(root, 'removed.wt') }),
+    /no longer exists: .*removed\.wt\. Pick another folder from the folder chip under the prompt/,
+    'a dead folder is refused with the way out: the folder chip');
 fs.rmSync(root, { recursive: true, force: true });
 console.log('session home: all checks passed');

@@ -2637,8 +2637,8 @@ HOME_CWD = [
      '    }\n'
      "    if (kitCwd && !process.getBuiltinModule('fs').existsSync(kitCwd)) {\n"
      '        throw new Error(`This session\'s directory no longer exists: ${kitCwd}. '
-     'It was probably a worktree that has since been removed. Start a new session '
-     'in a checkout that still exists.`);\n'
+     'Pick another folder from the folder chip under the prompt, or start a new '
+     'session in a checkout that still exists.`);\n'
      '    }\n'
      '    if (kitCwd) {\n        sdkOptions.cwd = kitCwd;\n    }\n',
      1),
