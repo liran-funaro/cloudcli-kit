@@ -198,6 +198,8 @@ document.body.insertAdjacentHTML('afterbegin', '<div class="scrollbar-hide flex 
   + '<div class="min-w-0 flex-1"><div class="min-w-0"><h2 class="cursor-text truncate text-sm font-semibold leading-tight text-foreground">A session</h2>'
   + '<div id="sub" class="truncate text-[11px] leading-tight text-muted-foreground">r-wt</div></div></div></div>');
 const sub = document.getElementById('sub');
+assert.equal(window.getComputedStyle(sub).display, 'none', "the checkout line is gone from the start, so the header does not jump when the chip loads");
+assert.equal(window.getComputedStyle(sub.parentElement).display, 'flex', 'and the title block is already the row the chip joins');
 const chip = () => document.querySelector('.kit-cwd');
 const chipNow = () => chip()?.querySelector('.kit-cwd-now');
 await navigate('/session/s3');
@@ -205,7 +207,6 @@ assert.equal(chipNow()?.textContent, 'r-wt · feat', 'the chip names the folder 
 assert.equal(chipNow().title, '/r-wt', 'and gives the full path on hover');
 assert.equal(chip().previousElementSibling, sub, 'in the header, under the title, where the checkout line was');
 assert.equal(window.getComputedStyle(sub).display, 'none', 'which it replaces: the same name, and the branch besides');
-assert.equal(window.getComputedStyle(sub.parentElement).display, 'flex', 'on the title\'s line, right of it');
 assert.equal(document.querySelector('.chat-composer-shell .kit-cwd'), null, 'and no longer in the composer');
 assert.equal(document.querySelectorAll('.kit-ag-pill').length, 1, 'the chip is not mistaken for the pill');
 chipNow().click();
@@ -274,8 +275,6 @@ assert.ok(chip()?.classList.contains('kit-cwd-missing'), 'a folder that no longe
 assert.equal(chipNow().textContent, 'gone');
 await navigate('/');
 assert.equal(chip(), null, 'no session, no chip');
-assert.notEqual(window.getComputedStyle(sub).display, 'none', 'and the header line is back');
-assert.notEqual(window.getComputedStyle(sub.parentElement).display, 'flex', 'and the title block is upstream\'s again');
 console.log('agent pill: all checks passed');
 // The script polls forever, as a page does: end here rather than tear the page down under it.
 process.exit(0);

@@ -67,11 +67,14 @@
 .kit-steer-int:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
 /* The folder chip: where the next turn runs. */
 .kit-cwd{position:relative;flex:none;margin-left:6px}
-[data-kit-cwd-row]{display:flex!important;align-items:center;gap:8px}
-[data-kit-cwd-row]>h2,[data-kit-cwd-row]>input{flex:0 1 auto;min-width:0}
 .kit-cwd.kit-cwd-head{margin:0}
+/* A session's header: the line under the title (the checkout's name) goes from the
+   first paint, and the title block is a row the chip joins, so nothing moves when
+   the chip loads. */
+.scrollbar-hide .min-w-0>div.truncate.leading-tight.text-muted-foreground[class~="text-[11px]"]{display:none!important}
+.scrollbar-hide .min-w-0:has(>div.truncate.leading-tight.text-muted-foreground[class~="text-[11px]"]){display:flex;align-items:center;gap:8px}
+.scrollbar-hide .min-w-0:has(>div[class~="text-[11px]"])>h2,.scrollbar-hide .min-w-0:has(>div[class~="text-[11px]"])>input{flex:0 1 auto;min-width:0}
 .kit-cwd-head .kit-ag-chip{height:20px;padding:0 6px;border-radius:6px;font-size:11px;box-shadow:none}
-[data-kit-cwd-line]{display:none!important}
 .kit-cwd>summary{list-style:none}.kit-cwd>summary::-webkit-details-marker{display:none}
 .kit-cwd-now::before{content:"\\1F4C1";margin-right:2px}
 .kit-cwd-now:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
@@ -466,7 +469,7 @@
   // Where it goes: in the chat header, in place of the checkout's name under the
   // title (upstream's line; patch 18 names the checkout there). Beside the agents
   // pill when there is no such header.
-  const headerLine = () => document.querySelector('.scrollbar-hide .min-w-0 > div.truncate.leading-tight.text-muted-foreground');
+  const headerLine = () => document.querySelector('.scrollbar-hide .min-w-0 > div.truncate.leading-tight.text-muted-foreground[class~="text-[11px]"]');
   const cwdAnchor = () => headerLine() ?? document.querySelector('.chat-composer-shell .kit-ag-pill');
   const authHeaders = () => (token() ? { Authorization: `Bearer ${token()}` } : {});
 
@@ -583,15 +586,11 @@
     if (!state.sessionId || !cwd.info || cwd.sessionId !== state.sessionId || !anchor) {
       d?._kitMenu?.remove();
       d?.remove();
-      document.querySelectorAll('[data-kit-cwd-line]').forEach((e) => e.removeAttribute('data-kit-cwd-line'));
-      document.querySelectorAll('[data-kit-cwd-row]').forEach((e) => e.removeAttribute('data-kit-cwd-row'));
       return;
     }
     if (!d) d = buildCwd();
     const inHeader = anchor === headerLine();
     d.classList.toggle('kit-cwd-head', inHeader);
-    // The line goes, and the title block becomes a row: the title, then the chip.
-    if (inHeader) { anchor.setAttribute('data-kit-cwd-line', ''); anchor.parentElement.setAttribute('data-kit-cwd-row', ''); }
     if (anchor.nextElementSibling !== d) anchor.after(d);
     const { info } = cwd;
     d.classList.toggle('kit-cwd-missing', !info.exists);
