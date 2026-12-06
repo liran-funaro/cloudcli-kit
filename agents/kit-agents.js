@@ -12,7 +12,9 @@
 // its .meta.json. Transcripts only grow, so each file is read incrementally:
 // a poll costs the bytes appended since the last one, not a re-parse of a
 // transcript that can run to tens of megabytes.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 
@@ -372,7 +374,54 @@ function note(sessionId, outcome) {
   lastOutcome.set(sessionId, outcome);
 }
 
-export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn }) {
+/**
+ * The folder a session runs in, when one was chosen from the folder chip: a map
+ * of Claude session id to folder. Nothing on disk moves; the synchronizer (patch
+ * 17) files the session under the folder and patch 22 runs it there. Missing or
+ * unreadable means no choice.
+ */
+export const KIT_SESSION_CWD_FILE = process.env.KIT_SESSION_CWD_FILE
+  ?? path.join(os.homedir(), '.config', 'cloudcli', 'session-cwd.json');
+const readCwdMap = () => {
+  try {
+    const map = JSON.parse(fs.readFileSync(KIT_SESSION_CWD_FILE, 'utf8'));
+    return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+  } catch {
+    return {};
+  }
+};
+export function readSessionCwd(claudeSessionId) {
+  const folder = readCwdMap()[claudeSessionId];
+  return typeof folder === 'string' ? folder : null;
+}
+export function writeSessionCwd(claudeSessionId, folder) {
+  const map = readCwdMap();
+  map[claudeSessionId] = folder;
+  fs.mkdirSync(path.dirname(KIT_SESSION_CWD_FILE), { recursive: true });
+  const tmp = `${KIT_SESSION_CWD_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(map, null, 1) + '\n');
+  fs.renameSync(tmp, KIT_SESSION_CWD_FILE);
+}
+const isDir = (folder) => {
+  try { return fs.statSync(folder).isDirectory(); } catch { return false; }
+};
+/** The repository's worktrees, main first, as the chip lists them; none outside git. */
+export function worktreesOf(folder) {
+  let out;
+  try {
+    out = execFileSync('git', ['-C', folder, 'worktree', 'list', '--porcelain'],
+      { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return [];
+  }
+  return out.split(/\n\n+/).map((block) => {
+    const wt = block.match(/^worktree (.+)$/m)?.[1];
+    const branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? null;
+    return wt && !/^bare$/m.test(block) ? { path: wt, branch } : null;
+  }).filter(Boolean).map((w, i) => ({ ...w, label: i === 0 ? 'main' : path.basename(w.path) }));
+}
+
+export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn, moveSession, worktreesOf: listWorktrees = worktreesOf }) {
   const router = express.Router();
   const withSession = (handler) => (req, res) => {
     const id = req.params.sessionId;
@@ -425,6 +474,35 @@ export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn 
       return res.status(502).json({ error: error?.message || 'the interrupt did not take' });
     }
   }));
+  // The folder chip. A move only changes where the session runs and which project
+  // files it: the transcript stays put, as `cd <dir> && claude -r <id>` leaves it.
+  const folderOf = (row) => readSessionCwd(row.provider_session_id) ?? row.project_path;
+  router.get('/:sessionId/cwd', withSession((req, res, where) => {
+    const folder = folderOf(where.row);
+    const exists = isDir(folder);
+    return res.json({
+      folder,
+      exists,
+      held: Boolean(liveOf(req.params.sessionId, where).hold),
+      worktrees: listWorktrees(exists ? folder : where.row.project_path),
+    });
+  }));
+  router.put('/:sessionId/cwd', express.json(), withSession(async (req, res, where) => {
+    const asked = req.body?.folder;
+    if (typeof asked !== 'string' || !path.isAbsolute(asked) || !isDir(asked)) {
+      return res.status(400).json({ error: `not an existing folder: ${asked}` });
+    }
+    const folder = path.resolve(asked);
+    const before = folderOf(where.row);
+    const sameRepo = listWorktrees(isDir(before) ? before : where.row.project_path).some((w) => w.path === folder);
+    try {
+      writeSessionCwd(where.row.provider_session_id, folder);
+      await moveSession(where.row, folder);
+    } catch (error) {
+      return res.status(502).json({ error: error?.message || 'the move did not take' });
+    }
+    return res.json({ folder, held: Boolean(liveOf(req.params.sessionId, where).hold), sameRepo });
+  }));
   router.get('/:sessionId/agents/:agentId', withSession((req, res, where) => {
     const out = readAgentActivity(where, req.params.agentId);
     return out ? res.json(out) : res.status(404).json({ error: 'no such agent' });
@@ -466,5 +544,11 @@ export async function kitAgentsRoutes() {
     const key = [...keys].find((k) => runtime.getClaudeSDKSessionStartTime?.(k));
     return key ? Boolean(await runtime.kitInterruptTurn?.(key)) : false;
   };
-  return createKitAgentsRoutes({ locate, liveOf, interruptTurn, stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
+  const { broadcastSessionUpserted } = await import('./modules/websocket/services/session-upsert-broadcast.service.js');
+  // The synchronizer's own upsert: it records the project, then the row's path.
+  const moveSession = async (row, folder) => {
+    sessionsDb.createSession(row.provider_session_id, row.provider, folder, null, null, null, row.jsonl_path);
+    await broadcastSessionUpserted(row.session_id);
+  };
+  return createKitAgentsRoutes({ locate, liveOf, interruptTurn, moveSession, stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
 }

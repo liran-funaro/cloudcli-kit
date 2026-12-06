@@ -13,10 +13,10 @@ import path from 'node:path';
 
 const pkg = process.argv[2];
 assert.ok(pkg && fs.existsSync(pkg), 'pass the package directory');
-const { readAgentMap, readTaskOutput, readAgentActivity } = await import(`${pkg}/dist-server/server/kit-agents.js`);
-
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-agentmap-'));
 process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
+process.env.KIT_SESSION_CWD_FILE = path.join(root, 'session-cwd.json'); // never the real map
+const { readAgentMap, readTaskOutput, readAgentActivity } = await import(`${pkg}/dist-server/server/kit-agents.js`);
 const transcript = path.join(root, 'sess.jsonl');
 const subagentDir = path.join(root, 'sess', 'subagents');
 fs.mkdirSync(subagentDir, { recursive: true });
@@ -174,4 +174,63 @@ fs.appendFileSync(blocked, result(11, 'tu_wait2', 'done'));
 assert.equal(await post('/s1/interrupt'), 409, 'nothing blocks: no interrupt, which would only stop the turn');
 assert.equal(sent.length, 1);
 server.close();
+
+// The session's folder: kept by the kit, set through the route, refused unless it is a real directory.
+const { readSessionCwd } = await import(`${pkg}/dist-server/server/kit-agents.js`);
+const row = { session_id: 'app1', provider: 'claude', provider_session_id: 'claude1', project_path: '/r', jsonl_path: transcript };
+const moved = [];
+let hold = null;
+const cwdApp = express();
+cwdApp.use(createKitAgentsRoutes({
+  locate: () => ({ ...bw, row }),
+  liveOf: () => ({ running: false, keys: new Set(['app1']), hold }),
+  stopTask: async () => false,
+  interruptTurn: async () => false,
+  moveSession: async (r, folder) => { moved.push([r.session_id, folder]); },
+  worktreesOf: () => [{ path: '/r', branch: 'main', label: 'main' }, { path: '/r-wt', branch: 'feat', label: 'r-wt' }],
+}));
+const cwdServer = cwdApp.listen(0);
+const at = (p, init) => fetch(`http://127.0.0.1:${cwdServer.address().port}${p}`, init)
+  .then(async (r) => ({ status: r.status, body: await r.json() }));
+const put = (folder) => at('/app1/cwd', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ folder }) });
+let got = await at('/app1/cwd');
+assert.equal(got.status, 200);
+assert.equal(got.body.folder, '/r', 'no choice yet: the folder the row records');
+assert.equal(got.body.held, false);
+assert.equal(got.body.worktrees.length, 2);
+const elsewhere = fs.mkdtempSync(path.join(root, 'elsewhere-'));
+got = await put(elsewhere + '/');
+assert.equal(got.status, 200);
+assert.equal(got.body.folder, elsewhere, 'stored normalized: a trailing slash is not a second folder');
+assert.equal(got.body.sameRepo, false, 'not one of the worktrees');
+assert.equal(readSessionCwd('claude1'), elsewhere, 'keyed by the Claude session id');
+assert.deepEqual(moved, [['app1', elsewhere]], 'the row moves with it');
+assert.equal((await at('/app1/cwd')).body.folder, elsewhere, 'read back');
+assert.equal((await at('/app1/cwd')).body.exists, true);
+fs.writeFileSync(path.join(root, 'a-file'), 'x');
+for (const bad of ['relative/dir', path.join(root, 'missing'), path.join(root, 'a-file'), '']) {
+  assert.equal((await put(bad)).status, 400, `refused: ${JSON.stringify(bad)}`);
+}
+assert.equal(moved.length, 1, 'a refused folder moves nothing');
+hold = { since: 1, until: 2 };
+got = await put(path.join(root, '..', path.basename(root), path.basename(elsewhere)));
+assert.equal(got.body.folder, elsewhere, '".." is resolved');
+assert.equal(got.body.held, true, 'a held process keeps its folder until the hold ends');
+fs.rmSync(elsewhere, { recursive: true });
+assert.equal((await at('/app1/cwd')).body.exists, false, 'a folder deleted since is reported missing');
+fs.writeFileSync(process.env.KIT_SESSION_CWD_FILE, '{');
+assert.equal(readSessionCwd('claude1'), null, 'a corrupt map is no choice');
+cwdServer.close();
+
+// The worktree list, from a real repository with one extra worktree.
+const { worktreesOf } = await import(`${pkg}/dist-server/server/kit-agents.js`);
+const { execFileSync } = await import('node:child_process');
+const repo = fs.mkdtempSync(path.join(root, 'repo-'));
+const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
+git('init', '-q', '-b', 'trunk');
+git('-c', 'user.name=k', '-c', 'user.email=k@k', 'commit', '-q', '--allow-empty', '-m', 'x');
+git('worktree', 'add', '-q', '-b', 'feat', path.join(root, 'repo-feat'));
+assert.deepEqual(worktreesOf(path.join(root, 'repo-feat')).map((w) => [w.label, w.branch]),
+  [['main', 'trunk'], ['repo-feat', 'feat']], 'main first, from any of its worktrees');
+assert.deepEqual(worktreesOf(root), [], 'outside git: none');
 console.log('agent map: all checks passed');
