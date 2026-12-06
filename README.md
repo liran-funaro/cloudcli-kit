@@ -575,6 +575,10 @@ branch, struck through when the folder is gone. Click it for the repository's wo
 It is for a session that should go on in another worktree, one started in the wrong tree, and one
 whose folder was removed.
 
+> **Not yet tried in use.** The checks cover the routes, the filing, the resume and the chip, and
+> the chip's look has been checked in the browser, but no session has been moved through it in the
+> live UI yet.
+
 - **Nothing on disk moves.** The transcript stays where Claude wrote it, as `cd <dir> && claude -r
   <id>` would leave it. The kit keeps the choice in `~/.config/cloudcli/session-cwd.json` (Claude
   session id to folder); the next turn runs there, and the sidebar files the session under it.
