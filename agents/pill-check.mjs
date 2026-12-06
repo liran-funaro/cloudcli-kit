@@ -205,6 +205,7 @@ assert.equal(chipNow()?.textContent, 'r-wt · feat', 'the chip names the folder 
 assert.equal(chipNow().title, '/r-wt', 'and gives the full path on hover');
 assert.equal(chip().previousElementSibling, sub, 'in the header, under the title, where the checkout line was');
 assert.equal(window.getComputedStyle(sub).display, 'none', 'which it replaces: the same name, and the branch besides');
+assert.equal(window.getComputedStyle(sub.parentElement).display, 'flex', 'on the title\'s line, right of it');
 assert.equal(document.querySelector('.chat-composer-shell .kit-cwd'), null, 'and no longer in the composer');
 assert.equal(document.querySelectorAll('.kit-ag-pill').length, 1, 'the chip is not mistaken for the pill');
 chipNow().click();
@@ -274,6 +275,7 @@ assert.equal(chipNow().textContent, 'gone');
 await navigate('/');
 assert.equal(chip(), null, 'no session, no chip');
 assert.notEqual(window.getComputedStyle(sub).display, 'none', 'and the header line is back');
+assert.notEqual(window.getComputedStyle(sub.parentElement).display, 'flex', 'and the title block is upstream\'s again');
 console.log('agent pill: all checks passed');
 // The script polls forever, as a page does: end here rather than tear the page down under it.
 process.exit(0);

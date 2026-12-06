@@ -67,7 +67,9 @@
 .kit-steer-int:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
 /* The folder chip: where the next turn runs. */
 .kit-cwd{position:relative;flex:none;margin-left:6px}
-.kit-cwd.kit-cwd-head{display:block;margin:2px 0 0}
+[data-kit-cwd-row]{display:flex!important;align-items:center;gap:8px}
+[data-kit-cwd-row]>h2,[data-kit-cwd-row]>input{flex:0 1 auto;min-width:0}
+.kit-cwd.kit-cwd-head{margin:0}
 .kit-cwd-head .kit-ag-chip{height:20px;padding:0 6px;border-radius:6px;font-size:11px;box-shadow:none}
 [data-kit-cwd-line]{display:none!important}
 .kit-cwd>summary{list-style:none}.kit-cwd>summary::-webkit-details-marker{display:none}
@@ -582,12 +584,14 @@
       d?._kitMenu?.remove();
       d?.remove();
       document.querySelectorAll('[data-kit-cwd-line]').forEach((e) => e.removeAttribute('data-kit-cwd-line'));
+      document.querySelectorAll('[data-kit-cwd-row]').forEach((e) => e.removeAttribute('data-kit-cwd-row'));
       return;
     }
     if (!d) d = buildCwd();
     const inHeader = anchor === headerLine();
     d.classList.toggle('kit-cwd-head', inHeader);
-    if (inHeader) anchor.setAttribute('data-kit-cwd-line', '');
+    // The line goes, and the title block becomes a row: the title, then the chip.
+    if (inHeader) { anchor.setAttribute('data-kit-cwd-line', ''); anchor.parentElement.setAttribute('data-kit-cwd-row', ''); }
     if (anchor.nextElementSibling !== d) anchor.after(d);
     const { info } = cwd;
     d.classList.toggle('kit-cwd-missing', !info.exists);
