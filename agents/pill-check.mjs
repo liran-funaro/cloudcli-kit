@@ -148,6 +148,34 @@ assert.equal(document.querySelector('.kit-ag-pill').textContent, '1 agent', 'a l
 window.fetch = async () => { throw new Error('connection refused'); };
 await window.eval('new Promise((r) => setTimeout(r, 3100))');
 assert.equal(document.querySelector('.kit-ag-pill').textContent, '1 agent', 'a failed poll does not take the pill away');
+
+// The steer card while the turn is blocked in a foreground call: it says what it
+// waits for, and Interrupt and send asks the server to cut the call short.
+const card = (status) => `<div class="settings-content-enter mx-auto mb-2 chat-content-width rounded-xl rounded-t-none border border-primary/30 bg-primary/[0.06] px-3 py-2"><div class="flex items-start gap-2.5"><span></span><div class="min-w-0 flex-1"><div class="flex items-center gap-1.5"><span>Steering</span><span class="normal-case" role="status">· ${status}</span></div><p>do X instead</p></div></div></div>`;
+document.body.insertAdjacentHTML('beforeend', card('Claude reads it at its next tool call') + card('Sending…'));
+const blockedMap = { ...other, now, main: { ...other.main, running: true, waitingOn: { name: 'Bash', label: 'Wait for CI', since: now - (5 * 60 + 40) * 1000 } } };
+let current = blockedMap;
+const interrupts = [];
+window.fetch = async (url, options = {}) => {
+  if (options.method === 'POST') { interrupts.push(String(url)); return { ok: true, json: async () => ({ interrupted: true }) }; }
+  return reply(current);
+};
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+const [waitCard, sendingCard] = [...document.querySelectorAll('span[role="status"]')].filter((e) => e.closest('[class*="rounded-t-none"]'));
+assert.equal(window.getComputedStyle(waitCard).display, 'none', "upstream's 'next tool call' line is hidden while a call blocks");
+assert.equal(waitCard.parentElement.querySelector('.kit-steer-why')?.textContent, '· waiting for Bash to finish · running 5m 40s',
+  'the card says what the steer waits for, and for how long');
+const intButton = waitCard.parentElement.parentElement.querySelector('.kit-steer-int');
+assert.equal(intButton?.textContent, 'Interrupt and send');
+assert.equal(sendingCard.parentElement.parentElement.querySelector('.kit-steer-int'), null, 'a steer still being sent gets nothing');
+intButton.click();
+await settle();
+assert.deepEqual(interrupts, ['/api/kit/agents/s2/interrupt'], 'the button asks the server to interrupt this session');
+current = { ...blockedMap, main: { ...blockedMap.main, waitingOn: null } };
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+assert.equal(document.querySelector('.kit-steer-int'), null, 'once the call returns, the button goes');
+assert.equal(document.querySelector('.kit-steer-why'), null, 'and so does the line');
+assert.notEqual(window.getComputedStyle(waitCard).display, 'none', "and upstream's own line is back");
 console.log('agent pill: all checks passed');
 // The script polls forever, as a page does: end here rather than tear the page down under it.
 process.exit(0);

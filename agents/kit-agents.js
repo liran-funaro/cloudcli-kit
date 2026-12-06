@@ -60,6 +60,9 @@ function newState() {
     toolIds: new Set(),
     // Only a name and a line per call: a Write's input is the whole file it wrote.
     tools: new Map(),      // toolUseId -> { name, label, ts }
+    // Calls the turn is inside of: no result yet, and not started in the
+    // background. A steer is read only once the last of them returns.
+    open: new Map(),       // toolUseId -> { name, label, ts }
     agentCalls: new Map(), // toolUseId -> { description, subagentType, background, startedAt, endedAt, failed, result }
     tasks: new Map(),      // taskId -> { ... }
     activity: [], activityCount: 0,
@@ -122,6 +125,9 @@ export function applyLine(state, entry) {
         state.toolIds.add(block.id);
         const summary = summarizeInput(block.name, block.input);
         state.tools.set(block.id, { name: block.name, label: clip(block.input?.description) || summary, ts });
+        const backgrounded = block.input?.run_in_background === true
+          || (TYPE_OF[block.name] === 'agent' && block.input?.run_in_background !== false);
+        if (!backgrounded) state.open.set(block.id, state.tools.get(block.id));
         noteActivity(state, { kind: 'tool', id: block.id, name: block.name, summary, ts });
         if (TYPE_OF[block.name] === 'agent') {
           state.agentCalls.set(block.id, {
@@ -146,6 +152,7 @@ export function applyLine(state, entry) {
   for (const block of Array.isArray(content) ? content : []) {
     if (block?.type !== 'tool_result') continue;
     const id = block.tool_use_id;
+    state.open.delete(id);
     const resultText = textOf(block.content);
     const done = state.activity.find((a) => a.kind === 'tool' && a.id === id);
     if (done && block.is_error) done.error = true;
@@ -302,10 +309,14 @@ export function readAgentMap({ transcript, subagentDir }, live = NOT_LIVE, now =
   // How long the process is held open for background work. When it runs out
   // the CLI is let go and the work with it: the pill counts down to it.
   const hold = live.running && live.hold && live.hold.until > now ? { since: live.hold.since, until: live.hold.until } : null;
+  // The call the running turn is blocked in, newest first: a steer sent now is
+  // read only when it returns. None while held: the turn is over then.
+  const last = live.running && !hold ? [...main.open.values()].at(-1) : null;
+  const waitingOn = last ? { name: last.name, label: last.label, since: ms(last.ts) } : null;
   return {
     now,
     hold,
-    main: { model: main.model, contextTokens: main.contextTokens, running: live.running },
+    main: { model: main.model, contextTokens: main.contextTokens, running: live.running, waitingOn },
     agents: agents.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
     tasks: tasks.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
   };
@@ -361,7 +372,7 @@ function note(sessionId, outcome) {
   lastOutcome.set(sessionId, outcome);
 }
 
-export function createKitAgentsRoutes({ locate, liveOf, stopTask }) {
+export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn }) {
   const router = express.Router();
   const withSession = (handler) => (req, res) => {
     const id = req.params.sessionId;
@@ -402,6 +413,18 @@ export function createKitAgentsRoutes({ locate, liveOf, stopTask }) {
     const meta = readMeta(path.join(where.subagentDir, `agent-${req.params.agentId}.meta.json`));
     return stop(res, req.params.sessionId, where, (live) => live.byToolUse.get(meta.toolUseId));
   }));
+  // Interrupt and send: cuts short the call the turn is blocked in, so a steer
+  // waiting for it runs now, in the same process. Only while a call blocks: with
+  // nothing to cut short this would just stop the turn.
+  router.post('/:sessionId/interrupt', withSession(async (req, res, where) => {
+    const live = liveOf(req.params.sessionId, where);
+    if (!readAgentMap(where, live).main.waitingOn) return res.status(409).json({ error: 'nothing is blocking the turn' });
+    try {
+      return (await interruptTurn(live.keys)) ? res.json({ interrupted: true }) : res.status(409).json({ error: 'no turn is running' });
+    } catch (error) {
+      return res.status(502).json({ error: error?.message || 'the interrupt did not take' });
+    }
+  }));
   router.get('/:sessionId/agents/:agentId', withSession((req, res, where) => {
     const out = readAgentActivity(where, req.params.agentId);
     return out ? res.json(out) : res.status(404).json({ error: 'no such agent' });
@@ -437,7 +460,11 @@ export async function kitAgentsRoutes() {
       }
     }
     const hold = [...keys].map((k) => runtime.kitHolds?.get(k)).find(Boolean) ?? null;
-    return { running: running || taskIds.size > 0, taskIds, toolUseIds, tasks, hold, byTask, byToolUse };
+    return { running: running || taskIds.size > 0, taskIds, toolUseIds, tasks, hold, byTask, byToolUse, keys };
   };
-  return createKitAgentsRoutes({ locate, liveOf, stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
+  const interruptTurn = async (keys) => {
+    const key = [...keys].find((k) => runtime.getClaudeSDKSessionStartTime?.(k));
+    return key ? Boolean(await runtime.kitInterruptTurn?.(key)) : false;
+  };
+  return createKitAgentsRoutes({ locate, liveOf, interruptTurn, stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
 }

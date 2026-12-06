@@ -1878,6 +1878,31 @@ function kitResumeHeldRun(sessionId, text, writer) {
     const resume = instance ? kitResumers.get(instance) : null;
     return resume ? resume(text, writer) : null;
 }
+/**
+ * KIT: Interrupt and send. Stops the turn that is running, as Esc does in the
+ * terminal: the CLI kills the foreground call the turn is blocked in, ends the
+ * turn, and runs a steered message it had not read yet as the next turn, in the
+ * same process. Unlike Stop it marks nothing as aborted, so the follow-up turn
+ * upstream waits for after an unread steer still comes, and background work is
+ * left alone. The 2 s bound is patch 4's: a CLI that has stopped reading never
+ * answers an interrupt.
+ * @param {string} sessionId - Session identifier
+ * @returns {Promise<boolean>} Whether the CLI answered the interrupt
+ */
+export async function kitInterruptTurn(sessionId) {
+    const session = getSession(sessionId);
+    if (!session?.instance || session.status !== 'active') {
+        return false;
+    }
+    const answer = await Promise.race([
+        session.instance.interrupt().then(() => 'done', (error) => error),
+        new Promise((resolve) => setTimeout(() => resolve('timeout'), 2000)),
+    ]);
+    if (answer !== 'done') {
+        console.warn(`[KIT] interrupt-and-send unanswered for ${sessionId}`);
+    }
+    return answer === 'done';
+}
 '''
 
 # --- patch 10: the wait, said out loud ---------------------------------------

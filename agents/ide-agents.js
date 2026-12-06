@@ -57,7 +57,14 @@
 .kit-ag-hold{padding:6px 12px;font-size:12px;color:hsl(var(--muted-foreground));border-bottom:1px solid hsl(var(--border))}
 /* The map replaces upstream's background-tasks strip (the purple chips at the top
    of the transcript); the export menu beside it stays. */
-.chat-messages-pane > div.sticky > div:first-child > [role="status"]{display:none!important}`;
+.chat-messages-pane > div.sticky > div:first-child > [role="status"]{display:none!important}
+/* The steer card, while the turn is blocked in a call: why it waits, and a way out. */
+[data-kit-steer-wait]{display:none!important}
+.kit-steer-int{margin-top:6px;border:1px solid hsl(var(--primary)/.4);background:hsl(var(--background)/.7);color:hsl(var(--primary));
+  border-radius:6px;padding:2px 10px;font-size:12px;cursor:pointer}
+.kit-steer-int:hover{background:hsl(var(--primary)/.1)}
+.kit-steer-int:disabled{opacity:.6;cursor:default}
+.kit-steer-int:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}`;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -360,6 +367,67 @@
   window.addEventListener('resize', place);
   window.addEventListener('popstate', () => tick());
 
+  // ------------------------------------------------------------- the steer card
+  // A steer is read at the next tool-call boundary, so while the turn is blocked
+  // in a long call (a foreground wait on a job) it sits on its card saying "reads
+  // it at its next tool call". The card then says which call it waits for, and
+  // offers Interrupt and send: the server stops the turn, and the CLI runs the
+  // steer next, in the same process. Upstream's card is React's, so it is only
+  // annotated: its own status is hidden by an attribute, the kit's line and
+  // button sit beside it, and each pass puts back what a re-render took away.
+  const steerCards = () => [...document.querySelectorAll('div[class*="rounded-t-none"][class*="border-primary/30"] span[role="status"]')];
+  let interrupting = null; // the session an interrupt was sent for
+  let interruptFailedAt = 0;
+  function decorateSteer() {
+    const waiting = state.map?.main?.waitingOn;
+    if (!waiting) interrupting = null;
+    for (const status of steerCards()) {
+      const row = status.parentElement;
+      const column = row?.parentElement;
+      if (!row || !column) continue;
+      let line = row.querySelector('.kit-steer-why');
+      let button = column.querySelector(':scope > .kit-steer-int');
+      const sending = /…|\.\.\./.test(status.textContent || '');
+      if (!waiting || sending) {
+        status.removeAttribute('data-kit-steer-wait');
+        line?.remove();
+        button?.remove();
+        continue;
+      }
+      const text = `· waiting for ${waiting.name} to finish · running ${dur(waiting.since, state.map.now)}`;
+      if (!line) { line = el('span', 'kit-steer-why normal-case text-muted-foreground/70'); row.append(line); }
+      if (line.textContent !== text) line.textContent = text;
+      line.title = `${waiting.label || waiting.name}. The message is read when this call returns.`;
+      if (!status.hasAttribute('data-kit-steer-wait')) status.setAttribute('data-kit-steer-wait', '');
+      if (!button) {
+        button = el('button', 'kit-steer-int', 'Interrupt and send');
+        button.type = 'button';
+        button.title = `Stops ${waiting.name} and sends the message now. Background jobs keep running.`;
+        button.addEventListener('click', () => interrupt());
+        column.append(button);
+      }
+      const busy = interrupting === state.sessionId;
+      button.disabled = busy;
+      const label = busy ? 'Interrupting…'
+        : Date.now() - interruptFailedAt < 5000 ? 'The interrupt did not take' : 'Interrupt and send';
+      if (button.textContent !== label) button.textContent = label;
+    }
+  }
+  async function interrupt() {
+    if (interrupting) return;
+    const id = state.sessionId;
+    interrupting = id;
+    decorateSteer();
+    try {
+      await api('/interrupt', { method: 'POST' }, id);
+    } catch (error) {
+      interrupting = null;
+      // 409: the call returned meanwhile, so the steer is being read anyway.
+      if (error.status !== 409) interruptFailedAt = Date.now();
+    }
+    await tick();
+  }
+
   // ------------------------------------------------------------- polling
   const sessionFromUrl = () => location.pathname.match(/\/session\/([^/?#]+)/)?.[1] ?? null;
   // One poll at a time per session: a first read of a large transcript can
@@ -389,6 +457,7 @@
       if (state.open && !state.view) render();
     }
     drawPill();
+    decorateSteer();
   }
 
   const style = el('style');
@@ -402,6 +471,7 @@
     // Navigation re-renders the page before the next poll: notice a switch here.
     if (sessionFromUrl() !== state.sessionId) { tick(); return; }
     if (!state.map) return;
+    decorateSteer();
     const p = document.querySelector('.chat-composer-shell .kit-ag-pill');
     const shell = document.querySelector('.chat-composer-shell');
     const tok = shell && tokenPill(shell);

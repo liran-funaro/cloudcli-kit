@@ -134,4 +134,44 @@ fs.writeFileSync(persistent, assistant(1, 'm', [{ type: 'tool_use', id: 'tu_p', 
   + result(2, 'tu_p', 'Monitor started', { toolUseResult: { taskId: 'p1', timeoutMs: 3600000, persistent: true } }));
 assert.equal(readAgentMap({ transcript: persistent, subagentDir: root }, { running: true, taskIds: new Set(['p1']) }).tasks[0].expiresAt, null,
   'a persistent Monitor has no expiry');
+
+// A foreground call the turn is blocked in: a steer is read only when it returns,
+// so the map names it. Background calls and finished ones never count.
+assert.equal(map.main.waitingOn, null, 'nothing blocks while the process is held: the turn is over');
+const blocked = path.join(root, 'blocked.jsonl');
+fs.writeFileSync(blocked,
+  assistant(1, 'm', [{ type: 'tool_use', id: 'tu_bg', name: 'Bash', input: { command: 'make', run_in_background: true } }])
+  + assistant(2, 'm', [{ type: 'tool_use', id: 'tu_ag', name: 'Agent', input: { description: 'bg agent' } }])
+  + assistant(3, 'm', [{ type: 'tool_use', id: 'tu_done', name: 'Read', input: { file_path: '/x' } }])
+  + result(4, 'tu_done', 'text')
+  + assistant(5, 'm', [{ type: 'tool_use', id: 'tu_wait', name: 'Bash', input: { command: 'wait-for-ci', description: 'Wait for CI', timeout: 600000 } }]));
+const bw = { transcript: blocked, subagentDir: root };
+assert.deepEqual(readAgentMap(bw, { running: true }).main.waitingOn, { name: 'Bash', label: 'Wait for CI', since: Date.parse(t(5)) },
+  'the turn waits on its foreground Bash');
+assert.equal(readAgentMap(bw, { running: false }).main.waitingOn, null, 'no run, nothing blocks');
+fs.appendFileSync(blocked, result(9, 'tu_wait', 'ci passed'));
+assert.equal(readAgentMap(bw, { running: true }).main.waitingOn, null, 'once it returns, nothing blocks');
+
+// The interrupt route: refused while nothing blocks, sent to the live key when something does.
+const { createKitAgentsRoutes } = await import(`${pkg}/dist-server/server/kit-agents.js`);
+const express = (await import(`${pkg}/node_modules/express/index.js`)).default;
+fs.appendFileSync(blocked, assistant(10, 'm', [{ type: 'tool_use', id: 'tu_wait2', name: 'Bash', input: { command: 'sleep-ish' } }]));
+let blocking = true;
+const sent = [];
+const app = express();
+app.use(createKitAgentsRoutes({
+  locate: () => bw,
+  liveOf: () => ({ running: true, keys: new Set(['k1']) }),
+  stopTask: async () => false,
+  interruptTurn: async (keys) => { sent.push([...keys]); return true; },
+}));
+const server = app.listen(0);
+const port = server.address().port;
+const post = (p) => fetch(`http://127.0.0.1:${port}${p}`, { method: 'POST' }).then((r) => r.status);
+assert.equal(await post('/s1/interrupt'), 200, 'a blocked turn is interrupted');
+assert.deepEqual(sent, [['k1']], "through the runtime, with the session's live keys");
+fs.appendFileSync(blocked, result(11, 'tu_wait2', 'done'));
+assert.equal(await post('/s1/interrupt'), 409, 'nothing blocks: no interrupt, which would only stop the turn');
+assert.equal(sent.length, 1);
+server.close();
 console.log('agent map: all checks passed');

@@ -366,6 +366,18 @@ picked from the send menu, and Enter queues. The kit makes **Enter steer**:
 - **An escape hatch per tab:** `__cloudcliSteer = false` in the console puts Enter back on
   upstream's queue, with no reload.
 
+**A steer waits for the call the turn is in.** Claude reads a steer at its next tool-call
+boundary, so a turn blocked in a long foreground call (a Bash that waits on a job) leaves the
+message on its card until the call returns. The card says so, for example "waiting for Bash
+to finish · running 5m 40s". Its **Interrupt and send** button stops the turn, as Esc does in
+the terminal. The CLI kills that call and runs your message next, in the same process, and
+background jobs keep running. The server refuses the interrupt when nothing blocks (a 409),
+so the button can never stop a turn that would have read the message anyway.
+
+The better fix is a turn that doesn't block. A line in `~/.claude/CLAUDE.md` asks Claude to run
+a job with `run_in_background` and watch it with Monitor, instead of waiting in the foreground.
+The turn then ends, the process is held for the job, and a message goes straight in (below).
+
 **A message sent during a hold goes into the held process.** When a turn has ended but its
 process is held open for background work, upstream starts a new run for your next message, and
 that run's start kills the held one and the work it was waiting for. The kit pushes the message
