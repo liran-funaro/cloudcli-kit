@@ -193,12 +193,19 @@ window.fetch = async (url, options = {}) => {
   if (url.endsWith('/cwd')) return reply(cwdInfo);
   return reply(current);
 };
-const chip = () => document.querySelector('.chat-composer-shell .kit-cwd');
+// The chat header, as upstream draws it: the title, and the checkout's name under it.
+document.body.insertAdjacentHTML('afterbegin', '<div class="scrollbar-hide flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">'
+  + '<div class="min-w-0 flex-1"><div class="min-w-0"><h2 class="cursor-text truncate text-sm font-semibold leading-tight text-foreground">A session</h2>'
+  + '<div id="sub" class="truncate text-[11px] leading-tight text-muted-foreground">r-wt</div></div></div></div>');
+const sub = document.getElementById('sub');
+const chip = () => document.querySelector('.kit-cwd');
 const chipNow = () => chip()?.querySelector('.kit-cwd-now');
 await navigate('/session/s3');
-assert.equal(chipNow()?.textContent, 'r-wt · feat', 'the chip names the worktree and its branch');
+assert.equal(chipNow()?.textContent, 'r-wt · feat', 'the chip names the folder and its branch');
 assert.equal(chipNow().title, '/r-wt', 'and gives the full path on hover');
-assert.ok(chip().previousElementSibling?.classList.contains('kit-ag-pill'), 'beside the agents pill');
+assert.equal(chip().previousElementSibling, sub, 'in the header, under the title, where the checkout line was');
+assert.equal(window.getComputedStyle(sub).display, 'none', 'which it replaces: the same name, and the branch besides');
+assert.equal(document.querySelector('.chat-composer-shell .kit-cwd'), null, 'and no longer in the composer');
 assert.equal(document.querySelectorAll('.kit-ag-pill').length, 1, 'the chip is not mistaken for the pill');
 chipNow().click();
 await settle();
@@ -208,14 +215,14 @@ const menu = document.querySelector('.kit-cwd-menu');
 assert.equal(menu?.parentElement, document.body,
   "the list lives on the page, like the agents panel: the composer's blurred, overflow-hidden box would place and clip it");
 assert.equal(window.getComputedStyle(menu).position, 'fixed');
-assert.match(menu.style.bottom, /^\d+px$/, 'above the chip');
+assert.match(menu.style.top, /^\d+px$/, 'below the chip, which sits at the top of the page');
 document.querySelector('.kit-cwd-path').click();
 await settle();
 assert.equal(chip().open, true, 'a click in the list is not a click outside it');
 document.querySelector('.kit-cwd-list button[data-path="/r"]').click();
 await settle();
 assert.deepEqual(puts, ['/r'], 'a worktree click moves the session there');
-assert.equal(chipNow().textContent, 'main · trunk', 'and the chip says so');
+assert.equal(chipNow().textContent, 'r · trunk', 'and the chip says so');
 assert.equal(chip().open, false, 'the list closes on a pick');
 assert.equal(document.querySelector('.kit-cwd-menu'), null, 'and leaves the page');
 chipNow().click();
@@ -266,6 +273,7 @@ assert.ok(chip()?.classList.contains('kit-cwd-missing'), 'a folder that no longe
 assert.equal(chipNow().textContent, 'gone');
 await navigate('/');
 assert.equal(chip(), null, 'no session, no chip');
+assert.notEqual(window.getComputedStyle(sub).display, 'none', 'and the header line is back');
 console.log('agent pill: all checks passed');
 // The script polls forever, as a page does: end here rather than tear the page down under it.
 process.exit(0);

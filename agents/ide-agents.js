@@ -67,6 +67,9 @@
 .kit-steer-int:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
 /* The folder chip: where the next turn runs. */
 .kit-cwd{position:relative;flex:none;margin-left:6px}
+.kit-cwd.kit-cwd-head{display:block;margin:2px 0 0}
+.kit-cwd-head .kit-ag-chip{height:20px;padding:0 6px;border-radius:6px;font-size:11px;box-shadow:none}
+[data-kit-cwd-line]{display:none!important}
 .kit-cwd>summary{list-style:none}.kit-cwd>summary::-webkit-details-marker{display:none}
 .kit-cwd-now::before{content:"\\1F4C1";margin-right:2px}
 .kit-cwd-now:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
@@ -453,10 +456,16 @@
   const cwd = { sessionId: null, info: null, error: null, errorTimer: null, loading: null, ticks: 0 };
   const baseName = (p) => p.replace(/\/+$/, '').split('/').pop() || p;
   const wtOf = (info) => info.worktrees.find((w) => w.path === info.folder);
+  // The folder's name, as the header line it replaces said, and its branch.
   const cwdLabel = (info) => {
     const w = wtOf(info);
-    return w ? `${w.label}${w.branch ? ` · ${w.branch}` : ''}` : baseName(info.folder);
+    return `${baseName(info.folder)}${w?.branch ? ` · ${w.branch}` : ''}`;
   };
+  // Where it goes: in the chat header, in place of the checkout's name under the
+  // title (upstream's line; patch 18 names the checkout there). Beside the agents
+  // pill when there is no such header.
+  const headerLine = () => document.querySelector('.scrollbar-hide .min-w-0 > div.truncate.leading-tight.text-muted-foreground');
+  const cwdAnchor = () => headerLine() ?? document.querySelector('.chat-composer-shell .kit-ag-pill');
   const authHeaders = () => (token() ? { Authorization: `Bearer ${token()}` } : {});
 
   // Re-read on a switch, every poll while there is nothing to show or a move is
@@ -546,7 +555,10 @@
     const place = () => {
       const r = now.getBoundingClientRect();
       menu.style.left = `${Math.max(16, Math.min(r.left, window.innerWidth - menu.offsetWidth - 16))}px`;
-      menu.style.bottom = `${Math.max(16, Math.round(window.innerHeight - r.top + 6))}px`;
+      // Below a chip in the top half of the page (the header), above one lower down.
+      const below = r.top < window.innerHeight / 2;
+      menu.style.top = below ? `${Math.round(r.bottom + 6)}px` : '';
+      menu.style.bottom = below ? '' : `${Math.max(16, Math.round(window.innerHeight - r.top + 6))}px`;
     };
     d.addEventListener('toggle', () => {
       if (!d.open) { menu.remove(); return; }
@@ -562,15 +574,21 @@
   }
 
   function drawCwd() {
-    const shell = document.querySelector('.chat-composer-shell');
-    let d = shell?.querySelector('.kit-cwd') ?? null;
-    // A list left open by a chip the composer re-render took away goes with it.
+    let d = document.querySelector('.kit-cwd');
+    // A list left open by a chip a re-render took away goes with it.
     document.querySelectorAll('body > .kit-cwd-menu').forEach((m) => { if (m !== d?._kitMenu) m.remove(); });
-    if (!state.sessionId || !cwd.info || cwd.sessionId !== state.sessionId || !shell) { d?._kitMenu?.remove(); d?.remove(); return; }
-    const p = shell.querySelector('.kit-ag-pill');
-    if (!p) return;
+    const anchor = cwdAnchor();
+    if (!state.sessionId || !cwd.info || cwd.sessionId !== state.sessionId || !anchor) {
+      d?._kitMenu?.remove();
+      d?.remove();
+      document.querySelectorAll('[data-kit-cwd-line]').forEach((e) => e.removeAttribute('data-kit-cwd-line'));
+      return;
+    }
     if (!d) d = buildCwd();
-    if (p.nextElementSibling !== d) p.after(d);
+    const inHeader = anchor === headerLine();
+    d.classList.toggle('kit-cwd-head', inHeader);
+    if (inHeader) anchor.setAttribute('data-kit-cwd-line', '');
+    if (anchor.nextElementSibling !== d) anchor.after(d);
     const { info } = cwd;
     d.classList.toggle('kit-cwd-missing', !info.exists);
     const now = d.querySelector('.kit-cwd-now');
@@ -652,14 +670,15 @@
   new MutationObserver(() => {
     // Navigation re-renders the page before the next poll: notice a switch here.
     if (sessionFromUrl() !== state.sessionId) { tick(); return; }
+    // The header and the composer re-render: put the chip back where it belongs.
+    const anchor = cwdAnchor();
+    if (cwd.info && anchor && anchor.nextElementSibling?.classList.contains('kit-cwd') !== true) drawCwd();
     if (!state.map) return;
     decorateSteer();
     const p = document.querySelector('.chat-composer-shell .kit-ag-pill');
     const shell = document.querySelector('.chat-composer-shell');
     const tok = shell && tokenPill(shell);
     if (!p || (tok && p.previousElementSibling !== tok)) drawPill();
-    const d = document.querySelector('.chat-composer-shell .kit-cwd');
-    if (cwd.info && (!d || d.previousElementSibling?.classList.contains('kit-ag-pill') !== true)) drawCwd();
   })
     .observe(document.body, { childList: true, subtree: true });
   tick();

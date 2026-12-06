@@ -569,9 +569,9 @@ This session's directory no longer exists: ~/workspace/repo.wt-2. Pick another f
 folder chip under the prompt, or start a new session in a checkout that still exists.
 ```
 
-**The folder chip moves a session to another folder.** Beside the agents pill, it shows where the
-session's next turn runs: the worktree and branch, or the folder's name, struck through when the
-folder is gone. Click it for the repository's worktrees, or type any other folder (with completion).
+**The folder chip moves a session to another folder.** In the chat header, under the title, in
+place of the checkout's name, it shows where the session's next turn runs: the folder's name and its
+branch, struck through when the folder is gone. Click it for the repository's worktrees, or type any other folder (with completion).
 It is for a session that should go on in another worktree, one started in the wrong tree, and one
 whose folder was removed.
 
