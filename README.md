@@ -549,8 +549,10 @@ shows no picker.
 `cwd` in the transcript, which for a session resumed from another machine is that machine's path.
 Claude names a transcript's directory after its cwd (every character that is not a letter or digit
 becomes `-`), so the patch takes the first `cwd` that encodes to that name, and keeps the first one
-when none does. `CLOUDCLI_SESSION_CWD=0` turns it off. A project row left empty stays until you
-delete it in the UI; the kit never writes `auth.db`.
+when none does. A folder chosen from the folder chip (below) outranks all of it.
+`CLOUDCLI_SESSION_CWD=0` turns it off. A project row left empty stays until you delete it in the UI.
+The kit writes `auth.db` only through the app's own session upsert, when the folder chip moves a
+session.
 
 **Its title is the one the CLI writes.** The CLI writes an `ai-title` into the transcript and
 updates it as the conversation moves on. A name the app generated (from the first prompt) gives way
@@ -563,9 +565,24 @@ sent`); the worktree picker's choice reaches only a new session. A session whose
 exists is refused before anything is spawned:
 
 ```
-This session's directory no longer exists: ~/workspace/repo.wt-2. It was probably a worktree
-that has since been removed. Start a new session in a checkout that still exists.
+This session's directory no longer exists: ~/workspace/repo.wt-2. Pick another folder from the
+folder chip under the prompt, or start a new session in a checkout that still exists.
 ```
+
+**The folder chip moves a session to another folder.** Beside the agents pill, it shows where the
+session's next turn runs: the worktree and branch, or the folder's name, struck through when the
+folder is gone. Click it for the repository's worktrees, or type any other folder (with completion).
+It is for a session that should go on in another worktree, one started in the wrong tree, and one
+whose folder was removed.
+
+- **Nothing on disk moves.** The transcript stays where Claude wrote it, as `cd <dir> && claude -r
+  <id>` would leave it. The kit keeps the choice in `~/.config/cloudcli/session-cwd.json` (Claude
+  session id to folder); the next turn runs there, and the sidebar files the session under it.
+- **Another repository moves the row there.** The page reloads with the session under its new
+  project. In a terminal, `claude -r` still lists it under the repository it started in.
+- **A turn already running keeps its folder, and so does a held process** (one kept open for
+  background work, which a message goes into). The chip marks the new folder "after the background
+  work" until the hold ends.
 
 **A session a terminal has open is not resumed a second time.** The CLI registers each live
 process in `~/.claude/sessions/<pid>.json`. Before any turn starts (from the composer, the queue or
