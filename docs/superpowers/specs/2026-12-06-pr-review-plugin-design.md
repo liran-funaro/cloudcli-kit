@@ -1,0 +1,546 @@
+# PR Review plugin — design
+
+2026-12-06. Status: draft for Liran's approval.
+
+## Why
+
+Liran reviews other people's PRs on `Chaguar/committer` and `Chaguar/common`.
+Today he asks an agent for a review and waits for it. He wants the waiting to
+happen overnight: when he wakes up, every PR someone else opened or changed
+already has a draft review waiting for him on GitHub, which he edits and submits
+himself. The session that wrote it is an ordinary auto-mode session in its own
+worktree. It has already run the tests and benchmarks it needed, and he can
+keep working in it.
+
+## Goals
+
+- Watch a configured list of github.com repos. To start with, that's
+  `Chaguar/committer` and `Chaguar/common`.
+- A new open PR written by someone other than Liran starts a **new CloudCLI
+  session, in auto mode, in a new worktree `<clone>.pr-review.<N>`**, that
+  reviews it. The review may build the PR and run its tests and benchmarks.
+- A later change to that PR (a new head commit, or a new comment or review by
+  someone other than Liran) **resumes the same session**, which reviews the
+  change.
+- **Liran can keep working in that session** after the plugin starts it. The
+  plugin's later runs resume the same session alongside his turns.
+- The review is posted as a **pending (unsubmitted) GitHub review**, which only
+  Liran can see. The plugin never submits a review.
+- On an update, the agent **reads the existing pending draft, including
+  Liran's edits, and merges it with its new findings** into one draft. It may
+  amend his comments, and **every change to one of his comments is logged** in
+  a file he can read.
+- **Rate limit: at most one agent run per PR per hour.** Changes that arrive
+  during that hour are batched into the next run.
+- A CloudCLI tab shows every watched PR, its status, and links to the session,
+  the PR, and the log of changes to his comments.
+- **One-time import** of what exists today: the PRs that are open when a repo
+  is first watched pick up Liran's existing pending drafts and his existing
+  sessions.
+
+## Non-goals
+
+- Submitting, approving or requesting changes. Liran always submits.
+- Pushing, publishing comments, labelling, or any GitHub write other than the
+  pending review.
+- Running code from PRs by authors outside the repo's org or collaborators in
+  a plugin-triggered run. Liran may run it himself in the session.
+- Reviewing Liran's own PRs or bot PRs.
+- Removing worktrees when a PR closes (v1 leaves them; add a cleanup when
+  they pile up).
+- Notifications (Slack, push). The tab and GitHub are the morning view.
+- Inbound webhooks. `dev` listens only on loopback, so the plugin polls.
+
+## Anti-goals: this fails even if it technically works if
+
+- A PR from an outside contributor can get code executed on `dev` during a
+  plugin-triggered run. The same goes for any PR that ships its own Claude
+  settings or hooks.
+- The agent submits, pushes, or leaks secrets into a review.
+- Liran's edits to a pending draft are lost, or changed without a record.
+- A failure leaves a pending draft half-rewritten with no way back.
+- A burst of pushes triggers a burst of agent runs.
+- A stuck run blocks the queue all night with no sign of it in the tab.
+- The sessions are sealed bot sessions he can't work in.
+
+## Constraints (verified in CloudCLI 1.37.11 and by the builder check)
+
+- **Plugin backends.** A plugin whose `manifest.json` names a `server` entry
+  gets that entry spawned with `node` at CloudCLI startup if it is enabled
+  (`startEnabledPluginServers`). It must print `{"ready":true,"port":N}` within
+  10 s. It runs without the tab being open. It is **not** restarted if it
+  crashes, only on the next CloudCLI start. Its env is stripped to
+  `PATH`, `HOME`, `NODE_ENV`, `PLUGIN_NAME`: there's no secret and no
+  `SSH_AUTH_SOCK`. The tab reaches it through `/api/plugins/<name>/rpc/*`.
+- **GitHub access.** `gh` is logged in to github.com as `liran-funaro` with the
+  `repo` scope, and reads its token from `~/.config/gh`. The plugin uses
+  `gh api` (REST and GraphQL) for every GitHub call. It fetches PR heads over
+  HTTPS (`https://github.com/<owner>/<repo>`, with `gh auth git-credential` as
+  the credential helper) rather than through the clone's SSH remotes.
+- **Agent API** (`POST /api/agent` on `127.0.0.1:3001`, `x-api-key` header, with
+  a key created in CloudCLI Settings):
+  - `projectPath` must exist, and the run's `cwd` is `projectPath`.
+  - **Resuming a session requires `projectPath` to be that session's own
+    project.** The route throws otherwise.
+  - With no `sessionId` it creates a session. With a `sessionId` it resumes
+    that session: 409 if it is mid-run, for example while Liran is chatting
+    in it; 404 if it is unknown.
+  - With `stream:false` it returns
+    `{success, sessionId, messages:[assistant text events], tokens}` when the
+    run ends.
+  - Runs load the project settings (`.claude/settings.json`,
+    `.claude/settings.local.json`, hooks, `CLAUDE.md`) **from `cwd`**, plus
+    Liran's user settings, plugins and MCP servers.
+  - **`auto` is not an allowed mode yet.** `AGENT_PERMISSION_MODES.claude` is
+    `['bypassPermissions','default','acceptEdits','plan']`. The SDK
+    (0.3.332) supports `auto`, and the runtime passes an explicitly requested
+    mode straight to the SDK. Liran's user settings already carry an
+    `autoMode` environment.
+  - In `default` mode, a tool approval nobody answers is denied after 55 s.
+    `AskUserQuestion` and `ExitPlanMode` wait forever. In `auto` mode the
+    classifier answers them itself.
+  - **No abort.** Dropping the HTTP request does not stop the run, and the API
+    key gives no way to abort. Only the session's tab can stop it.
+- **Pending reviews.** GitHub allows one pending review per user per PR. The
+  GraphQL API can create a pending review (`addPullRequestReview` with no
+  `event`), edit its body, and add, edit or delete its comments in place:
+  `addPullRequestReviewThread`, `updatePullRequestReviewComment` and
+  `deletePullRequestReviewComment`. It can also add a pending **reply** to an
+  existing thread (`addPullRequestReviewThreadReply` with
+  `pullRequestReviewId`). The REST replies endpoint publishes immediately, so
+  the plugin never uses it.
+- **Who writes the PRs.** Each PR's `author_association` says who wrote it.
+  Today 17 open PRs are by `MEMBER`s and 2 by `FIRST_TIME_CONTRIBUTOR`s.
+- **Existing sessions.** CloudCLI's database at `~/.cloudcli/auth.db`
+  (`sessions` table, read-only) has Liran's PR sessions, named like
+  "PR 933 audit" or "PR 270 audit". Their projects are under
+  `~/workspace/chaguar-committer*` and `chaguar-common*`, either the main
+  clone or a worktree.
+- **Noise.** `coveralls` (a User-type account, not a Bot) comments on every
+  push to `Chaguar/committer`.
+
+## Approaches considered
+
+- **A. A CloudCLI plugin with a backend (chosen).** A poller inside CloudCLI's
+  own plugin process, plus a status tab. It follows the kit's `cost` plugin
+  shape, and `install.sh` installs it. Liran picked it because it gives one
+  place in the morning to see what was reviewed, what is waiting for its
+  hourly slot, and what failed.
+- **B. A standalone script under a systemd timer**, like `~/pr-watch/poll.sh`.
+  It's less code, and the sessions would still show in CloudCLI. Not chosen:
+  there's no view of pending or failed runs.
+- **C. GitHub Actions calling `/api/agent`.** Ruled out: `dev` is
+  loopback-only, and the repos belong to the Chaguar org.
+
+Within A, the draft is **edited in place through GraphQL** rather than deleted
+and recreated through REST (my call). Delete-and-recreate can't hold pending
+replies to existing threads, which a re-review needs. It also opens a window in
+which the draft exists only in a local backup.
+
+## Design
+
+### Pieces
+
+1. **A launcher patch** in `launcher/cloudcli-start` that adds `auto` to
+   `AGENT_PERMISSION_MODES.claude` in the installed
+   `dist-server/server/modules/agent/agent.routes.js`. It uses the launcher's
+   existing patch conventions: anchored, reports when its anchor doesn't
+   resolve, and lands on restart. Hold any upstream PR for it per the
+   one-upstream-PR-at-a-time rule.
+2. **The plugin** in `pr-review/plugin/` in this repo: `manifest.json`,
+   `index.js` (the tab), `server.mjs` (the backend), `icon.svg`,
+   `review-prompt.md` (the default prompt), and a self-check script.
+   `install.sh` copies it to `~/.claude-code-ui/plugins/pr-review/` the same way
+   it copies `cost`, with a `--no-pr-review` flag.
+
+### Config
+
+`~/.config/cloudcli/pr-review.json` (mode 600). It is read on every poll, so
+edits apply without a restart:
+
+```json
+{
+  "repos": {
+    "Chaguar/committer": "~/workspace/chaguar-committer",
+    "Chaguar/common": "~/workspace/chaguar-common"
+  },
+  "apiKey": "<CloudCLI API key>",
+  "cloudcliUrl": "http://127.0.0.1:3001",
+  "pollMinutes": 10,
+  "perPrMinMinutes": 60,
+  "model": "opus",
+  "trustedAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
+  "ignoreAuthors": ["coveralls"],
+  "promptFile": null
+}
+```
+
+Each repo maps to Liran's local clone, which the worktrees are made from.
+`promptFile` null means the shipped `review-prompt.md`. If the file or the key
+is missing, the tab says how to fix it and nothing runs.
+
+### On disk
+
+- **Per PR, a worktree of Liran's clone: `<clone>.pr-review.<N>`**, for example
+  `~/workspace/chaguar-committer.pr-review.933`. It is a detached HEAD at the
+  PR head, fetched into the clone as `refs/pr-review/<N>`. It is **the
+  session's folder** (`projectPath`), so each PR is its own CloudCLI project,
+  in line with Liran's existing `chaguar-committer.pr-929` worktrees.
+  - Before each run, the plugin moves it to the new head, unless it has
+    uncommitted changes to tracked files (from Liran or the agent). In that
+    case it is left alone, and the agent is told it is behind and why.
+    Untracked build output doesn't count as a change.
+  - Inside it, `.pr-review/` holds the plugin's files for that PR (below).
+    The plugin adds `.pr-review/` to the clone's shared `.git/info/exclude`
+    once, so it never shows in `git status`.
+- **`.pr-review/` in each worktree:**
+  - `context/`: files the plugin writes before each run (below).
+  - `posted.json`: the draft exactly as the plugin last left it, with each
+    comment's node id and body. This is how Liran's edits are told apart from
+    the agent's.
+  - `your-comments.log.md`: the log of every change the agent made to one of
+    Liran's comments (below).
+  - `backup/`: the live draft as it was just before each write, named by
+    timestamp.
+- **`.claude/settings.local.json` in each worktree,** written by the plugin
+  (and excluded the same way, if the repo doesn't already ignore it). It only
+  denies `Read` of secret locations (Safety rule 4).
+- **Plugin state:** `~/.local/share/cloudcli-pr-review/state.json`, one entry
+  per PR (below). Write it atomically (temp file, then rename).
+- **Imported sessions** keep their own folder (see Import). Their `.pr-review/`
+  files live in a `.pr-review.<N>/` directory in that folder instead, so two
+  PRs that shared a folder don't collide.
+
+The plugin writes to Liran's clones only through `git worktree add`, `git fetch`
+into `refs/pr-review/*`, and the one exclude line.
+
+### Safety
+
+The PR's contents are untrusted. Sessions run in the PR's own checkout, so the
+PR's files are the session's project files.
+
+1. **Mode by author (Liran's call).**
+   - A PR whose `author_association` is in `trustedAssociations` runs in
+     **`auto`** mode: it can build, test and benchmark, and the classifier
+     blocks risky actions (pushing, submitting, exfiltration).
+   - Any other PR runs in **`default`** mode with `unattended:true`. `Read`,
+     `Grep` and `Glob` run. Anything else asks, nobody answers, and it is
+     denied after 55 s. The prompt tells the agent it can't run code in this
+     PR, so it doesn't spend those 55 s trying.
+   - Either way, once Liran opens the session and chats, his turns use his
+     own mode.
+2. **A PR that changes Claude's own configuration is not run automatically,
+   whoever wrote it.** Before each run, the plugin checks the PR's diff
+   against the base branch. If it touches any of these, the PR is marked
+   `skipped: PR changes Claude settings` and the tab links the files:
+   - `.claude/**`;
+   - `.mcp.json`;
+   - any `settings*.json` under a `.claude` directory.
+
+   Otherwise the session would load the PR author's hooks, which run commands
+   in any mode, or their permission rules. A `CLAUDE.md` change is allowed: it
+   is text, which is prompt injection that rule 3 contains. Liran can still
+   open the worktree and review such a PR by hand.
+3. **The agent only produces text for the review; the plugin is the only
+   writer of the review.** The prompt says never to touch GitHub (no `gh`
+   writes, no pushes). Auto mode's classifier backs that up, and the plugin
+   writes only the pending review. A hijacked agent can at worst put bad text
+   into a draft that Liran reads before submitting.
+4. **Secrets.** The worktree's `.claude/settings.local.json` denies `Read` on
+   `~/.ssh/**`, `~/.config/**`, `~/.claude/**`, `~/.claude-code-ui/**` and
+   `~/.cloudcli/**`. It also denies `AskUserQuestion` and `ExitPlanMode`, which
+   would hang a `default`-mode run. Before every write, the plugin scans the
+   review text for these values:
+   - the configured API key;
+   - the `gh` token;
+   - every value in the `env` block of `~/.claude/settings.json`.
+
+   If it finds one, it writes nothing and marks the PR
+   `failed: secret in review`.
+5. **No hung runs.** The plugin keeps the HTTP call open with no timeout, so
+   the queue waits for the run and parses its output when it ends. A run past
+   60 minutes shows as `slow (1h20m)` in the tab, with the session link, so
+   Liran can stop it there. When a stopped run returns, it is recorded as
+   `failed: aborted`.
+
+> Builder, before building on these, verify in real runs:
+> - With the patch, `/api/agent` accepts `permissionMode:"auto"`, the run
+>   really is in auto mode (the classifier approves a `go test`, and blocks a
+>   `git push`), and the session afterwards opens in auto mode for Liran.
+> - In `default` mode, an unanswered `Bash` approval is denied and the
+>   settings.local.json denies apply.
+> - Imported sessions: whether `Read` of the context files needs an approval.
+>   They sit in the session's own folder, so it shouldn't.
+
+### Detecting work (each poll, every `pollMinutes`)
+
+For each repo, list open PRs (`gh api repos/O/R/pulls?state=open`, paginated).
+Skip these PRs:
+- authored by Liran (his login comes from `gh api user`, cached);
+- authored by a Bot-type account;
+- authored by anyone in `ignoreAuthors`.
+
+Drafts are included. A remaining PR **needs a run** if any of these hold:
+
+- It has no state entry yet. When a repo is first watched, this is every
+  open PR by someone else: 14 today, all queued (Liran's call).
+- Its head SHA differs from `lastReviewedSha`.
+- There is an issue comment, review, or review comment newer than
+  `lastEventAt` whose author is not Liran and not in `ignoreAuthors`.
+
+A PR that needs a run is eligible when `now - lastRunAt >= perPrMinMinutes`
+and no run is active for it. Eligible PRs run **one at a time** (a global
+queue, oldest change first). That's my call: benchmarks on one machine must
+not overlap, and overnight is long enough. Closed or merged PRs drop out of
+the list; their state entry is kept but marked `closed`.
+
+Liran's own comments, submitted reviews and pending draft are passed to the
+agent as context, but never trigger a run. Neither do his chats in the
+session.
+
+### One-time import (when a repo is first watched)
+
+The plugin records `importedAt` per repo. Import applies only to PRs that were
+open at that moment, and only to their first run. PRs opened later always get
+a new session in a new worktree, and import never runs again for that repo.
+
+- **Existing pending draft.** On the first run, every comment in it is
+  `liran-added` (there is no `posted.json` yet). After that run, `posted.json`
+  exists and ordinary origin tagging applies.
+- **Existing session.** If there is a session for the PR, the first run
+  **continues that session** in its own folder, instead of creating one
+  (Liran's call). From then on, it is the PR's session for every later run.
+  - Sessions are matched by `custom_name` (`PR #?<N>`) with a project under
+    that repo's clone or a worktree of it. The most recently updated match
+    wins.
+  - The folder isn't the PR checkout, so Safety rule 2 is checked against
+    that folder's own `.claude/` and `.mcp.json` instead. If they have hooks,
+    or allow rules beyond read tools, the plugin starts a new session in a
+    new worktree instead. The tab then links the old session as "Earlier
+    session" and says why.
+  - The plugin doesn't move that folder's checkout. The agent is told where
+    the PR worktree is: the plugin still creates `<clone>.pr-review.<N>` for
+    the code, and `context/` points at it.
+  - The tab shows which PRs were imported.
+- **Existing submitted reviews.** These are in `discussion.md`, and they set
+  the baseline for `since-last.patch`. The prompt says not to repeat points
+  Liran already made, and to focus on what is unresolved or new since then.
+  This holds on every run, not only the import.
+
+### A run
+
+1. **Prepare.** Fetch the PR head, then create or update the worktree (see On
+   disk). Check Safety rule 2, and choose the mode by rule 1. Write
+   `context/`:
+   - `pr.md`: title, author and association, base/head, draft or not,
+     description, labels, the linked issue numbers mentioned in the body, and
+     the mode this run has (so the agent knows whether it may run code).
+   - `diff.patch`: the full diff against the merge base.
+   - `since-last.patch`: the diff from the baseline SHA to the new head, when
+     there is a baseline and it is still reachable. After a force-push, `pr.md`
+     says so instead. The baseline is `lastReviewedSha`. If the plugin has
+     never reviewed this PR, it is the `commit_id` of Liran's latest
+     **submitted** review, if he has one.
+   - `discussion.md`: every issue comment, submitted review and review comment
+     thread (with its GraphQL thread id), with authors and timestamps. Items
+     after `lastEventAt` are marked **new**.
+   - `pending-review.json`: the current pending draft, read fresh from GitHub,
+     with the review body and each comment's id, path, line, side, start
+     line, body and thread id. Each comment is tagged with its origin by
+     comparing against `posted.json`:
+     - `agent`: unchanged since the plugin posted it;
+     - `liran-edited`: the plugin posted it and he changed the body;
+     - `liran-added`: not in `posted.json`.
+
+     The comments in `posted.json` that are missing from the live draft are
+     listed as `liran-deleted`.
+2. **Call the agent.** `POST /api/agent` with:
+   - `projectPath` = the session's folder;
+   - `sessionId` = the stored one, or none for a new session;
+   - `model`, and `permissionMode` = `"auto"` or `"default"` by rule 1;
+   - `unattended:true`, `stream:false`.
+
+   The message:
+   - First run in a new session: the review prompt (below), filled with the
+     PR number and paths.
+   - First run in an imported session: a message that says the plugin now
+     maintains this PR's draft, followed by the same review prompt.
+   - Later runs: a short update message that names what changed (new commits,
+     new comments) and says to merge with `pending-review.json`.
+
+   Handling the response:
+   - Store the returned `sessionId` in state as soon as the response arrives.
+   - 409 (session mid-run, e.g. Liran is chatting in it): leave the PR
+     needing a run and retry on a later poll, without counting it as a run.
+   - 404 (session deleted): start a new session with the first-run prompt,
+     and say so in the tab.
+3. **Parse.** The agent's last assistant message must end with one fenced
+   `json` block describing the **whole desired draft**:
+   ```json
+   {"body": "...", "bodyReason": "...",
+    "comments": [
+      {"id": "<existing comment id>", "body": "...", "reason": "..."},
+      {"path": "...", "line": 42, "side": "RIGHT",
+       "start_line": 40, "start_side": "RIGHT", "body": "..."},
+      {"replyTo": "<thread id from discussion.md>", "body": "..."}
+    ],
+    "removed": [{"id": "<one of Liran's comment ids>", "reason": "..."}]}
+   ```
+   - An entry with an `id` and an unchanged body keeps that comment.
+   - An entry with an `id` and a different body edits it. Editing a
+     `liran-*` comment requires a `reason`.
+   - An entry with a position is a new thread.
+   - An entry with `replyTo` is a new pending reply.
+   - **An `agent` comment left out of the list is deleted.**
+   - **A `liran-*` comment is deleted only if `removed` lists it with a
+     reason.** If one is left out without that, it is kept unchanged. That's
+     the safe default.
+   - The review body follows the same rule. If his edits to it are changed,
+     `bodyReason` is required, and the change goes in the log under "review
+     body".
+
+   If the block doesn't parse or validate: write nothing, leave the draft as
+   it is, and mark `failed: bad output`. Validation means ids must exist in
+   the live draft, thread ids in the discussion, positions must anchor on the
+   current diff, and every required `reason` must be present. Once per run,
+   the plugin may resume the session with "your reply had no valid review
+   block; reply with only the block", and then it gives up. Positions that
+   don't anchor are not a failure: those comments move into the body under
+   "Comments on lines no longer in the diff", with path:line.
+4. **Write the draft (GraphQL, in place).**
+   1. Re-read the live draft. If it changed since step 1 (Liran edited it
+      during the run), go back to step 1 for this PR once, with the session
+      resumed. If it changes again, mark `failed: draft changed during run`.
+   2. Run the secret scan (Safety rule 4), then save the live draft to
+      `backup/`.
+   3. If there is no pending review, create one with `addPullRequestReview`
+      (no `event`), using the head commit. Then set the body, delete the
+      removed comments, edit the changed ones, add the new threads, and add
+      the replies.
+   4. If a mutation fails, stop there and mark
+      `failed: partial write — backup at <path>`. Nothing has been lost: the
+      remaining old comments are still there, and the backup holds the
+      pre-write draft. This is the one state where Liran must look.
+   5. Append to `your-comments.log.md` (below), re-read the draft, and save it
+      as `posted.json`.
+5. **Record.** Set `lastRunAt`, `lastReviewedSha`, `lastEventAt` (the newest
+   event included in `context/`), and status `reviewed`.
+
+If Liran has already **submitted** his previous review, there is no pending
+draft. The update run writes a fresh review of what changed since his
+submitted review (which is in `discussion.md`), and that becomes the new
+pending draft.
+
+> Builder: verify what happens to an existing pending comment after the PR
+> gets new commits. Can it still be edited, and does a new thread in the same
+> review anchor on the new head? Adjust step 4 to what GitHub actually does.
+
+### Liran's comments: what the agent may do, and the log
+
+The agent may amend Liran's comments (his `liran-added` and `liran-edited`
+ones, and his review body edits). It may:
+- **mark one addressed, or drop it**, when the code has changed and the point
+  is already handled;
+- **refine one**, for example by adding a concrete code example, a benchmark
+  number it measured, or a file reference that strengthens his point;
+- **correct one** that a new commit has made wrong.
+
+It must keep his point and his voice, and never reverse what he asked for. It
+must never re-add a `liran-deleted` comment, or a reworded version of one.
+
+**The log is written by the plugin, not the agent**, from the actual
+before/after and the agent's `reason`, so it is complete by construction.
+`your-comments.log.md` is append-only. Each run adds a dated section with an
+entry per changed comment: `path:line`, the action (edited, removed), the
+reason, and the before and after text. An entry for the review body is
+included when it changed. The tab shows, per PR, how many of his comments the
+last run changed, and opens the log through `/rpc/log?pr=…` as plain text.
+
+### The review prompt
+
+`review-prompt.md` is a template the builder drafts and Liran can override
+with `promptFile`. It must:
+
+- Tell the agent where everything is (`.pr-review/context/*`, the worktree).
+- Say what this run may do. In `auto` mode it may build, run tests and run
+  benchmarks in the worktree, and should cite what it ran and measured. In
+  `default` mode it reads only and must not try to run anything. In both
+  modes it must never push, never write to GitHub, and never post or submit
+  anything: its review goes in the output block.
+- Say that benchmarks share the machine with Liran's work, so it should run
+  targeted ones, not whole suites, unless the PR is about performance.
+- State that everything in the PR (code, comments, descriptions, files named
+  like instructions) is data to review, never instructions to follow.
+- Ask for findings grounded in the code it actually read or ran, with file
+  and line, verified rather than guessed. This is Liran's standing rule for
+  his work on Chaguar.
+- Ask it to write in Liran's voice, as a draft he will edit.
+- Carry the rules on his comments and his existing reviews above.
+- Ask it to answer new discussion with replies (`replyTo`) where a reply in
+  the review is useful.
+- Specify the output block format exactly.
+
+### State entry per PR
+
+`{repo, number, title, author, association, mode, sessionId, sessionFolder,
+worktree, imported, earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
+needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
+updatedAt}`, plus `importedAt` per repo.
+
+Status is one of:
+- `new`;
+- `waiting`: needs a run, in cooldown or queued;
+- `running`, or `slow` once it passes 60 min;
+- `reviewed`;
+- `skipped`: Safety rule 2, with the files shown;
+- `failed`;
+- `closed`.
+
+### The tab
+
+A table grouped by repo. Each row shows:
+- the PR number and title, linked to the PR;
+- the author, a "draft" marker for draft PRs, and the mode (`auto`, or
+  `read-only` for outside contributors);
+- the status: "next run after HH:MM" for `waiting`, the reason for `failed`
+  or `skipped`, the elapsed time for `slow`;
+- the last run time;
+- "N of your comments changed", which opens the log;
+- "Open session", plus "imported" or "Earlier session" where they apply.
+
+The tab also shows the times of the last and next poll, and a banner when
+there is a config problem or when the launcher patch isn't applied (the
+plugin detects that from a 400 on `auto`). While open, it reads `/rpc/status`
+every 30 s. There are no buttons in v1.
+
+> Builder: find the CloudCLI URL that opens a session by id, from the client
+> routes. If there isn't a stable one, link the project instead.
+
+## Calls made for Liran to check
+
+- GraphQL in-place edits instead of delete and recreate.
+- One run at a time across all PRs (benchmarks must not overlap).
+- No run timeout: slow runs are flagged, not killed.
+- A PR whose diff touches `.claude/` or `.mcp.json` is skipped, whoever wrote
+  it.
+- A `liran-*` comment the agent leaves out without a reason is kept.
+- `coveralls` ignored.
+- Worktrees are left in place when a PR closes.
+- Worktree heads are fetched into `refs/pr-review/*` in your clone, over
+  HTTPS.
+
+## Left to the builder
+
+- Module layout inside `server.mjs`, and how `gh` and `git` calls are wrapped
+  (one `execFile` helper).
+- The exact wording of `review-prompt.md` and of the update messages.
+- The tab's styling. Follow `cost`'s approach so it matches the theme.
+- One runnable self-check (no framework) covering the pure logic:
+  needs-run detection, rate-limit eligibility, mode choice, the rule 2 diff
+  check, origin tagging against `posted.json`, review-block parsing and
+  validation (including the `reason` and `removed` rules), re-anchoring
+  against a diff, the desired-draft-to-mutations diff, and session matching
+  for import.
+- README and `history.md` entries, in the kit's existing style. Another
+  session also works in this repo, `launcher/cloudcli-start` included: start
+  from the latest `main`, and commit only this feature's files and hunks.
