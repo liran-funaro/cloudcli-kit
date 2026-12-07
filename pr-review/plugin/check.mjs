@@ -13,6 +13,8 @@ const min = 60000;
 const now = Date.parse('2026-12-06T12:00:00Z');
 const opts = { me: 'liran-funaro', ignoreAuthors: ['coveralls'] };
 const pr = { repo: 'Chaguar/committer', number: 933, author: 'arner', authorType: 'User', association: 'MEMBER', headSha: 'b' };
+// The shipped prompt's id: a session briefed with it gets the short UPDATE.
+const PROMPT_ID = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8')).digest('hex').slice(0, 12);
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
 
 const tests = [
@@ -964,10 +966,19 @@ for (const [name, fn] of tests) {
       for (const f of ['diff.patch', 'discussion.md']) assert.ok(fs.existsSync(path.join(w.ctx, f)), f);
     }],
     ['run: 409 keeps the PR waiting and doesn\'t count a run', async () => {
-      const w = world({ entries: entry({ lastRunAt: T - 120 * min, sessionId: 's-old', briefed: true }), replies: [{ status: 409, error: 'busy' }] });
+      const w = world({ entries: entry({ lastRunAt: T - 120 * min, sessionId: 's-old', briefed: true, promptId: PROMPT_ID }), replies: [{ status: 409, error: 'busy' }] });
       await S.runOne(K, w.deps);
       assert.deepEqual([w.pr1().status, w.pr1().lastRunAt, w.pr1().needsRun], ['waiting', T - 120 * min, true]);
       assert.match(w.calls.runAgent[0].message, /^PR O\/r#1 changed: new commits\. Context refreshed in /);
+    }],
+    ['run: a session briefed with an older prompt gets the new one in full, then the short update', async () => {
+      const w = world({ entries: entry({ lastRunAt: T - 120 * min, sessionId: 's-old', briefed: true, promptId: 'old' }),
+        replies: [block({ body: 'x', comments: [] })] });
+      w.deps.config.requiredSkills = [];
+      await S.runOne(K, w.deps);
+      assert.match(w.calls.runAgent[0].message, /^The review instructions changed\. These replace the ones you were given before:\n\nYou are reviewing pull request O\/r#1/);
+      assert.equal(w.pr1().promptId, PROMPT_ID, 'the session is now briefed with this prompt');
+      assert.equal(w.pr1().status, 'reviewed');
     }],
     ['run: claude-config PR is skipped', async () => {
       const w = world({ io: { changedFiles: async (wt, base) => { w.calls.changedFiles = [wt, base]; return ['src/a.go', '.claude/settings.json']; } } });
@@ -1296,7 +1307,7 @@ for (const [name, fn] of tests) {
       ];
     })(),
     ['run: 404 starts a new session', async () => {
-      const w = world({ entries: entry({ sessionId: 's-old', briefed: true, sessionFolder: undefined }), replies: [{ status: 404, error: 'Session "s-old" was not found' }, block({ body: 'x', comments: [] })] });
+      const w = world({ entries: entry({ sessionId: 's-old', briefed: true, promptId: PROMPT_ID, sessionFolder: undefined }), replies: [{ status: 404, error: 'Session "s-old" was not found' }, block({ body: 'x', comments: [] })] });
       await S.runOne(K, w.deps);
       const [a, b] = w.calls.runAgent;
       assert.equal(a.sessionId, 's-old');
@@ -1481,7 +1492,7 @@ for (const [name, fn] of tests) {
             w.io.sessionRows = async () => [{ session_id: 's1', project_path: w.wt, jsonl_path: jsonl, created_at: '2026-12-06 01:51:00' }];
             return w;
           };
-          const w = mk({ sessionId: 's1', briefed: true }, [line(start - min, block({ body: 'older', comments: [] })), line(start + 5 * min, block({ body: 'from the transcript', comments: [] }))]);
+          const w = mk({ sessionId: 's1', briefed: true, promptId: PROMPT_ID }, [line(start - min, block({ body: 'older', comments: [] })), line(start + 5 * min, block({ body: 'from the transcript', comments: [] }))]);
           await S.runOne(K, w.deps);
           assert.equal(w.calls.runAgent, undefined, 'the agent is not asked');
           assert.deepEqual([w.pr1().status, w.pr1().lastReviewedSha, w.pr1().recoverFrom], ['reviewed', 'h1', undefined]);
@@ -1493,7 +1504,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([busy.pr1().status, busy.pr1().recoverFrom, busy.pr1().lastRunAt], ['waiting', start, undefined]);
         }],
         ['POST /poll and POST /run, and the --once lock', async () => {
-          const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1', briefed: true }) });
+          const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1', briefed: true, promptId: PROMPT_ID }) });
           fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
           let lists = 0;
           const list = w.io.listOpenPRs;
@@ -1532,7 +1543,7 @@ for (const [name, fn] of tests) {
       const newBlock = { body: 'new sum', comments: [{ id: 'c1', body: 'mine, sharper' }, { id: 'c2', body: 'his, sharper', reason: 'added the number' },
         { path: 'a.go', line: 2, body: 'n1' }, { path: 'a.go', line: 2, body: 'n2' }] };
       const mk = ({ newest = newBlock, live = { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'his')] }, io = {} } = {}) => {
-        const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true }),
+        const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID }),
           io: { diff: async () => patch, pendingReview: async () => structuredClone(live), ...io } });
         fs.mkdirSync(w.record, { recursive: true });
         fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), { ...cm('c2', 'his'), liran: true }], block: oldBlock }));

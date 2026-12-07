@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import * as L from './logic.mjs';
 
 const MIN = 60000;
@@ -31,6 +32,7 @@ export const settingsLocal = (mode) =>
   JSON.stringify({ permissions: { deny: mode === 'auto' ? DENY : [...DENY, ...READ_ONLY_DENY] } }) + '\n';
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
+const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
 const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Its `body` is the whole summary Liran pastes when he submits; include it every time. Keep the pr-review skill\'s comment format and the summary\'s sections. If the four skills are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 const SKILLS = 'You did not invoke these skills: {{SKILLS}}. Invoke them now with the Skill tool, apply them to this review, and reply with the revised block.';
@@ -316,11 +318,14 @@ async function review(e, cfg, deps, run) {
       const why = reasons.filter((r) => r !== 'new').map((r) => REASONS[r] ?? r).join(' and ') || 'a manual re-run';
       const fill = (s) => fillIn(s, { PR: e.number, REPO: e.repo, CONTEXT: c.ctx, WORKTREE: c.wt.path, REASONS: why, ME: me });
       const firstPrompt = fill(template);
-      const message = !e.sessionId ? firstPrompt : !e.briefed ? IMPORT + firstPrompt : fill(UPDATE);
+      // A session briefed with an older prompt is given the new one in full: the short UPDATE assumes it.
+      const promptId = createHash('sha256').update(template).digest('hex').slice(0, 12);
+      const message = !e.sessionId ? firstPrompt : !e.briefed ? IMPORT + firstPrompt : e.promptId !== promptId ? REBRIEF + firstPrompt : fill(UPDATE);
       // What the agent is shown, for finding its answer after a restart. An interrupted run's record is kept until that is settled.
       // ponytail: a second restart before it is settled loses that run's record, and the PR is asked again.
       if (!e.recoverFrom) io.writeJsonAtomic(files.asked, { headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now() });
       let text = await ask(e, c, cfg, deps, run, message, firstPrompt);
+      e.promptId = promptId;
       for (;;) {
         v = check(L.extractReviewBlock(text), c, io);
         if (!v.ok) {
