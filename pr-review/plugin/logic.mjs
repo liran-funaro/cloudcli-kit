@@ -152,6 +152,10 @@ export function decisionOf(reviewDecision, latestStates = []) {
   return latestStates.includes('APPROVED') ? 'APPROVED' : null;
 }
 
+// A pending review counts as an open draft only with something in it: an empty one (no comments, no
+// body) has nothing to publish, and is left behind when every comment of a draft is deleted.
+export const draftOpen = (pending = []) => pending.some((r) => r.comments.totalCount > 0 || !!r.body?.trim());
+
 export function statusFor(entry, now) {
   if (entry.status === 'running' && now - entry.runStartedAt >= 60 * MIN) {
     const m = Math.floor((now - entry.runStartedAt) / MIN);

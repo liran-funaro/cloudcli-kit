@@ -18,6 +18,13 @@ const PROMPT_ID = (await import('node:crypto')).createHash('sha256').update(fs.r
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
 
 const tests = [
+  ['an empty pending review is not an open draft', () => {
+    assert.equal(L.draftOpen([]), false);
+    assert.equal(L.draftOpen([{ body: '', comments: { totalCount: 0 } }]), false, 'empty: nothing to publish');
+    assert.equal(L.draftOpen([{ body: ' \n', comments: { totalCount: 0 } }]), false);
+    assert.equal(L.draftOpen([{ body: '', comments: { totalCount: 1 } }]), true);
+    assert.equal(L.draftOpen([{ body: 'LGTM', comments: { totalCount: 0 } }]), true);
+  }],
   ['approved without required reviews: the latest reviews decide', () => {
     assert.equal(L.decisionOf('REVIEW_REQUIRED', ['APPROVED']), 'REVIEW_REQUIRED', "GitHub's decision wins when it has one");
     assert.equal(L.decisionOf(null, ['COMMENTED', 'APPROVED']), 'APPROVED', 'one approval and no change request is approved');

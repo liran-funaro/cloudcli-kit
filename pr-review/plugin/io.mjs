@@ -17,7 +17,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { decisionOf } from './logic.mjs';
+import { decisionOf, draftOpen } from './logic.mjs';
 
 // Hide only the node:sqlite ExperimentalWarning.
 const emit = process.emitWarning;
@@ -50,7 +50,7 @@ async function gql(query, variables = {}) {
 
 const DECISIONS_Q = `query($owner:String!,$name:String!,$me:String!,$after:String){repository(owner:$owner,name:$name){
   pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{number reviewDecision latestReviews(first:100){nodes{state}}
-    pending:reviews(author:$me,states:PENDING,first:1){totalCount}
+    pending:reviews(author:$me,states:PENDING,first:1){nodes{body comments{totalCount}}}
     submitted:reviews(author:$me,states:[COMMENTED,CHANGES_REQUESTED,APPROVED],last:1){nodes{submittedAt}}}}}}`;
 
 // Read-only: each open PR's reviewDecision, and whether `login` has a pending review on it and when they
@@ -62,7 +62,7 @@ export async function reviewDecisions(repo, login) {
     const p = (await gql(DECISIONS_Q, { owner, name, me: login, after })).repository.pullRequests;
     for (const n of p.nodes) {
       const at = n.submitted.nodes[0]?.submittedAt;
-      out.set(n.number, { decision: decisionOf(n.reviewDecision, n.latestReviews.nodes.map((r) => r.state)), myPending: n.pending.totalCount > 0, mySubmittedAt: at ? Date.parse(at) : null });
+      out.set(n.number, { decision: decisionOf(n.reviewDecision, n.latestReviews.nodes.map((r) => r.state)), myPending: draftOpen(n.pending.nodes), mySubmittedAt: at ? Date.parse(at) : null });
     }
     if (!p.pageInfo.hasNextPage) return out;
     after = p.pageInfo.endCursor;
