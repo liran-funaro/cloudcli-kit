@@ -28,7 +28,7 @@ reason it went, is in [history.md](history.md).
 | [A time on every reply](#a-time-on-every-reply) | a time on every reply, with the date when it is not today's | `CLOUDCLI_FRONTEND=0` |
 | [Autonomous sessions](#autonomous-sessions) | a session that keeps working while you are away, and survives a server restart | `CLOUDCLI_AUTONOMY=0` |
 | Agent API auto mode | API-key callers can ask for permissionMode "auto" | — |
-| Agent API archive | API-key callers can archive and restore a session; PR Reviews archives a merged or closed PR's sessions | — |
+| Agent API sessions | API-key callers can archive, restore, move and remove a session; PR Reviews puts a merged or closed PR's sessions away | — |
 | [The Cost tab](#the-cost-tab) | what the proxy has billed, against the budget cycle | `CLOUDCLI_COST=0`, `--no-cost` |
 | [Reporting to Slack](#reporting-to-slack) | a finished run reported to your phone | `--no-slack` |
 | [PR Reviews](#pr-reviews) | pending reviews of other people's PRs, drafted overnight and never submitted | `--no-pr-review` |
@@ -237,7 +237,7 @@ file reads: upstream reader, ~ expanded
 worktrees: applied / broadcast: applied / sessions feed: applied
 session cwd: applied / session titles: applied / autonomy: applied / autonomy route: applied
 agent api auto: applied
-agent api archive: applied
+agent api sessions: applied
 anchors: 5/5 ok
 ```
 
@@ -258,14 +258,27 @@ node's memory, so it lands on the next server start, which the launcher never fo
 the PR review plugin runs unattended and needs it, so the launcher adds it to the accepted list.
 It lands on the next server restart.
 
-**The Agent API archives sessions.** CloudCLI archives and restores a session only through
-`/api/providers/sessions/:id`, behind the browser's login, so an Agent API key can't. Patch 29 adds
-`POST /api/agent/sessions/:sessionId/archive` with `{"archived": true}` or `{"archived": false}`,
-behind the API key, which archives or restores through the same `sessionsService` calls upstream's
-own routes use. It answers `{sessionId, archived}`, a 404 with `code: "SESSION_NOT_FOUND"` for an
-unknown session (an app or provider session id), and a 400 for any other body. PR Reviews uses it
-to archive a PR's sessions when the PR is merged or closed. It lands on the next server restart;
-`node launcher/agent-archive-check.mjs <package dir>` runs the route out of the installed file.
+**The Agent API archives, moves and removes sessions.** CloudCLI archives, restores and deletes a
+session only through `/api/providers/sessions/:id`, and the folder chip moves one only through
+`/api/kit/agents/:id/cwd`, all behind the browser's login, so an Agent API key can do none of it.
+Patch 29 adds three routes behind the API key:
+
+- `POST /api/agent/sessions/:sessionId/archive` with `{"archived": true}` or `{"archived": false}`
+  archives or restores through the same `sessionsService` calls upstream's own routes use, and
+  answers `{sessionId, archived}`, or a 400 for any other body.
+- `POST /api/agent/sessions/:sessionId/cwd` with `{"folder": "/abs/path"}` is the folder chip's
+  move: the folder's real path, which must be an existing directory, goes through kit-agents.js's
+  own `writeSessionCwd` and `sessionMover`. Claude sessions only (a 400 otherwise), and a 501 when
+  kit-agents.js isn't installed. It answers `{sessionId, folder}`.
+- `DELETE /api/agent/sessions/:sessionId` is the sidebar's Delete: the UI sends `?force=true`, and
+  upstream defaults `deletedFromDisk` to `force`, so the session's row goes and so do its
+  transcripts on disk. It answers what `deleteOrArchiveSessionById` returns.
+
+Each takes an app or a provider session id, and answers a 404 with `code: "SESSION_NOT_FOUND"` for
+an unknown one, which tells it from a route that isn't there. PR Reviews uses them to put a merged
+or closed PR's sessions away and, a week later, to remove them. They land on the next server
+restart; `node launcher/agent-archive-check.mjs <package dir>` runs the routes out of the installed
+file, the move through the installed kit-agents.js, and holds the remove to the served bundle's Delete.
 
 ## Appearance
 
@@ -855,7 +868,7 @@ After an upgrade, run them all.
 | agent map, server | `node agents/agent-map-check.mjs <package dir>` |
 | agent pill, browser | `node agents/pill-check.mjs <jsdom package dir>` (any checkout with jsdom) |
 | agent map across a reload | `node agents/refresh-check.mjs <package dir>` |
-| Agent API archive | `node launcher/agent-archive-check.mjs <package dir>` |
+| Agent API sessions (archive, move, remove) | `node launcher/agent-archive-check.mjs <package dir>` |
 | autonomy loop | `node launcher/autonomy-check.mjs` |
 | bash diffs | `node launcher/bash-diff-check.mjs <ide-*.js> <package dir>` (stands down: upstream draws them) |
 | counter after compaction | `node launcher/compaction-counter-check.mjs <package dir>` |

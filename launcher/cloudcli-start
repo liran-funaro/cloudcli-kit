@@ -4489,14 +4489,18 @@ AGRPY
   fi
 fi
 
-# --- patch 29: archive a session through the Agent API ------------------------
-# CloudCLI archives a session with DELETE /api/providers/sessions/:id and
-# restores it with POST /api/providers/sessions/:id/restore, both behind the
-# browser's login token. The PR review plugin holds only an Agent API key, so a
-# merged or closed PR's sessions stayed in the sidebar. The Agent router gains
-# POST /api/agent/sessions/:sessionId/archive {archived: true|false}, behind the
-# same API key, which archives and restores through upstream's own
-# sessionsService calls. No switch: the key can already run those sessions.
+# --- patch 29: archive, move and remove a session through the Agent API -------
+# CloudCLI archives, restores and deletes a session through
+# /api/providers/sessions/:id, and the folder chip (agents/kit-agents.js) moves
+# one through /api/kit/agents/:id/cwd, all behind the browser's login token.
+# The PR review plugin holds only an Agent API key, so a merged or closed PR's
+# sessions stayed where they were. The Agent router gains, behind that key:
+#   POST   /api/agent/sessions/:sessionId/archive {archived: true|false}
+#   POST   /api/agent/sessions/:sessionId/cwd     {folder}: the folder chip's move
+#   DELETE /api/agent/sessions/:sessionId         the sidebar's Delete
+# through upstream's own sessionsService calls and kit-agents.js's own
+# writeSessionCwd and sessionMover. No switch: the key can already run those
+# sessions.
 # It edits the file patch 28 has just restored from .kitorig and re-patched, so
 # it never restores on its own, and a re-run re-applies both.
 if [[ -f $AGR ]]; then
@@ -4507,7 +4511,7 @@ import sys
 path = sys.argv[1]
 s = open(path).read()
 if 'KIT: archive a session through the Agent API' in s:
-    print('agent api archive: already in place')
+    print('agent api sessions: already in place')
     sys.exit(0)
 
 IMPORT = "import { normalizeProjectPath } from '../../shared/utils.js';\n"
@@ -4537,24 +4541,78 @@ ROUTE = CAPS + '''    // KIT: archive a session through the Agent API (patch 29)
             res.status(error?.statusCode ?? 500).json({ error: error?.message || String(error), code: error?.code });
         }
     });
+    // KIT: move a session through the Agent API (patch 29)
+    // The folder chip's move (PUT /api/kit/agents/:id/cwd), from the installed kit-agents.js. Imported
+    // here, not at the top: a missing kit-agents.js must cost this one route (a 501), not the Agent API.
+    router.post('/sessions/:sessionId/cwd', validateExternalApiKey, async (req, res) => {
+        const id = String(req.params.sessionId);
+        const row = sessionGateway.getSessionById(id) ?? sessionGateway.getSessionByProviderSessionId(id);
+        if (!row) {
+            return res.status(404).json({ error: `Session "${id}" was not found`, code: 'SESSION_NOT_FOUND' });
+        }
+        const kit = await import('../../kit-agents.js').catch(() => null);
+        if (!kit?.writeSessionCwd || !kit.sessionMover) {
+            return res.status(501).json({ error: 'kit-agents.js is not installed: run install.sh from the kit' });
+        }
+        if (row.provider !== 'claude') {
+            return res.status(400).json({ error: 'only Claude sessions can change folder' });
+        }
+        const asked = req.body?.folder;
+        const nodeFs = await import('node:fs');
+        let folder = null;
+        try {
+            // The real path: a symlink to a folder is that folder, not a second project.
+            if (typeof asked === 'string' && path.isAbsolute(asked) && nodeFs.statSync(asked).isDirectory()) folder = nodeFs.realpathSync(asked);
+        }
+        catch { /* missing: refused below */ }
+        if (!folder) {
+            return res.status(400).json({ error: `not an existing folder: ${asked}` });
+        }
+        try {
+            const { sessionsDb } = await import('../database/index.js');
+            const { broadcastSessionUpserted } = await import('../websocket/services/session-upsert-broadcast.service.js');
+            kit.writeSessionCwd(row.provider_session_id, folder);
+            await kit.sessionMover(sessionsDb, broadcastSessionUpserted)(row, folder);
+            res.json({ sessionId: row.session_id, folder });
+        }
+        catch (error) {
+            res.status(error?.statusCode ?? 500).json({ error: error?.message || String(error), code: error?.code });
+        }
+    });
+    // KIT: remove a session through the Agent API (patch 29)
+    // What the sidebar's Delete sends: DELETE /api/providers/sessions/:id?force=true, where an absent
+    // deletedFromDisk defaults to force. So the row goes and so do its transcripts on disk.
+    router.delete('/sessions/:sessionId', validateExternalApiKey, async (req, res) => {
+        const id = String(req.params.sessionId);
+        const row = sessionGateway.getSessionById(id) ?? sessionGateway.getSessionByProviderSessionId(id);
+        if (!row) {
+            return res.status(404).json({ error: `Session "${id}" was not found`, code: 'SESSION_NOT_FOUND' });
+        }
+        try {
+            res.json(await sessionsService.deleteOrArchiveSessionById(row.session_id, { force: true, deletedFromDisk: true }));
+        }
+        catch (error) {
+            res.status(error?.statusCode ?? 500).json({ error: error?.message || String(error), code: error?.code });
+        }
+    });
 '''
 assert s.count(IMPORT) == 1, 'import anchor'
 assert s.count(CAPS) == 1, 'capabilities route anchor'
 assert 'sessionsService' not in s, 'sessionsService is already a name in agent.routes.js'
 s = s.replace(IMPORT, IMPORT + "import { sessionsService } from '../providers/index.js';\n", 1)
 open(path, 'w').write(s.replace(CAPS, ROUTE, 1))
-print('agent api archive: applied')
+print('agent api sessions: applied')
 ARCPY
   then
     if node --check "$AGR" >/dev/null 2>&1; then
       rm -f "$AGR.prepatch"
     else
       mv "$AGR.prepatch" "$AGR"
-      echo "WARNING: the agent api archive patch broke syntax, reverted" >&2
+      echo "WARNING: the agent api sessions patch broke syntax, reverted" >&2
     fi
   else
     mv "$AGR.prepatch" "$AGR"
-    echo "WARNING: agent.routes.js archive route NOT applied -- an anchor moved; the PR review plugin cannot archive a merged or closed PR's sessions" >&2
+    echo "WARNING: agent.routes.js session routes NOT applied -- an anchor moved; the PR review plugin cannot archive, move or remove a merged or closed PR's sessions" >&2
   fi
 fi
 
