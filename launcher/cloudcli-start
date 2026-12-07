@@ -4489,6 +4489,75 @@ AGRPY
   fi
 fi
 
+# --- patch 29: archive a session through the Agent API ------------------------
+# CloudCLI archives a session with DELETE /api/providers/sessions/:id and
+# restores it with POST /api/providers/sessions/:id/restore, both behind the
+# browser's login token. The PR review plugin holds only an Agent API key, so a
+# merged or closed PR's sessions stayed in the sidebar. The Agent router gains
+# POST /api/agent/sessions/:sessionId/archive {archived: true|false}, behind the
+# same API key, which archives and restores through upstream's own
+# sessionsService calls. No switch: the key can already run those sessions.
+# It edits the file patch 28 has just restored from .kitorig and re-patched, so
+# it never restores on its own, and a re-run re-applies both.
+if [[ -f $AGR ]]; then
+  cp "$AGR" "$AGR.prepatch"
+  if python3 - "$AGR" <<'ARCPY'
+import sys
+
+path = sys.argv[1]
+s = open(path).read()
+if 'KIT: archive a session through the Agent API' in s:
+    print('agent api archive: already in place')
+    sys.exit(0)
+
+IMPORT = "import { normalizeProjectPath } from '../../shared/utils.js';\n"
+CAPS = ("        res.json({ permissionModes: AGENT_PERMISSION_MODES, unattended: true, sessionStatus: true });\n"
+        "    });\n")
+ROUTE = CAPS + '''    // KIT: archive a session through the Agent API (patch 29)
+    router.post('/sessions/:sessionId/archive', validateExternalApiKey, async (req, res) => {
+        const archived = req.body?.archived;
+        if (typeof archived !== 'boolean') {
+            return res.status(400).json({ error: 'Body must be {"archived": true} or {"archived": false}' });
+        }
+        const id = String(req.params.sessionId);
+        const row = sessionGateway.getSessionById(id) ?? sessionGateway.getSessionByProviderSessionId(id);
+        if (!row) {
+            return res.status(404).json({ error: `Session "${id}" was not found`, code: 'SESSION_NOT_FOUND' });
+        }
+        try {
+            if (archived) {
+                await sessionsService.deleteOrArchiveSessionById(row.session_id);
+            }
+            else {
+                sessionsService.restoreSessionById(row.session_id);
+            }
+            res.json({ sessionId: row.session_id, archived });
+        }
+        catch (error) {
+            res.status(error?.statusCode ?? 500).json({ error: error?.message || String(error), code: error?.code });
+        }
+    });
+'''
+assert s.count(IMPORT) == 1, 'import anchor'
+assert s.count(CAPS) == 1, 'capabilities route anchor'
+assert 'sessionsService' not in s, 'sessionsService is already a name in agent.routes.js'
+s = s.replace(IMPORT, IMPORT + "import { sessionsService } from '../providers/index.js';\n", 1)
+open(path, 'w').write(s.replace(CAPS, ROUTE, 1))
+print('agent api archive: applied')
+ARCPY
+  then
+    if node --check "$AGR" >/dev/null 2>&1; then
+      rm -f "$AGR.prepatch"
+    else
+      mv "$AGR.prepatch" "$AGR"
+      echo "WARNING: the agent api archive patch broke syntax, reverted" >&2
+    fi
+  else
+    mv "$AGR.prepatch" "$AGR"
+    echo "WARNING: agent.routes.js archive route NOT applied -- an anchor moved; the PR review plugin cannot archive a merged or closed PR's sessions" >&2
+  fi
+fi
+
 # --- anchor self-check ------------------------------------------------------
 # Every patch above hangs off something upstream happens to do: a Tailwind
 # class, a CSS variable, a localStorage key. None of that is a published
