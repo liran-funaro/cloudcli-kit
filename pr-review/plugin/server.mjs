@@ -765,7 +765,7 @@ export function statusJson(deps) {
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mode: e.mode,
-      status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail ?? '',
+      status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e),
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
@@ -774,6 +774,12 @@ export function statusJson(deps) {
     })),
   };
 }
+
+// Why a waiting PR waits, when nothing else is said: what changed since the agent last reviewed it.
+const waitingFor = (e) => {
+  const why = e.status === 'waiting' ? (e.reasons ?? []).filter((r) => r !== 'new').map((r) => REASONS[r] ?? r) : [];
+  return why.length ? `${why.join(' and ')} since the last review` : '';
+};
 
 // The RPC routes. A refusal is a 200 with `error`: the tab's host.rpc keeps only the status of a non-2xx.
 // The poller holds the run lock, so POST checks it only to refuse while a --once holds it.

@@ -780,6 +780,7 @@ for (const [name, fn] of tests) {
       assert.equal(L.needsRun(w.pr1(), open[0], mine, { me: 'liran-funaro' }).needed, false, 'needsRun ignores his own review');
       // New commits: a new run sets a new reviewedAt, and the PR is pending-review again.
       assert.deepEqual(await see({ headSha: 'h2', myPending: false, mySubmittedAt: T - 30 * min }), ['waiting', true, false, 'waiting', false]);
+      assert.equal((await S.handle(w.deps, 'GET', '/status')).prs[0].statusDetail, 'new commits since the last review', 'a waiting PR says why');
       w.deps.now = () => T + 70 * min; // past the hourly limit
       w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: true, mySubmittedAt: T - 30 * min })];
       await S.runOne(K, w.deps);
