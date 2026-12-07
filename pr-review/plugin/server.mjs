@@ -32,7 +32,10 @@ const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Its `body` is the whole summary Liran pastes when he submits; include it every time.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
-const REASONS = { new: 'new PR', commits: 'new commits', discussion: 'new discussion', draft: 'Liran edited the pending draft during your run' };
+const REASONS = {
+  new: 'new PR', commits: 'new commits', discussion: 'new discussion', draft: 'Liran edited the pending draft during your run',
+  manual: 'Liran asked for a fresh review',
+};
 
 const tilde = (p) => (typeof p === 'string' && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
 
@@ -132,7 +135,7 @@ export async function pollOnce(deps) {
     });
     for (const e of Object.values(state.prs)) {
       if (e.repo === repo && !seen.has(e.key) && !BUSY.includes(e.status) && e.status !== 'closed') {
-        Object.assign(e, { status: 'closed', statusDetail: '', needsRun: false });
+        Object.assign(e, { status: 'closed', statusDetail: '', needsRun: false, manual: false });
       }
     }
   }
@@ -151,7 +154,8 @@ export async function runOne(key, deps) {
   const state = stateOf(deps);
   const e = state.prs[key];
   if (!e) return { status: 'unknown', statusDetail: `${key} is not a watched PR` };
-  const run = { ran: false, details: [] };
+  const run = { ran: false, details: [], manual: !!e.manual };
+  delete e.manual; // "Review now" skips the hourly limit for this one run
   Object.assign(e, { status: 'running', statusDetail: '', runStartedAt: deps.now() });
   save(deps);
   try {
@@ -189,11 +193,11 @@ async function review(e, cfg, deps, run) {
     // The real reasons: what changed since the agent last answered.
     const changed = L.needsRun({ lastReviewedSha: e.answeredSha ?? e.lastReviewedSha, lastEventAt: e.answeredEventAt ?? e.lastEventAt },
       { headSha: c.head }, c.events, opts).reasons;
-    const reasons = [...(draftChanged ? ['draft'] : []),
+    const reasons = [...(run.manual ? ['manual'] : []), ...(draftChanged ? ['draft'] : []),
       ...(e.secretHit ? [`the last answer contained a secret (value of ${e.secretHit})`] : []), ...changed];
     const saved = io.readJson(files.answer, null);
     let v = null;
-    if (saved && !changed.length && saved.headSha === c.head) {
+    if (saved && !run.manual && !changed.length && saved.headSha === c.head) {
       v = check(saved.block, c, io, saved.seen);
       if (v.ok) run.details.push('applied the answer the agent gave before');
       else {
@@ -494,44 +498,69 @@ async function write(e, c, plan, deps, me, answerFile) {
 
 // ---- The process: poll loop, queue, RPC
 
-const sched = { running: null, skip: new Set(), problems: [], repos: [], pollErrors: [], lastPollAt: null, nextPollAt: null };
-// A partial write is the one state Liran must look at, so it is never retried on its own.
-const held = (e) => e.status === 'failed' && e.statusDetail?.startsWith('partial write');
+const sched = { running: null, runP: null, polling: null, skip: new Set(), problems: [], repos: [], pollErrors: [], lastPollAt: null, nextPollAt: null };
+const ONCE_RUNNING = 'a --once run is reviewing; polling resumes when it ends';
+// A partial write is the one state Liran must look at, so it is never retried on its own ("Review now" retries it).
+const held = (e) => !e.manual && e.status === 'failed' && e.statusDetail?.startsWith('partial write');
 
 function startNext(deps) {
-  if (sched.running || sched.problems.length) return;
+  if (sched.running || sched.problems.length || !deps.config) return;
   const entries = Object.values(stateOf(deps).prs).filter((e) => !sched.skip.has(e.key) && !held(e));
   const key = L.pickNext(entries, deps.now(), normalizeConfig(deps.config).perPrMinMinutes);
   if (!key) return;
   sched.running = key;
-  runOne(key, deps).catch((err) => console.error('pr-review:', err)).finally(() => {
-    sched.running = null;
+  sched.runP = runOne(key, deps).catch((err) => console.error('pr-review:', err)).finally(() => {
+    Object.assign(sched, { running: null, runP: null });
     sched.skip.add(key); // a PR runs at most once between polls (409s and early failures retry on the next one)
     startNext(deps);
   });
 }
+// For check.mjs: resolves once no run is going.
+export async function settled() {
+  while (sched.runP) await sched.runP;
+}
 
-async function tick(deps) {
-  let minutes = DEFAULTS.pollMinutes;
-  try {
-    const { config, problems } = loadConfig(deps.io, pathsOf(deps).config);
-    Object.assign(sched, { problems, repos: config ? Object.keys(config.repos) : [] });
-    if (!problems.length && !takeLock(lockOf(deps))) {
-      sched.pollErrors = ['a --once run is reviewing; polling resumes when it ends'];
-    } else if (!problems.length) {
+// One poll, from the timer or the tab's Refresh. A call while a poll is in progress gets that poll.
+function pollNow(deps) {
+  sched.polling ??= (async () => {
+    try {
+      const { config, problems } = loadConfig(deps.io, pathsOf(deps).config);
+      Object.assign(sched, { problems, repos: config ? Object.keys(config.repos) : [] });
+      if (problems.length) return;
+      if (!takeLock(lockOf(deps))) {
+        sched.pollErrors = [ONCE_RUNNING];
+        return;
+      }
       deps.config = config;
-      minutes = config.pollMinutes;
       sched.skip.clear();
       sched.pollErrors = (await pollOnce(deps)).errors;
       sched.lastPollAt = deps.now();
       startNext(deps);
+    } catch (err) {
+      sched.pollErrors = [err.message];
+      console.error('pr-review: poll failed:', err);
     }
-  } catch (err) {
-    sched.pollErrors = [err.message];
-    console.error('pr-review: poll failed:', err);
-  }
+  })().finally(() => { sched.polling = null; });
+  return sched.polling;
+}
+
+async function tick(deps) {
+  await pollNow(deps);
+  const minutes = (!sched.problems.length && deps.config?.pollMinutes) || DEFAULTS.pollMinutes;
   sched.nextPollAt = deps.now() + minutes * MIN;
   setTimeout(() => tick(deps), minutes * MIN);
+}
+
+// "Review now": the PR runs next, once past the hourly limit, and asks the agent even if nothing changed.
+function reviewNow(deps, key) {
+  const e = stateOf(deps).prs[key];
+  if (!e) return { error: `${key} is not a watched PR` };
+  if ([...BUSY, 'closed', 'skipped'].includes(e.status)) return { error: `${key} is ${e.status}` };
+  Object.assign(e, { needsRun: true, manual: true });
+  save(deps);
+  sched.skip.delete(key);
+  startNext(deps);
+  return statusJson(deps);
 }
 
 export function statusJson(deps) {
@@ -540,11 +569,12 @@ export function statusJson(deps) {
   const per = deps.config ? normalizeConfig(deps.config).perPrMinMinutes : DEFAULTS.perPrMinMinutes;
   return {
     config: { ok: !sched.problems.length, problems: sched.problems, repos: sched.repos },
-    lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, pollErrors: sched.pollErrors,
+    lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, mode: e.mode,
-      status: L.statusFor(e, now), statusDetail: e.statusDetail ?? '', nextRunAt: e.needsRun ? L.nextEligibleAt(e, per) : null,
+      status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail ?? '',
+      nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''),
@@ -552,20 +582,36 @@ export function statusJson(deps) {
   };
 }
 
+// The RPC routes. A refusal is a 200 with `error`: the tab's host.rpc keeps only the status of a non-2xx.
+// The poller holds the run lock, so POST checks it only to refuse while a --once holds it.
+export async function handle(deps, method, target, body) {
+  const url = new URL(target, 'http://x');
+  if (method === 'GET' && url.pathname === '/status') return statusJson(deps);
+  if (method === 'GET' && url.pathname === '/log') {
+    const e = stateOf(deps).prs[url.searchParams.get('key')];
+    return { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' };
+  }
+  if (method === 'POST' && ['/poll', '/run'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
+  if (method === 'POST' && url.pathname === '/poll') {
+    await pollNow(deps);
+    return statusJson(deps);
+  }
+  if (method === 'POST' && url.pathname === '/run') return reviewNow(deps, String(body?.key ?? ''));
+  return null;
+}
+
 function serve(deps) {
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, 'http://x');
+  const server = http.createServer(async (req, res) => {
     const send = (code, body) => {
       res.writeHead(code, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
     };
     try {
-      if (req.method === 'GET' && url.pathname === '/status') return send(200, statusJson(deps));
-      if (req.method === 'GET' && url.pathname === '/log') {
-        const e = stateOf(deps).prs[url.searchParams.get('key')];
-        return send(200, { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' });
-      }
-      send(404, { error: 'not found' });
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const out = await handle(deps, req.method, req.url, raw ? JSON.parse(raw) : null);
+      send(out ? 200 : 404, out ?? { error: 'not found' });
     } catch (err) {
       send(500, { error: err.message });
     }

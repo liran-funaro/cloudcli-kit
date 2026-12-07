@@ -1,5 +1,6 @@
 /* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
-   GET status every 30 s while mounted. Every string from the server goes in via
+   GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
+   Review now (POST run) queues one PR. Every string from the server goes in via
    textContent: PR titles and details are written by other people.
    The host calls mount(container, host) on activate, unmount(container) on leave. */
 
@@ -20,6 +21,8 @@ const CSS = `
   .tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border, #262a31); font-size: 11px; }
   a { color: inherit; text-decoration: underline; }
   button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
+  button.link:disabled { opacity: .5; cursor: default; text-decoration: none; }
+  .meta button { margin-right: 10px; }
   .summary .hint { margin-top: 6px; }
   .summary button { margin-top: 4px; }
   .summary textarea { box-sizing: border-box; width: 100%; height: 240px; resize: vertical; color: inherit; border: 0; }
@@ -53,6 +56,21 @@ function build(root, host) {
   shadow.append(el('style', { text: CSS }), wrap);
   const openLogs = new Map(); // key -> log text, so a refresh keeps panels open
   const openSummaries = new Set();
+  let notice = ''; // the last button's error, shown until the next click
+
+  // A button's RPC, then a re-render. A refusal comes back as `{error}`.
+  async function act(button, busy, what, call) {
+    button.disabled = true;
+    button.textContent = busy;
+    notice = '';
+    try {
+      const r = await call();
+      if (r?.error) notice = String(r.error);
+    } catch (e) {
+      notice = `could not ${what}: ${e?.message || e}`;
+    }
+    await load();
+  }
 
   function showLog(key, tr, text) {
     tr.querySelector('pre.log')?.remove();
@@ -117,6 +135,10 @@ function build(root, host) {
     if (p.sessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.sessionId)}`, text: 'Open session' }));
     if (p.earlierSessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.earlierSessionId)}`, text: 'Earlier session' }));
     const tr = el('tr', {}, el('td', { class: 'status', text: p.status }), main);
+    const now = el('button', { class: 'link', type: 'button', text: 'Review now' });
+    now.disabled = /^(running|slow|closed|skipped|queued)/.test(p.status);
+    now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
+    links.push(now);
     if (p.summary) {
       const b = el('button', { class: 'link', type: 'button', text: 'Summary' });
       b.addEventListener('click', () => toggleSummary(p, tr));
@@ -147,7 +169,11 @@ function build(root, host) {
     const meta = [s.running ? `running: ${s.running}` : 'idle'];
     if (s.lastPollAt) meta.push(`last poll ${fmt(s.lastPollAt)}`);
     if (s.nextPollAt) meta.push(`next poll ${fmt(s.nextPollAt)}`);
-    kids.push(el('p', { class: 'meta', text: meta.join(' · ') }));
+    const refresh = el('button', { class: 'link', type: 'button', text: s.polling ? 'polling…' : 'Refresh' });
+    refresh.disabled = !!s.polling;
+    refresh.addEventListener('click', () => act(refresh, 'polling…', 'poll', () => host.rpc('POST', 'poll')));
+    kids.push(el('p', { class: 'meta' }, refresh, meta.join(' · ')));
+    if (notice) kids.push(el('p', { class: 'err', text: notice }));
     const repos = [...new Set([...(s.config?.repos ?? []), ...s.prs.map((p) => p.repo)])];
     for (const repo of repos) {
       const prs = s.prs.filter((p) => p.repo === repo);

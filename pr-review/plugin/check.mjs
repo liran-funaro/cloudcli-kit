@@ -90,6 +90,14 @@ const tests = [
     assert.equal(s.prs.j.status, 'waiting');
     assert.equal(s.prs.i.status, 'done');
   }],
+  ['manual: first in the queue, past the hourly limit', () => {
+    const a = { ...entry, key: 'a', changedAt: 10 };
+    const m = { ...entry, key: 'm', changedAt: 20, lastRunAt: now - 5 * min, manual: true };
+    assert.equal(L.isEligible({ ...m, manual: false }, now, 60), false);
+    assert.equal(L.isEligible(m, now, 60), true);
+    assert.equal(L.pickNext([a, m], now, 60), 'm');
+    assert.equal(L.pickNext([a, { ...m, manual: false }], now, 60), 'a');
+  }],
   ['the transcript\'s newest assistant text after a time, and the run\'s session', () => {
     const at = (t) => new Date(t).toISOString();
     const jsonl = [
@@ -362,10 +370,19 @@ if (domAt >= 0) {
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
+      ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
+        number: 20 + i, title: st, author: 'bob', draft: false, mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
+        liranChanges: 0, sessionId: null, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '' })),
     ],
   };
   const calls = [];
-  const host = { rpc: async (m, p) => { calls.push(p); return p === 'status' ? status : { text: 'log line <b>1</b>' }; } };
+  const posts = [];
+  let post = async () => status; // what POST poll / run answer
+  const host = { rpc: async (m, p, b) => {
+    if (m === 'POST') { posts.push([p, b]); return post(p); }
+    calls.push(p);
+    return p === 'status' ? status : { text: 'log line <b>1</b>' };
+  } };
   const c = document.getElementById('c');
   await tab.mount(c, host);
   const shadow = c.firstChild.shadowRoot;
@@ -420,6 +437,41 @@ if (domAt >= 0) {
   buttons(rows[0], 'Summary')[0].click();
   assert.equal(rows[0].querySelector('.summary'), null, 'Summary toggles the panel closed');
   assert.ok(rows[0].querySelector('pre.log'), 'the log panel stays open');
+  // Review now and Refresh.
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const rowOf = (n) => [...shadow.querySelectorAll('tr')].find((r) => r.querySelector('a')?.textContent.startsWith(`#${n} `));
+  const reviewNow = (n) => buttons(rowOf(n), 'Review now')[0];
+  for (const n of [20, 21, 22, 23, 24]) assert.equal(reviewNow(n).disabled, true, `Review now is off for ${rowOf(n).firstChild.textContent}`);
+  assert.equal(reviewNow(7).disabled, false, 'a failed PR can be reviewed now');
+  const statusReads = calls.filter((p) => p === 'status').length;
+  reviewNow(933).click();
+  await tick();
+  assert.deepEqual(posts, [['run', { key: 'Chaguar/committer#933' }]], 'Review now posts run with the key');
+  assert.equal(calls.filter((p) => p === 'status').length, statusReads + 1, 'and the tab re-renders');
+  post = async () => ({ error: 'Chaguar/committer#933 is running <b>' });
+  reviewNow(933).click();
+  await tick();
+  assert.equal(shadow.querySelector('p.err').textContent, 'Chaguar/committer#933 is running <b>', 'a refusal shows inline, as text');
+  let done;
+  post = () => new Promise((r) => { done = () => r(status); });
+  const refresh = () => [...shadow.querySelectorAll('.meta button')][0];
+  refresh().click();
+  assert.deepEqual([refresh().textContent, refresh().disabled], ['polling…', true], 'Refresh says polling… while it runs');
+  assert.deepEqual(posts.at(-1), ['poll', undefined]);
+  done();
+  await tick();
+  assert.deepEqual([refresh().textContent, refresh().disabled], ['Refresh', false], 'and re-renders when it returns');
+  assert.equal(shadow.querySelector('p.err'), null, 'a click clears the last error');
+  post = async () => { throw new Error('RPC error 502'); };
+  refresh().click();
+  await tick();
+  assert.match(shadow.querySelector('p.err').textContent, /could not poll: RPC error 502/);
+  status.polling = true;
+  post = async () => status;
+  reviewNow(933).click();
+  await tick();
+  assert.deepEqual([refresh().textContent, refresh().disabled], ['polling…', true], 'a poll in progress elsewhere shows as polling…');
+  delete status.polling;
   assert.equal(intervals.size, 1, 'one refresh timer while mounted');
   tab.unmount(c);
   assert.equal(intervals.size, 0, 'refresh timer cleared in unmount');
@@ -1073,6 +1125,34 @@ for (const [name, fn] of tests) {
           await S.runOne(K, busy.deps);
           assert.equal(busy.calls.runAgent[0].sessionId, 's1', 'it resumes that session, not a second one');
           assert.deepEqual([busy.pr1().status, busy.pr1().recoverFrom, busy.pr1().lastRunAt], ['waiting', start, undefined]);
+        }],
+        ['POST /poll and POST /run, and the --once lock', async () => {
+          const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1', briefed: true }) });
+          fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+          let lists = 0;
+          const list = w.io.listOpenPRs;
+          w.io.listOpenPRs = async (r) => { lists++; await new Promise((ok) => setTimeout(ok, 5)); return list(r); };
+          const [a, b] = await Promise.all([S.handle(w.deps, 'POST', '/poll'), S.handle(w.deps, 'POST', '/poll')]);
+          assert.equal(lists, 1, 'a poll in progress is not started twice');
+          assert.deepEqual([a.lastPollAt, a.polling, b.pollErrors], [T, false, []]);
+          const closed = world({ entries: entry({ status: 'closed' }) });
+          assert.match((await S.handle(closed.deps, 'POST', '/run', { key: K })).error, /closed/);
+          assert.match((await S.handle(w.deps, 'POST', '/run', { key: 'O/r#9' })).error, /not a watched PR/);
+          const r = await S.handle(w.deps, 'POST', '/run', { key: K });
+          assert.equal(r.error, undefined);
+          await S.settled();
+          assert.equal(w.calls.runAgent.length, 1, 'the hourly limit is skipped');
+          assert.match(w.calls.runAgent[0].message, /^PR O\/r#1 changed: Liran asked for a fresh review\. /, 'asked though nothing changed');
+          assert.deepEqual([w.pr1().status, w.pr1().manual, w.pr1().lastRunAt], ['reviewed', undefined, T]);
+          // The bypass was used once: a new head now waits for the hour.
+          w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h2' })];
+          await S.handle(w.deps, 'POST', '/poll');
+          await S.settled();
+          assert.deepEqual([w.calls.runAgent.length, w.pr1().needsRun], [1, true]);
+          assert.equal(S.statusJson(world({ entries: entry({ manual: true }) }).deps).prs[0].status, 'queued');
+          fs.writeFileSync(path.join(w.tmp, 'run.lock'), String(process.ppid));
+          for (const p of ['/poll', '/run']) assert.match((await S.handle(w.deps, 'POST', p, { key: K })).error, /--once/);
+          fs.rmSync(path.join(w.tmp, 'run.lock'));
         }],
       ];
     })(),

@@ -421,9 +421,9 @@ a new session in a new worktree, and import never runs again for that repo.
    - Later runs: a short update message that names what changed (new commits,
      new comments) and says to merge with `pending-review.json`. The reasons
      are worked out against what the agent last answered about
-     (`answeredSha`, `answeredEventAt`), and include "the last answer
-     contained a secret (value of <KEY>)" after a secret hit, and why a saved
-     answer no longer fits.
+     (`answeredSha`, `answeredEventAt`), and include "Liran asked for a fresh
+     review" for a "Review now", "the last answer contained a secret (value of
+     <KEY>)" after a secret hit, and why a saved answer no longer fits.
 
    **The agent is asked only when something changed.** A valid, secret-free
    answer is saved in the record dir as `answer.json` (`{block, headSha,
@@ -435,7 +435,7 @@ a new session in a new worktree, and import never runs again for that repo.
    applies the saved answer instead of calling the agent: it is re-validated
    against the fresh draft, and every comment it edits or removes must still
    read as in `seen`, so it can't overwrite what Liran wrote since. If that
-   fails, the agent is asked, told why.
+   fails, the agent is asked, told why. A "Review now" always asks.
 
    **A restart mid-run.** The plugin's process is killed when it is toggled,
    but the Agent API run goes on inside CloudCLI. Before each call the plugin
@@ -593,11 +593,12 @@ worktree, importable (open at first watch), imported (it got an imported
 session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
-recoverFrom}`, plus `importedAt` per repo.
+recoverFrom, manual}`, plus `importedAt` per repo.
 
 Status is one of:
 - `new`;
 - `waiting`: needs a run, in cooldown or queued;
+- `queued` (shown, not stored): "Review now" was pressed and its run hasn't started;
 - `running`, or `slow` once it passes 60 min;
 - `reviewed`;
 - `skipped`: Safety rule 2, with the files shown;
@@ -622,7 +623,22 @@ A table grouped by repo. Each row shows:
 The tab also shows the times of the last and next poll, and a banner when
 there is a config problem or when the launcher patch isn't applied (the
 plugin detects that from a 400 on `auto`). While open, it reads `/rpc/status`
-every 30 s. It has no buttons that act on a PR or a run in v1.
+every 30 s. Two buttons act:
+
+- **Refresh** (`POST /rpc/poll`) runs a poll now, as the timer does, and
+  re-renders when it returns. A poll already in progress is not started
+  twice: the call gets that poll, and `/status` says `polling`, which the
+  button shows as "polling…".
+- **Review now** per row (`POST /rpc/run` with `{key}`) sets `needsRun` and
+  `manual` on the entry: the run goes first in the queue, past the hourly
+  limit once (`manual` is cleared when the run starts), and asks the agent
+  even if nothing changed. It is off for `running`, `slow`, `closed`,
+  `skipped` and `queued` rows, and it releases a partial-write hold. Safety
+  rule 2 still applies.
+
+The routes hold the run lock already (they are in the poller); while a
+`--once` holds it they refuse. A refusal is a 200 `{error}`, since the host's
+`rpc` keeps only the status of a non-2xx, and the tab shows it inline as text.
 
 > Builder: find the CloudCLI URL that opens a session by id, from the client
 > routes. If there isn't a stable one, link the project instead.

@@ -35,19 +35,21 @@ export function needsRun(entry, pr, events, opts) {
   return { needed: reasons.length > 0, reasons };
 }
 
+// `manual` ("Review now" in the tab) skips the hourly limit once.
 export function isEligible(entry, now, perPrMinMinutes) {
   if (!entry.needsRun || BUSY.includes(entry.status)) return false;
-  return !entry.lastRunAt || now - entry.lastRunAt >= perPrMinMinutes * MIN;
+  return !!entry.manual || !entry.lastRunAt || now - entry.lastRunAt >= perPrMinMinutes * MIN;
 }
 
 export function nextEligibleAt(entry, perPrMinMinutes) {
   return entry.lastRunAt ? entry.lastRunAt + perPrMinMinutes * MIN : null;
 }
 
-// One run at a time: nothing is picked while any entry is running.
+// One run at a time: nothing is picked while any entry is running. A manual run goes first.
 export function pickNext(entries, now, perPrMinMinutes) {
   if (entries.some((e) => BUSY.includes(e.status))) return null;
-  const ok = entries.filter((e) => isEligible(e, now, perPrMinMinutes));
+  const eligible = entries.filter((e) => isEligible(e, now, perPrMinMinutes));
+  const ok = eligible.some((e) => e.manual) ? eligible.filter((e) => e.manual) : eligible;
   if (!ok.length) return null;
   return ok.reduce((a, b) => ((b.changedAt ?? 0) < (a.changedAt ?? 0) ? b : a)).key;
 }

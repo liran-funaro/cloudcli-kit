@@ -762,6 +762,12 @@ summary is kept in the plugin's record instead: the tab's **Summary** opens it, 
 button, for you to paste into "Finish your review" when you submit. Comments on lines that are no
 longer in the diff go into the summary.
 
+The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
+progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR
+to run next, past the per-PR interval once, and asks the agent even when nothing changed; it is off
+for rows that are running, closed or skipped, and the row says `queued` until its run starts. It
+also re-runs a PR held by a partial write. Both buttons refuse while a `--once` is reviewing.
+
 The agent is asked only when something changed. Its last valid answer is kept in the PR's record
 (`answer.json`) until some of it lands on GitHub. So when a run fails after the agent answered (a
 failed write, or a draft you edited during the run), the next run applies that answer without
