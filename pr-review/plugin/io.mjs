@@ -2,7 +2,7 @@
 // Node built-ins only. Failures throw an Error carrying the command's stderr.
 //
 // GraphQL fields used (confirmed by introspection):
-//   PullRequest: id, reviews(states, author, first), reviewThreads(first)
+//   PullRequest: id, reviews(states, author, first, last){totalCount, nodes{submittedAt}}, reviewThreads(first)
 //   PullRequestReview: id, body, comments(first)
 //   PullRequestReviewComment: id, body, path, line, originalLine, startLine
 //     (no thread id and no diff side on the comment: both come from the thread)
@@ -47,28 +47,39 @@ async function gql(query, variables = {}) {
   return out.data;
 }
 
-const DECISIONS_Q = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
-  pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{number reviewDecision}}}}`;
+const DECISIONS_Q = `query($owner:String!,$name:String!,$me:String!,$after:String){repository(owner:$owner,name:$name){
+  pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{number reviewDecision
+    pending:reviews(author:$me,states:PENDING,first:1){totalCount}
+    submitted:reviews(author:$me,states:[COMMENTED,CHANGES_REQUESTED,APPROVED],last:1){nodes{submittedAt}}}}}}`;
 
-// Read-only: each open PR's reviewDecision, by number (REST doesn't carry it).
-export async function reviewDecisions(repo) {
+// Read-only: each open PR's reviewDecision, and whether `login` has a pending review on it and when they
+// last submitted one (ms or null), by number. REST carries neither; a pending review is visible to its author only.
+export async function reviewDecisions(repo, login) {
   const [owner, name] = repo.split('/');
   const out = new Map();
   for (let after = null; ;) {
-    const p = (await gql(DECISIONS_Q, { owner, name, after })).repository.pullRequests;
-    for (const n of p.nodes) out.set(n.number, n.reviewDecision);
+    const p = (await gql(DECISIONS_Q, { owner, name, me: login, after })).repository.pullRequests;
+    for (const n of p.nodes) {
+      const at = n.submitted.nodes[0]?.submittedAt;
+      out.set(n.number, { decision: n.reviewDecision, myPending: n.pending.totalCount > 0, mySubmittedAt: at ? Date.parse(at) : null });
+    }
     if (!p.pageInfo.hasNextPage) return out;
     after = p.pageInfo.endCursor;
   }
 }
 
-export async function listOpenPRs(repo) {
-  const [prs, decisions] = await Promise.all([rest(`repos/${repo}/pulls?state=open&per_page=100`), reviewDecisions(repo)]);
-  return prs.map((p) => ({
-    repo, number: p.number, nodeId: p.node_id, title: p.title, author: p.user.login, authorType: p.user.type,
-    association: p.author_association, draft: p.draft, headSha: p.head.sha, baseRef: p.base.ref, baseSha: p.base.sha,
-    body: p.body ?? '', labels: (p.labels ?? []).map((l) => l.name), approved: decisions.get(p.number) === 'APPROVED',
-  }));
+// `login` is whose pending and submitted reviews are looked up: the plugin's own `me`.
+export async function listOpenPRs(repo, login) {
+  const [prs, decisions] = await Promise.all([rest(`repos/${repo}/pulls?state=open&per_page=100`), reviewDecisions(repo, login)]);
+  return prs.map((p) => {
+    const d = decisions.get(p.number);
+    return {
+      repo, number: p.number, nodeId: p.node_id, title: p.title, author: p.user.login, authorType: p.user.type,
+      association: p.author_association, draft: p.draft, headSha: p.head.sha, baseRef: p.base.ref, baseSha: p.base.sha,
+      body: p.body ?? '', labels: (p.labels ?? []).map((l) => l.name), approved: d?.decision === 'APPROVED',
+      myPending: !!d?.myPending, mySubmittedAt: d?.mySubmittedAt ?? null,
+    };
+  });
 }
 
 // Read-only: whether a PR that left the open list was merged.

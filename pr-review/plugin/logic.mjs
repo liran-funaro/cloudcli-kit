@@ -130,6 +130,8 @@ export function statusFor(entry, now) {
     const m = Math.floor((now - entry.runStartedAt) / MIN);
     return `slow (${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m)`;
   }
+  // Display only: the stored status stays 'reviewed' (runs, needsRun and --once go by it).
+  if (entry.status === 'reviewed') return entry.published ? 'published-review' : 'pending-review';
   return entry.status;
 }
 

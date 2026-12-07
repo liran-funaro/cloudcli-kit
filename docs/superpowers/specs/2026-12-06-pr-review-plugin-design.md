@@ -593,21 +593,25 @@ worktree, importable (open at first watch), imported (it got an imported
 session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
-recoverFrom, manual}`, plus `importedAt` per repo.
+recoverFrom, manual, reviewedAt, published, approved}`, plus `importedAt` per repo.
 
 Status is one of:
 - `new`;
 - `waiting`: needs a run, in cooldown or queued;
 - `queued` (shown, not stored): "Review now" was pressed and its run hasn't started;
 - `running`, or `slow` once it passes 60 min;
-- `reviewed`;
+- `reviewed`, shown as `pending-review` or `published-review`: published
+  when the poll sees a review Liran submitted after the run's `reviewedAt`
+  (or `lastRunAt` for older entries) and no pending review of his. The
+  stored status stays `reviewed`, and publishing never affects runs;
 - `skipped`: Safety rule 2, with the files shown;
 - `failed`;
 - `closed`.
 
 ### The tab
 
-A table grouped by repo. Each row shows:
+A table grouped by repo: waiting PRs first, then `pending-review`,
+`published-review`, approved, and drafts last. Each row shows:
 - the PR number and title, linked to the PR;
 - the author, a "draft" marker for draft PRs, and the mode (`auto`, or
   `read-only` for outside contributors);

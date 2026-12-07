@@ -790,8 +790,11 @@ longer in the diff go into the summary.
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
 merged, closed), the title, its number and author, pills for `Approved`, the mode, `imported` and
 the run status, and the row's actions on the right. A PR is approved when GitHub's review decision
-says so (one read-only GraphQL query per repo per poll). Approved PRs go last in their repo, and
-approval only changes the display: new commits or discussion still get reviewed.
+says so (one read-only GraphQL query per repo per poll). The same query tells a reviewed PR's
+`pending-review` (the agent's draft is waiting for you) from `published-review` (you submitted a
+review after the agent's last run, and no draft of yours is open); a new run makes it pending again.
+Each repo lists waiting PRs first, then pending-review, published-review, approved, and drafts last.
+Approval and publishing only change the display: new commits or discussion still get reviewed.
 
 The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
 progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR

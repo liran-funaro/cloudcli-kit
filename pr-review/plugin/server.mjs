@@ -111,7 +111,7 @@ export async function pollOnce(deps) {
     // Read everything for the repo first, so a failure leaves its entries untouched.
     let open, events;
     try {
-      open = (await io.listOpenPRs(repo)).filter((pr) => L.shouldWatch(pr, opts));
+      open = (await io.listOpenPRs(repo, opts.me)).filter((pr) => L.shouldWatch(pr, opts));
       events = [];
       for (const pr of open) events.push(await io.listEvents(repo, pr.number));
     } catch (e) {
@@ -133,10 +133,13 @@ export async function pollOnce(deps) {
         delete e.mergeChecked;
         delete e.endedAt;
       }
-      if (!needed || BUSY.includes(e.status)) return; // a run records its own outcome; the next poll catches up
-      if (!e.needsRun) e.changedAt = now;
-      Object.assign(e, { needsRun: true, reasons });
-      if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
+      if (needed && !BUSY.includes(e.status)) { // a run records its own outcome; the next poll catches up
+        if (!e.needsRun) e.changedAt = now;
+        Object.assign(e, { needsRun: true, reasons });
+        if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
+      }
+      // Display only: Liran submitted a review after the agent's last one, and no draft of his is open.
+      e.published = e.status === 'reviewed' && !pr.myPending && pr.mySubmittedAt > (e.reviewedAt ?? e.lastRunAt ?? Infinity);
     });
     // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
     // `closed` without `mergeChecked`, so a later poll asks again.
@@ -346,7 +349,7 @@ async function review(e, cfg, deps, run) {
     const liranChanges = await write(e, c, v, deps, me, files.answer);
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
-      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [],
+      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], reviewedAt: deps.now(), published: false,
     };
   }
 }
@@ -393,7 +396,7 @@ async function recoverAnswer(e, deps, files) {
 async function prepare(e, cfg, deps, clone, me, run) {
   const { io } = deps;
   const n = e.number;
-  const pr = (await io.listOpenPRs(e.repo)).find((p) => p.number === n);
+  const pr = (await io.listOpenPRs(e.repo, me)).find((p) => p.number === n);
   if (!pr) stop({ status: 'closed', statusDetail: '', needsRun: false });
   // Reopened, but what was put away is not all back yet (its session may still be in the clone).
   if (e.ended) stop({ status: 'waiting', statusDetail: 'reopened: its sessions are not back in place yet; retried on a later poll' });
@@ -726,7 +729,7 @@ async function applyFromSession(deps, key) {
     const liranChanges = await write(e, c, v, deps, me, answerFile);
     io.writeJsonAtomic(answerFile, { block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now(), applied: true });
     Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details].join('; '), lastReviewedSha: c.head,
-      lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [] });
+      lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], reviewedAt: deps.now(), published: false });
     return { result: applied(v.plan, summaryBefore) };
   } catch (err) {
     if (!(err instanceof Outcome)) {
@@ -761,7 +764,7 @@ export function statusJson(deps) {
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
-      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, mode: e.mode,
+      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mode: e.mode,
       status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail ?? '',
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,

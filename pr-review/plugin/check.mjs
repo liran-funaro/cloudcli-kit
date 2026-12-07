@@ -363,16 +363,21 @@ if (domAt >= 0) {
   const next = new Date().setHours(12, 0, 0, 0); // today, so the "today" branch holds at any hour
   const past = new Date(2020, 5, 15, 12).getTime(); // fixed local noon: timezone-independent
   const evil = '<img src=x onerror=alert(1)>';
+  const mini = (number, status, over = {}) => ({ key: `Chaguar/committer#${number}`, repo: 'Chaguar/committer', number, title: status, author: 'bob',
+    draft: false, approved: false, mode: 'auto', status, statusDetail: '', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null,
+    earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${number}`, summary: '', ...over });
   const status = {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Chaguar/committer', 'Chaguar/empty'] },
     lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
+      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true }),
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
         imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}` },
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
+      mini(30, 'pending-review'),
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         liranChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
@@ -380,6 +385,7 @@ if (domAt >= 0) {
       { key: 'Chaguar/empty#40', repo: 'Chaguar/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
         statusDetail: 'worktree kept: uncommitted changes', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null, earlierSessionId: null,
         imported: false, prUrl: 'https://github.com/Chaguar/empty/pull/40', summary: '', endedAt: Date.now() - 60000, removeAt: Date.now() - 1000 },
+      mini(35, 'waiting', { draft: true }), mini(32, 'pending-review'),
     ],
   };
   const calls = [];
@@ -400,11 +406,12 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Chaguar/committer · 6 open · 2 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
+  assert.deepEqual(heads, ['Chaguar/committer · 11 open · 3 pending · 1 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
     'merged and closed PRs go last, in one section for all repos; each header counts its rows');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
-  assert.deepEqual(nums(tables[0]), ['#933', '#20', '#23', '#24', '#7', '#21'], 'open PRs stay grouped per repo, approved ones last, each in its order');
+  assert.deepEqual(nums(tables[0]), ['#933', '#20', '#23', '#24', '#30', '#32', '#31', '#7', '#21', '#34', '#35'],
+    'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts, each in its order');
   assert.equal(tables[1].querySelector('.empty').textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
   assert.deepEqual(nums(tables[2]), ['#40', '#22', '#25'], 'the newest end first');
   const endRows = [...tables[2].querySelectorAll('.row')];
@@ -434,6 +441,13 @@ if (domAt >= 0) {
   assert.equal(rowOf(7).querySelector('.pill.run').className, 'pill run failed', 'a failed run is a red pill');
   assert.equal(rowOf(24).querySelector('.pill.run').className, 'pill run busy', 'queued is in the accent colour');
   assert.equal(rowOf(25).querySelector('.pill.run').className, 'pill run merged');
+  for (const [n, cls, txt] of [[30, 'pending', 'pending-review'], [34, 'pending', 'pending-review'], [31, 'published', 'published-review']]) {
+    const pill = rowOf(n).querySelector('.pill.run');
+    assert.deepEqual([pill.className, pill.textContent], [`pill run ${cls}`, txt], `#${n} has the ${txt} pill`);
+  }
+  const css = shadow.querySelector('style').textContent;
+  assert.match(css, /\.pill\.pending \{ color: #d29922; \}/, 'pending-review in Primer attention yellow');
+  assert.match(css, /\.pill\.published \{ color: #4493f8; \}/, 'published-review in Primer accent blue');
   assert.equal(rowOf(7).querySelector('.title').getAttribute('href'), 'https://github.com/Chaguar/committer/pull/7', 'the title links to the PR');
   assert.equal(rowOf(7).querySelectorAll('.sub').length, 1, 'the status detail is a second line');
   assert.equal(rowOf(20).querySelectorAll('.sub').length, 0, 'only when there is one');
@@ -740,6 +754,40 @@ for (const [name, fn] of tests) {
       open[0] = mkPr(1);
       await S.pollOnce(w.deps);
       assert.equal(w.pr1().approved, false, 'a dismissed approval clears on the next poll');
+    }],
+    ['a reviewed PR is pending-review until Liran submits a review after it; the stored status and runs ignore it', async () => {
+      const open = [mkPr(1, { headSha: 'h1' })];
+      const mine = [{ kind: 'review', author: 'liran-funaro', authorType: 'User', at: T - 30 * min }]; // his own submit: not a reason to run
+      const w = world({ prs: { [REPO]: open }, io: { listEvents: async () => mine },
+        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, reviewedAt: T - 60 * min, lastRunAt: T - 120 * min }) }); // applied from session after its last run
+      const see = async (over) => {
+        open[0] = mkPr(1, { headSha: 'h1', ...over });
+        await S.pollOnce(w.deps);
+        const p = (await S.handle(w.deps, 'GET', '/status')).prs[0];
+        return [w.pr1().status, w.pr1().needsRun, w.pr1().published, p.status, p.published];
+      };
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: null }), ['reviewed', false, false, 'pending-review', false], 'summary only: nothing submitted');
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 90 * min }), ['reviewed', false, false, 'pending-review', false], 'submitted before the review');
+      assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'a pending review of his keeps it pending');
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, true, 'published-review', true], 'submitted after it, no draft open');
+      assert.equal(L.needsRun(w.pr1(), open[0], mine, { me: 'liran-funaro' }).needed, false, 'needsRun ignores his own review');
+      // New commits: a new run sets a new reviewedAt, and the PR is pending-review again.
+      assert.deepEqual(await see({ headSha: 'h2', myPending: false, mySubmittedAt: T - 30 * min }), ['waiting', true, false, 'waiting', false]);
+      w.deps.now = () => T + 70 * min; // past the hourly limit
+      w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: true, mySubmittedAt: T - 30 * min })];
+      await S.runOne(K, w.deps);
+      assert.deepEqual([w.pr1().status, w.pr1().reviewedAt, w.pr1().published], ['reviewed', T + 70 * min, false], 'a run stores reviewedAt');
+      w.io.listOpenPRs = async (r) => open;
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'the old submit predates the new run');
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T + 80 * min }), ['reviewed', false, true, 'published-review', true], 'published again');
+      // An entry from before reviewedAt goes by lastRunAt.
+      const old = world({ prs: { [REPO]: [mkPr(1, { headSha: 'h1', mySubmittedAt: T - 30 * min })] },
+        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 60 * min }) });
+      await S.pollOnce(old.deps);
+      assert.equal(old.pr1().published, true, 'lastRunAt before the submit');
+      old.deps.state.prs[K].lastRunAt = T - 10 * min;
+      await S.pollOnce(old.deps);
+      assert.equal(old.pr1().published, false, 'lastRunAt after the submit');
     }],
     ['poll marks closed PRs', async () => {
       const w = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false }) });
@@ -1415,6 +1463,7 @@ for (const [name, fn] of tests) {
           const e = w.pr1();
           assert.deepEqual([e.status, e.statusDetail, e.lastReviewedSha, e.lastEventAt, e.needsRun, e.lastRunAt, e.lastRunLiranChanges],
             ['reviewed', 'applied from session', 'h1', 0, false, undefined, 1]);
+          assert.deepEqual([e.reviewedAt, e.published], [T, false], 'Apply from session stores reviewedAt too: pending-review until Liran submits');
           assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'new sum');
           assert.match(realIo.readText(path.join(w.record, 'your-comments.log.md'), ''), /Reason: added the number/);
           assert.equal(fs.readdirSync(path.join(w.record, 'backup')).length, 1, 'the draft is backed up first');
@@ -1498,7 +1547,7 @@ if (process.argv.includes('--live')) {
   const live = [
     ['live: me', async () => assert.equal(await io.me(), 'liran-funaro')],
     ['live: PRs, drafts, threads, diff anchors', async () => {
-      const prs = await io.listOpenPRs(repo);
+      const prs = await io.listOpenPRs(repo, 'liran-funaro');
       assert.ok(prs.length > 0);
       for (const p of prs) {
         assert.match(p.headSha, /^[0-9a-f]{40}$/);
@@ -1533,12 +1582,22 @@ if (process.argv.includes('--live')) {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     }],
-    ['live: reviewDecision for open PRs (read-only GraphQL)', async () => {
-      const d = await io.reviewDecisions(repo);
-      const prs = await io.listOpenPRs(repo);
+    ['live: reviewDecision, myPending and mySubmittedAt for open PRs (read-only GraphQL)', async () => {
+      const d = await io.reviewDecisions(repo, 'liran-funaro');
+      const prs = await io.listOpenPRs(repo, 'liran-funaro');
       assert.ok(prs.length > 0 && prs.every((p) => d.has(p.number)), 'every open PR has a reviewDecision entry');
-      for (const v of d.values()) assert.ok([null, 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(v), String(v));
-      assert.ok(prs.every((p) => p.approved === (d.get(p.number) === 'APPROVED')), 'listOpenPRs joins it as approved');
+      for (const v of d.values()) {
+        assert.ok([null, 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(v.decision), String(v.decision));
+        assert.equal(typeof v.myPending, 'boolean');
+        assert.ok(v.mySubmittedAt === null || Number.isFinite(v.mySubmittedAt), String(v.mySubmittedAt));
+      }
+      assert.ok(prs.every((p) => p.approved === (d.get(p.number).decision === 'APPROVED')), 'listOpenPRs joins it as approved');
+      assert.ok(prs.every((p) => p.myPending === d.get(p.number).myPending && p.mySubmittedAt === d.get(p.number).mySubmittedAt),
+        'and as myPending and mySubmittedAt');
+      // The pending-review lookup agrees with the draft the plugin reads.
+      const first = prs[0];
+      assert.equal(first.myPending, !!(await io.pendingReview(repo, first.number, 'liran-funaro')), 'myPending matches pendingReview');
+      console.log(`  ${prs.filter((p) => p.myPending).length} with a pending review, ${prs.filter((p) => p.mySubmittedAt).length} with a submitted one, of ${prs.length}`);
     }],
     ['live: session rows', async () => {
       const rows = await io.sessionRows();

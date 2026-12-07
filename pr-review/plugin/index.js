@@ -1,9 +1,10 @@
 /* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
    GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
    Review now (POST run) queues one PR, and Apply from session (POST apply) writes the
-   newest review block from its session, shown inline in the row. Open PRs are grouped per repo, approved
-   ones last; merged and closed ones from every repo go last, newest end first. Every string from the
-   server goes in via textContent: PR titles and details are written by other people.
+   newest review block from its session, shown inline in the row. Open PRs are grouped per repo: waiting,
+   pending-review, published-review, approved, then drafts; merged and closed ones from every repo go
+   last, newest end first. Every string from the server goes in via textContent: PR titles and details
+   are written by other people.
    The host calls mount(container, host) on activate, unmount(container) on leave. */
 
 const REFRESH_MS = 30 * 1000;
@@ -44,6 +45,8 @@ const CSS = `
   .pill.merged { background: #8957e5; }
   .pill.closed { background: #da3633; }
   .pill.failed { color: #ff7b72; }
+  .pill.pending { color: #d29922; } /* Primer attention, 5.7:1 on #2a2a2a */
+  .pill.published { color: #4493f8; } /* Primer accent, 4.6:1 on #2a2a2a */
   .pill.busy { color: var(--primary, #2eaadc); }
   .acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 2px; }
   .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
@@ -81,7 +84,10 @@ function stateIcon(state) {
   i.append(...GLYPH[state].map(([t, a]) => svg(t, a)));
   return i;
 }
-const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|queued)/.test(st) ? 'busy' : '');
+const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|queued)/.test(st) ? 'busy'
+  : st === 'pending-review' ? 'pending' : st === 'published-review' ? 'published' : '');
+// The order inside a repo: waiting (anything not reviewed), pending-review, published-review, approved, drafts.
+const rank = (p) => (p.draft ? 4 : p.approved ? 3 : p.status === 'published-review' ? 2 : p.status === 'pending-review' ? 1 : 0);
 
 const pad = (n) => String(n).padStart(2, '0');
 // HH:MM local; "Dec 7 HH:MM" when not today.
@@ -264,9 +270,10 @@ function build(root, host) {
     const repos = [...new Set([...(s.config?.repos ?? []), ...open.map((p) => p.repo)])];
     for (const repo of repos) {
       const prs = open.filter((p) => p.repo === repo);
-      const approved = prs.filter((p) => p.approved);
-      const counts = [`${prs.length} open`, ...(approved.length ? [`${approved.length} approved`] : [])];
-      kids.push(group(repo, counts, [...prs.filter((p) => !p.approved), ...approved].map(row))); // approved last, each in its order
+      const n = (what, f) => { const k = prs.filter(f).length; return k ? [`${k} ${what}`] : []; };
+      const counts = [`${prs.length} open`, ...n('pending', (p) => p.status === 'pending-review'),
+        ...n('published', (p) => p.status === 'published-review'), ...n('approved', (p) => p.approved)];
+      kids.push(group(repo, counts, prs.sort((a, b) => rank(a) - rank(b)).map(row))); // stable: each group in its order
     }
     const done = s.prs.filter(ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
     if (done.length) kids.push(group('Merged and closed', [done.length], done.map(row)));
