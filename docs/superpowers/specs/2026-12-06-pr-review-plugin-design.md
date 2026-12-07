@@ -624,7 +624,7 @@ worktree, importable (open at first watch), imported (it got an imported
 session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
-recoverFrom, manual, reviewedAt, published, approved}`, plus `importedAt` per repo.
+recoverFrom, manual, published, approved}`, plus `importedAt` per repo.
 
 Status is one of:
 - `new`;
@@ -632,8 +632,9 @@ Status is one of:
 - `queued` (shown, not stored): "Review now" was pressed and its run hasn't started;
 - `running`, or `slow` once it passes 60 min;
 - `reviewed`, shown as `pending-review` or `published-review`: published
-  when the poll sees a review Liran submitted after the run's `reviewedAt`
-  (or `lastRunAt` for older entries) and no pending review of his. The
+  when the poll sees no pending review of Liran's with anything in it, and
+  at least one review he submitted (a re-run that only changes the summary
+  stays published). The
   stored status stays `reviewed`, and publishing never affects runs;
 - `skipped`: Safety rule 2, with the files shown;
 - `failed`;

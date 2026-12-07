@@ -798,8 +798,9 @@ the run status, and the row's actions on the right. A PR is approved when GitHub
 says so, or, on a repo whose rules require no review (where that decision is always empty), when a
 reviewer's latest review approves and none asks for changes (one read-only GraphQL query per repo
 per poll). The same query tells a reviewed PR's
-`pending-review` (the agent's draft is waiting for you) from `published-review` (you submitted a
-review after the agent's last run, and no draft of yours is open); a new run makes it pending again.
+`pending-review` (a draft of yours with something in it is open, or you never submitted a review)
+from `published-review` (no draft is open and you have submitted one); a run that adds comments
+opens a draft, so it is pending again. A re-run that changes only the summary stays published.
 Each repo lists waiting PRs first, then pending-review, published-review, approved, and drafts last.
 Approval and publishing only change the display: new commits or discussion still get reviewed.
 

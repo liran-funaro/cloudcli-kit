@@ -771,40 +771,33 @@ for (const [name, fn] of tests) {
       await S.pollOnce(w.deps);
       assert.equal(w.pr1().approved, false, 'a dismissed approval clears on the next poll');
     }],
-    ['a reviewed PR is pending-review until Liran submits a review after it; the stored status and runs ignore it', async () => {
+    ['a reviewed PR is pending-review while his draft is open or he never submitted; the stored status and runs ignore it', async () => {
       const open = [mkPr(1, { headSha: 'h1' })];
       const mine = [{ kind: 'review', author: 'liran-funaro', authorType: 'User', at: T - 30 * min }]; // his own submit: not a reason to run
       const w = world({ prs: { [REPO]: open }, io: { listEvents: async () => mine },
-        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, reviewedAt: T - 60 * min, lastRunAt: T - 120 * min }) }); // applied from session after its last run
+        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min }) });
       const see = async (over) => {
         open[0] = mkPr(1, { headSha: 'h1', ...over });
         await S.pollOnce(w.deps);
         const p = (await S.handle(w.deps, 'GET', '/status')).prs[0];
         return [w.pr1().status, w.pr1().needsRun, w.pr1().published, p.status, p.published];
       };
-      assert.deepEqual(await see({ myPending: false, mySubmittedAt: null }), ['reviewed', false, false, 'pending-review', false], 'summary only: nothing submitted');
-      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 90 * min }), ['reviewed', false, false, 'pending-review', false], 'submitted before the review');
-      assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'a pending review of his keeps it pending');
-      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, true, 'published-review', true], 'submitted after it, no draft open');
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: null }), ['reviewed', false, false, 'pending-review', false], 'summary only: nothing submitted yet');
+      assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'an open draft keeps it pending');
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, true, 'published-review', true], 'submitted, no draft open');
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 90 * min }), ['reviewed', false, true, 'published-review', true],
+        'a re-run after his submit that added no comments (as #933 after its approval) is still published');
       assert.equal(L.needsRun(w.pr1(), open[0], mine, { me: 'liran-funaro' }).needed, false, 'needsRun ignores his own review');
-      // New commits: a new run sets a new reviewedAt, and the PR is pending-review again.
+      // New commits: waiting; the run that follows is pending-review until the poll sees no open draft.
       assert.deepEqual(await see({ headSha: 'h2', myPending: false, mySubmittedAt: T - 30 * min }), ['waiting', true, false, 'waiting', false]);
       assert.equal((await S.handle(w.deps, 'GET', '/status')).prs[0].statusDetail, 'new commits since the last review', 'a waiting PR says why');
       w.deps.now = () => T + 70 * min; // past the hourly limit
       w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: true, mySubmittedAt: T - 30 * min })];
       await S.runOne(K, w.deps);
-      assert.deepEqual([w.pr1().status, w.pr1().reviewedAt, w.pr1().published], ['reviewed', T + 70 * min, false], 'a run stores reviewedAt');
+      assert.deepEqual([w.pr1().status, w.pr1().published], ['reviewed', false], 'a run ends unpublished');
       w.io.listOpenPRs = async (r) => open;
-      assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'the old submit predates the new run');
+      assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'the run opened a draft');
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: T + 80 * min }), ['reviewed', false, true, 'published-review', true], 'published again');
-      // An entry from before reviewedAt goes by lastRunAt.
-      const old = world({ prs: { [REPO]: [mkPr(1, { headSha: 'h1', mySubmittedAt: T - 30 * min })] },
-        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 60 * min }) });
-      await S.pollOnce(old.deps);
-      assert.equal(old.pr1().published, true, 'lastRunAt before the submit');
-      old.deps.state.prs[K].lastRunAt = T - 10 * min;
-      await S.pollOnce(old.deps);
-      assert.equal(old.pr1().published, false, 'lastRunAt after the submit');
     }],
     ['poll marks closed PRs', async () => {
       const w = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false }) });
@@ -1574,7 +1567,7 @@ for (const [name, fn] of tests) {
           const e = w.pr1();
           assert.deepEqual([e.status, e.statusDetail, e.lastReviewedSha, e.lastEventAt, e.needsRun, e.lastRunAt, e.lastRunLiranChanges],
             ['reviewed', 'applied from session', 'h1', 0, false, undefined, 1]);
-          assert.deepEqual([e.reviewedAt, e.published], [T, false], 'Apply from session stores reviewedAt too: pending-review until Liran submits');
+          assert.equal(e.published, false, 'Apply from session ends unpublished, like a run');
           assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'new sum');
           assert.match(realIo.readText(path.join(w.record, 'your-comments.log.md'), ''), /Reason: added the number/);
           assert.equal(fs.readdirSync(path.join(w.record, 'backup')).length, 1, 'the draft is backed up first');

@@ -141,8 +141,9 @@ export async function pollOnce(deps) {
         Object.assign(e, { needsRun: true, reasons });
         if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
       }
-      // Display only: Liran submitted a review after the agent's last one, and no draft of his is open.
-      e.published = e.status === 'reviewed' && !pr.myPending && pr.mySubmittedAt > (e.reviewedAt ?? e.lastRunAt ?? Infinity);
+      // Display only: no draft of his is open (a run that adds comments opens one) and he has submitted a review.
+      // ponytail: a re-run that changes only the summary counts as published; time it against the run if that matters.
+      e.published = e.status === 'reviewed' && !pr.myPending && pr.mySubmittedAt != null;
     });
     // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
     // `closed` without `mergeChecked`, so a later poll asks again.
@@ -366,7 +367,7 @@ async function review(e, cfg, deps, run) {
     const liranChanges = await write(e, c, v, deps, me, files.answer);
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
-      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], reviewedAt: deps.now(), published: false,
+      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], published: false,
     };
   }
 }
@@ -759,7 +760,7 @@ async function applyFromSession(deps, key) {
     const liranChanges = await write(e, c, v, deps, me, answerFile);
     io.writeJsonAtomic(answerFile, { block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now(), applied: true });
     Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details].join('; '), lastReviewedSha: c.head,
-      lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], reviewedAt: deps.now(), published: false });
+      lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], published: false });
     return { result: applied(v.plan, summaryBefore) };
   } catch (err) {
     if (!(err instanceof Outcome)) {
