@@ -57,6 +57,20 @@ all), is in git at `2aa4773`: `git show 2aa4773:README.md`.
 
 The startup report and what moved, release by release. Patch numbers are the launcher's.
 
+### Upgrading to 1.37.12
+
+One anchor moved; the report is otherwise the same as on 1.37.11 (frontend 22/23, the
+compaction rows standing down). [#1932](https://github.com/siteboon/claudecodeui/pull/1932)
+refuses a send while the routed session is unresolved, and passes the workspace a
+`routeSessionId` between `selectedSession` and `activeTab`. Patch 2 (18), *session checkout*,
+anchored on the two being adjacent and found no workspace; it now lets props sit between them.
+No check changed.
+
+[#1880](https://github.com/siteboon/claudecodeui/pull/1880) lets plugin UIs archive and delete
+projects and sessions. That is the plugin RPC; the kit's Agent API archive, move and remove
+(`agent-archive-check`) is for API-key callers and stays. npm published 1.37.12 ten minutes after
+the GitHub release, and the first install inside that window got a 404 from the registry.
+
 ### The PR Reviews plugin
 
 New: a tab that drafts pending reviews of other people's PRs on the watched repos

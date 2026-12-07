@@ -5,7 +5,7 @@ launcher that patches the installed package on every start (so an upgrade cannot
 anything), a Cost tab for the LiteLLM proxy behind it, and a few commands around it. One
 command installs it: `./install.sh`.
 
-Written against **CloudCLI 1.37.11** and **Claude Code 2.1.332**. Nothing here forks or vendors
+Written against **CloudCLI 1.37.12** and **Claude Code 2.1.337**. Nothing here forks or vendors
 CloudCLI. What changed between releases, and every piece the kit no longer carries with the
 reason it went, is in [history.md](history.md).
 
@@ -220,7 +220,7 @@ intended site from a coincidence. Minified names are never guessed: each comes f
 says which is which, a name that appears more than once is accepted only when every occurrence
 agrees, and an edit whose names do not resolve is skipped and reported.
 
-**The run says what it did.** On 1.37.11:
+**The run says what it did.** On 1.37.12:
 
 ```
 frontend: 22/23 applied -- sidebar default, model description, ctrl+enter to send, enter steers,

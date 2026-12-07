@@ -1032,8 +1032,10 @@ else:
 # the header under the title says which one. Swapped once, at the top, so no
 # panel can miss it.
 # No session, or one in the main checkout, leaves it on the project as before.
+# 1.37.12 (claudecodeui#1932) puts routeSessionId:n=null before activeTab, so
+# props may sit between the two.
 WS_MAIN = re.compile(r'(function \w+\(\{selectedProject:)(\w+)(,selectedSession:)(\w+)'
-                     r'(,activeTab:\w+,[^)]*\)\{)')
+                     r'(,(?:\w+:\w+(?:=null)?,)*activeTab:\w+,[^)]*\)\{)')
 wm = WS_MAIN.findall(s)
 if '_kitCheckout' in s:
     missing.append('session checkout (already in place)')
