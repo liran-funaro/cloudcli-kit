@@ -113,7 +113,8 @@ export function statusFor(entry, now) {
  */
 
 // Tags each live comment by who last wrote it, comparing with what the agent last posted.
-// posted.json marks Liran's comments (`liran:true`) and body (`bodyLiran`), so ones the agent kept stay his.
+// posted.json marks Liran's comments (`liran:true`), so ones the agent kept stay his. The review body
+// is his alone (the plugin never writes it), so it is passed through untagged.
 export function tagOrigins(live, posted) {
   const was = new Map((posted?.comments ?? []).map((c) => [c.id, c]));
   const now = live?.comments ?? [];
@@ -126,8 +127,6 @@ export function tagOrigins(live, posted) {
   };
   return {
     body: live?.body ?? '',
-    // Liran's only when there is a live body and it is not one the agent wrote.
-    bodyOrigin: live?.body && (live.body !== posted?.body || posted?.bodyLiran) ? 'liran' : 'agent',
     comments: now.map((c) => ({ ...c, origin: origin(c) })),
     deleted: (posted?.comments ?? []).filter((c) => !liveIds.has(c.id)),
   };
@@ -201,12 +200,13 @@ function shapeErrors(d) {
   return errs;
 }
 
-const MOVED_HEADING ='\n\n### Comments on lines no longer in the diff\n';
+const MOVED_HEADING = '### Comments on lines no longer in the diff\n';
 
 /**
  * Checks the agent's block against the draft and turns it into a plan of mutations.
- * `desired` is `{body?, bodyReason?, comments:[{id,body?,reason?} | {path,line,side?,start_line?,start_side?,body}
+ * `desired` is `{body?, comments:[{id,body?,reason?} | {path,line,side?,start_line?,start_side?,body}
  * | {replyTo,body}], removed?:[{id,reason}]}`.
+ * Its `body` is the summary Liran pastes when he submits: `plan.summary`, never written to GitHub.
  */
 export function validateDesired(desired, tagged, threadIds, anchors) {
   const shape = shapeErrors(desired);
@@ -216,7 +216,7 @@ export function validateDesired(desired, tagged, threadIds, anchors) {
   const once = (id) => (seen.has(id) ? (errors.push(`comment ${id} appears more than once in comments/removed`), false) : seen.add(id));
   const byId = new Map(tagged.comments.map((c) => [c.id, c]));
   const kept = new Set();
-  const plan = { body: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [], bodyChange: null };
+  const plan = { summary: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [] };
   const moved = [];
   const hunkOf = (path, side, line) => anchors.get(path)?.[side]?.get(line);
   const change = (c, action, reason, after) =>
@@ -257,12 +257,8 @@ export function validateDesired(desired, tagged, threadIds, anchors) {
   // Omitted agent comments are deleted; omitted liran-* comments are left alone.
   for (const c of tagged.comments) if (c.origin === 'agent' && !kept.has(c.id)) plan.deletes.push(c.id);
 
-  const body = desired.body ?? tagged.body;
-  if (body !== tagged.body && tagged.bodyOrigin === 'liran') {
-    if (nonEmpty(desired.bodyReason)) plan.bodyChange = { reason: desired.bodyReason, before: tagged.body, after: body };
-    else errors.push('changing the review body Liran wrote needs a bodyReason');
-  }
-  plan.body = body + (moved.length ? MOVED_HEADING + moved.map((m) => `- \`${m.path}:${m.line}\`: ${m.body}`).join('\n') : '');
+  plan.summary = [desired.body ?? '', moved.length ? MOVED_HEADING + moved.map((m) => `- \`${m.path}:${m.line}\`: ${m.body}`).join('\n') : '']
+    .filter((x) => x.trim()).join('\n\n');
 
   return errors.length ? { ok: false, errors } : { ok: true, plan, moved };
 }
@@ -272,11 +268,21 @@ const quote = (s) => s.split('\n').map((l) => `> ${l}`).join('\n');
 // What goes in the log: every change to something Liran wrote, with the reason.
 export function changeLogSection(plan, at, runLabel) {
   const items = plan.liranChanges.map((c) => ({ ...c, title: `${c.path}:${c.line} — ${c.action}` }));
-  if (plan.bodyChange) items.push({ ...plan.bodyChange, title: 'review body — edited' });
   if (!items.length) return '';
   const parts = items.map((c) =>
     [`### ${c.title}`, `Reason: ${c.reason}`, 'Before:', quote(c.before), ...(c.after ? ['After:', quote(c.after)] : [])].join('\n'));
   return `## ${at.toISOString()} — ${runLabel}\n\n${parts.join('\n\n')}\n`;
+}
+
+// The one-time release of entries held by the old "update body" bug (GitHub refuses to set the body of a
+// pending review that has none): only the review and threads had landed, so a re-run is safe. `rebuildPosted`
+// has the next run rebuild a missing posted.json from the first backup (see server.mjs).
+export function releaseBodyBug(state) {
+  for (const e of Object.values(state.prs)) {
+    if (e.status !== 'failed' || !/update body"? failed/.test(e.statusDetail ?? '')) continue;
+    Object.assign(e, { statusDetail: 'released after the old "update body" failure; retried on a later poll', needsRun: true, rebuildPosted: true });
+  }
+  return state;
 }
 
 const SECRET_KEY = /TOKEN|KEY|SECRET|PASS|CRED|AUTH|URL|HOST/i;

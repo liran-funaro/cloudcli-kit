@@ -108,21 +108,19 @@ const tests = [
     const t = L.tagOrigins(live, posted);
     assert.deepEqual(t.comments.map((x) => x.origin), ['agent', 'liran-edited', 'liran-added']);
     assert.deepEqual(t.deleted.map((x) => x.id), ['c4']);
-    assert.equal(t.bodyOrigin, 'agent');
-    assert.equal(L.tagOrigins({ ...live, body: 'edited' }, posted).bodyOrigin, 'liran');
+    assert.equal(L.tagOrigins({ ...live, body: 'his' }, posted).body, 'his', 'the live body passes through as information');
+    assert.ok(!('bodyOrigin' in t));
     const n = L.tagOrigins(live, null);
     assert.ok(n.comments.every((x) => x.origin === 'liran-added'));
-    assert.equal(n.bodyOrigin, 'liran');
     const gone = L.tagOrigins(null, posted);
     assert.equal(gone.comments.length, 0);
     assert.equal(gone.deleted.length, 3);
   }],
   ['origins: a comment of Liran\'s that the agent kept stays his', () => {
     const c = (id, body, extra = {}) => ({ id, threadId: 't' + id, path: 'x.go', line: 1, body, ...extra });
-    const posted = { id: 'r', body: 'his body', bodyLiran: true, comments: [c('c1', 'his', { liran: true }), c('c2', 'mine'), c('c3', 'his gone', { liran: true })] };
+    const posted = { id: 'r', body: 'his body', comments: [c('c1', 'his', { liran: true }), c('c2', 'mine'), c('c3', 'his gone', { liran: true })] };
     const t = L.tagOrigins({ id: 'r', body: 'his body', comments: [c('c1', 'his'), c('c2', 'mine')] }, posted);
     assert.deepEqual(t.comments.map((x) => x.origin), ['liran-added', 'agent']);
-    assert.equal(t.bodyOrigin, 'liran');
     assert.deepEqual(t.deleted.map((x) => x.id), ['c3']);
   }],
   ['last json fence wins', () => {
@@ -134,15 +132,29 @@ const tests = [
     const text = 'intro\n```json\n{"body":"fix:\\n```suggestion\\nfoo\\n```\\ndone"}\n```\ntrailing';
     assert.equal(L.extractReviewBlock(text).body, 'fix:\n```suggestion\nfoo\n```\ndone');
   }],
-  ['first run: no draft, agent sets the body', () => {
-    const t = L.tagOrigins(null, null);
-    assert.equal(t.bodyOrigin, 'agent');
-    const r = L.validateDesired({ body: 'hello', comments: [] }, t, new Set(), new Map());
+  ['the agent\'s body is the summary, whatever the live body', () => {
+    const r = L.validateDesired({ body: 'hello', comments: [] }, L.tagOrigins(null, null), new Set(), new Map());
     assert.equal(r.ok, true);
-    assert.equal(r.plan.bodyChange, null);
-    assert.equal(r.plan.body, 'hello');
-    assert.equal(L.tagOrigins(null, { id: 'r', body: 'B', comments: [] }).bodyOrigin, 'agent');
-    assert.equal(L.tagOrigins({ id: 'r', body: '', comments: [] }, { id: 'r', body: 'B', comments: [] }).bodyOrigin, 'agent');
+    assert.equal(r.plan.summary, 'hello');
+    assert.ok(!('body' in r.plan) && !('bodyChange' in r.plan));
+    const his = L.tagOrigins({ id: 'r', body: 'his body', comments: [] }, null);
+    assert.equal(L.validateDesired({ body: 'mine', comments: [] }, his, new Set(), new Map()).plan.summary, 'mine', 'no bodyReason needed');
+    assert.equal(L.validateDesired({ comments: [] }, his, new Set(), new Map()).plan.summary, '', 'his body is never copied in');
+  }],
+  ['release of the old "update body" holds', () => {
+    const s = L.releaseBodyBug({ repos: {}, prs: {
+      a: { status: 'failed', needsRun: false, statusDetail: 'partial write — backup at /x; "update body" failed after 1 change(s) landed. Check the draft' },
+      b: { status: 'failed', statusDetail: 'write failed, nothing written (retried on a later poll): update body failed after 0 successful mutation(s): gh: x' },
+      c: { status: 'failed', statusDetail: 'partial write — backup at /x; "delete d1" failed after 1 change(s) landed.' },
+      d: { status: 'failed', statusDetail: 'agent call failed (401)' },
+    } });
+    for (const k of ['a', 'b']) {
+      assert.deepEqual([s.prs[k].status, s.prs[k].needsRun, s.prs[k].rebuildPosted], ['failed', true, true], k);
+      assert.doesNotMatch(s.prs[k].statusDetail, /^partial write|update body"? failed/, k);
+    }
+    assert.match(s.prs.c.statusDetail, /^partial write/);
+    assert.equal(s.prs.c.rebuildPosted, undefined);
+    assert.equal(s.prs.d.rebuildPosted, undefined);
   }],
   ['diff anchors on odd diffs', () => {
     const patch = [
@@ -170,7 +182,7 @@ const tests = [
   ...(() => {
     const c = (id, body, extra = {}) => ({ id, threadId: 't' + id, path: 'x.go', line: 5, side: 'RIGHT', startLine: null, startSide: null, originalLine: 5, body, ...extra });
     const tagged = (over = {}) => ({
-      body: 'review', bodyOrigin: 'agent', deleted: [],
+      body: 'review', deleted: [],
       comments: [c('c1', 'mine', { origin: 'agent' }), c('c2', 'edited by L', { origin: 'liran-edited' }), c('c3', 'added by L', { origin: 'liran-added' }), c('c5', 'old', { origin: 'liran-added', line: null, originalLine: 12 })],
       ...over,
     });
@@ -241,13 +253,13 @@ const tests = [
         assert.deepEqual(r.plan.edits, []);
         assert.deepEqual(r.plan.liranChanges, []);
       }],
-      ['new thread: anchored, or moved to body', () => {
+      ['new thread: anchored, or moved to the summary', () => {
         const ok = v({ comments: [{ path: 'x.go', line: 7, start_line: 5, body: 'span' }] });
         assert.deepEqual(ok.plan.threads, [{ path: 'x.go', line: 7, side: 'RIGHT', startLine: 5, startSide: 'RIGHT', body: 'span' }]);
         const r = v({ comments: [{ path: 'x.go', line: 99, side: 'RIGHT', body: 'late' }] });
         assert.equal(r.ok, true);
-        assert.match(r.plan.body, /Comments on lines no longer in the diff/);
-        assert.match(r.plan.body, /`x\.go:99`/);
+        assert.match(r.plan.summary, /^### Comments on lines no longer in the diff\n- `x\.go:99`: late$/);
+        assert.match(v({ body: 'sum', comments: [{ path: 'x.go', line: 99, body: 'late' }] }).plan.summary, /^sum\n\n### Comments on lines/);
         assert.equal(r.moved.length, 1);
         assert.deepEqual(r.plan.threads, []);
         assert.equal(v({ comments: [{ path: 'y.go', line: 1, body: 's' }] }).moved.length, 1);
@@ -268,22 +280,12 @@ const tests = [
         assert.deepEqual([one({ line: 20, start_line: 7 }).line, one({ line: 20, start_line: 7 }).side], [20, 'RIGHT']);
         assert.deepEqual([one({ line: 7, start_line: 6, start_side: 'RIGHT' }).startLine, one({ line: 7, start_line: 6 }).startSide], [6, 'RIGHT']);
       }],
-      ['review body edit by liran needs bodyReason', () => {
-        const t = tagged({ bodyOrigin: 'liran' });
-        assert.equal(v({ body: 'new body', comments: [] }, t).ok, false);
-        const r = v({ body: 'new body', bodyReason: 'stale', comments: [] }, t);
-        assert.deepEqual(r.plan.bodyChange, { reason: 'stale', before: 'review', after: 'new body' });
-        assert.equal(v({ body: 'review', comments: [] }, t).plan.bodyChange, null);
-        assert.equal(v({ comments: [] }, t).plan.body, 'review');
-        assert.equal(v({ body: 'new body', comments: [] }).plan.bodyChange, null);
-      }],
       ['change log', () => {
         const plan = {
           liranChanges: [
             { id: 'c2', path: 'x.go', line: 5, action: 'edited', reason: 'typo fix', before: 'a', after: 'b' },
             { id: 'c3', path: 'y.go', line: 9, action: 'removed', reason: 'addressed in abc', before: 'c', after: '' },
           ],
-          bodyChange: null,
         };
         const s = L.changeLogSection(plan, new Date('2026-12-06T03:00:00Z'), 'run 2');
         assert.match(s, /^## 2026-12-06T03:00:00\.000Z — run 2/);
@@ -292,7 +294,7 @@ const tests = [
         assert.match(s, /Reason: typo fix/);
         assert.match(s, /Reason: addressed in abc/);
         assert.match(s, /Before:\n> a/);
-        assert.equal(L.changeLogSection({ liranChanges: [], bodyChange: null }, new Date(), 'x'), '');
+        assert.equal(L.changeLogSection({ liranChanges: [] }, new Date(), 'x'), '');
       }],
     ];
   })(),
@@ -331,10 +333,10 @@ if (domAt >= 0) {
     prs: [
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
-        imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933' },
+        imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}` },
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
-        earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7' },
+        earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
     ],
   };
   const calls = [];
@@ -367,8 +369,32 @@ if (domAt >= 0) {
   assert.ok(btn, '2 of your comments changed');
   btn.click();
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(shadow.querySelector('pre').textContent, 'log line <b>1</b>', 'log opens in a pre panel');
+  assert.equal(shadow.querySelector('pre.log').textContent, 'log line <b>1</b>', 'log opens in a pre panel');
   assert.ok(calls.includes('log?key=Chaguar%2Fcommitter%23933'));
+  const buttons = (r, t) => [...r.querySelectorAll('button')].filter((b) => b.textContent === t);
+  assert.equal(buttons(rows[1], 'Summary').length, 0, 'no Summary control without a summary');
+  buttons(rows[0], 'Summary')[0].click();
+  const panel = rows[0].querySelector('.summary');
+  const box = panel.querySelector('textarea');
+  assert.equal(box.value, `Looks good.\n${evil}`, 'the summary is shown as text');
+  assert.equal(shadow.querySelectorAll('img').length, 0, 'the summary is not parsed as HTML');
+  assert.match(panel.textContent, /Finish your review/, 'the panel says where to paste it');
+  const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const copied = [];
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (t) => { copied.push(t); } } } });
+  buttons(panel, 'Copy')[0].click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(copied, [`Looks good.\n${evil}`], 'Copy writes the summary to the clipboard');
+  assert.equal(panel.querySelector('button').textContent, 'Copied');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} }); // no clipboard: the text is selected instead
+  panel.querySelector('button').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual([box.selectionStart, box.selectionEnd], [0, box.value.length], 'without a clipboard the summary is selected');
+  assert.match(panel.querySelector('button').textContent, /by hand/);
+  if (nav) Object.defineProperty(globalThis, 'navigator', nav);
+  buttons(rows[0], 'Summary')[0].click();
+  assert.equal(rows[0].querySelector('.summary'), null, 'Summary toggles the panel closed');
+  assert.ok(rows[0].querySelector('pre.log'), 'the log panel stays open');
   assert.equal(intervals.size, 1, 'one refresh timer while mounted');
   tab.unmount(c);
   assert.equal(intervals.size, 0, 'refresh timer cleared in unmount');
@@ -500,6 +526,8 @@ for (const [name, fn] of tests) {
     };
   };
   const K = `${REPO}#1`;
+  const AUTO_SETTINGS = '{"permissions":{"deny":["Read(~/.ssh/**)","Read(~/.config/**)","Read(~/.claude/**)","Read(~/.claude-code-ui/**)","Read(~/.cloudcli/**)","AskUserQuestion","ExitPlanMode","Bash(gh:*)",'
+    + '"Read(~/.local/share/cloudcli-pr-review/**)","Edit(~/.local/share/cloudcli-pr-review/**)","Write(~/.local/share/cloudcli-pr-review/**)"]}}';
   // An imported PR whose matching session lives in its own folder, `<clone>.sdlr`.
   const setup = (folderSettings, replies) => {
     const w = world({ entries: entry({ importable: true, status: 'new', reasons: ['new'] }), replies });
@@ -565,9 +593,10 @@ for (const [name, fn] of tests) {
       assert.ok(!fs.existsSync(path.join(w.wt, '.pr-review', 'posted.json')));
       const posted = JSON.parse(fs.readFileSync(path.join(w.record, 'posted.json'), 'utf8'));
       assert.equal(posted.comments[0].liran, true);
-      assert.equal(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8').trim(),
-        '{"permissions":{"deny":["Read(~/.ssh/**)","Read(~/.config/**)","Read(~/.claude/**)","Read(~/.claude-code-ui/**)","Read(~/.cloudcli/**)","AskUserQuestion","ExitPlanMode","Bash(gh:*)",'
-        + '"Read(~/.local/share/cloudcli-pr-review/**)","Edit(~/.local/share/cloudcli-pr-review/**)","Write(~/.local/share/cloudcli-pr-review/**)"]}}');
+      assert.ok(!('bodyLiran' in posted));
+      assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'review', 'the summary is in the record dir');
+      assert.equal(S.statusJson(w.deps).prs[0].summary, 'review', '/status carries it');
+      assert.equal(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8').trim(), AUTO_SETTINGS);
       assert.deepEqual(w.calls.ensureExclude, [['.pr-review*/', '.claude/settings.local.json']]);
       const prMd = fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8');
       assert.match(prMd, /This run may build and run tests: yes/);
@@ -641,6 +670,7 @@ for (const [name, fn] of tests) {
         assert.equal(w.calls.applyPlan, undefined, secret);
         assert.deepEqual([w.pr1().status, w.pr1().statusDetail], ['failed', `secret in review (value of ${name})`]);
         assert.ok(!JSON.stringify(w.state()).includes(secret), 'the value is not stored');
+        assert.ok(!fs.existsSync(path.join(w.record, 'summary.md')), 'a summary with a secret is not saved');
       }
     }],
     ['run: a plain word under a non-secret env key is not a secret', async () => {
@@ -655,12 +685,34 @@ for (const [name, fn] of tests) {
     }],
     ['run: draft changed during run → one retry, then fail', async () => {
       let i = 0;
-      const w = world({ replies: [block({ comments: [] }), block({ comments: [] })], io: { pendingReview: async () => ({ id: 'R', body: 'v' + i++, comments: [] }) } });
+      const w = world({ replies: [block({ comments: [] }), block({ comments: [] })],
+        io: { pendingReview: async () => ({ id: 'R', body: '', comments: [{ id: 'c1', threadId: 't1', path: 'a.go', line: 3, body: 'v' + i++ }] }) } });
       await S.runOne(K, w.deps);
       assert.equal(w.calls.applyPlan, undefined);
       assert.equal(w.calls.runAgent.length, 2);
       assert.match(w.calls.runAgent[1].message, /changed: Liran edited the pending draft during your run/);
       assert.deepEqual([w.pr1().status, w.pr1().statusDetail], ['failed', 'draft changed during run']);
+    }],
+    ['run: a change to the review body alone is not a draft change', async () => {
+      let i = 0;
+      const w = world({ io: { pendingReview: async () => ({ id: 'R', body: 'his v' + i++, comments: [] }) } });
+      await S.runOne(K, w.deps);
+      assert.deepEqual([w.pr1().status, w.calls.runAgent.length], ['reviewed', 1]);
+    }],
+    ['run: a read-only PR\'s worktree denies the tools that would ask, and an auto one gets the auto list back', async () => {
+      let association = 'FIRST_TIME_CONTRIBUTOR';
+      const w = world({ replies: [block({ comments: [] }), block({ comments: [] })], io: { listOpenPRs: async () => [mkPr(1, { association })] } });
+      const file = path.join(w.wt, '.claude', 'settings.local.json');
+      await S.runOne(K, w.deps);
+      assert.equal(w.calls.runAgent[0].mode, 'default');
+      const deny = JSON.parse(fs.readFileSync(file, 'utf8')).permissions.deny;
+      assert.deepEqual(deny, [...JSON.parse(AUTO_SETTINGS).permissions.deny, 'Bash', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'NotebookEdit']);
+      assert.ok(!deny.some((r) => /^(Read|Grep|Glob)$/.test(r)), 'Read, Grep and Glob stay');
+      association = 'MEMBER';
+      w.deps.state.prs[K].needsRun = true;
+      await S.runOne(K, w.deps);
+      assert.equal(w.calls.runAgent[1].mode, 'auto');
+      assert.equal(fs.readFileSync(file, 'utf8').trim(), AUTO_SETTINGS, 'rewritten when the mode changes');
     }],
     ...(() => {
       // Liran's c2 edited and c3 removed; the real applyPlan with a GraphQL fake that fails on mutation `failAt`.
@@ -691,17 +743,23 @@ for (const [name, fn] of tests) {
         return { w, sent, log, e: w.pr1() };
       };
       return [
-        ['write order: additive first, deletes last, an unchanged body is not rewritten', async () => {
+        ['write order: additive first, deletes last, and the review body is never written', async () => {
           const sent = [];
-          const send = async (query, { input }) => { sent.push(/mutation\(\$input:(\w+)Input/.exec(query)[1]); return { addPullRequestReview: { pullRequestReview: { id: 'R9' } } }; };
-          const plan = { body: 'b2', deletes: ['d1'], edits: [{ id: 'e1', body: 'x' }], replies: [{ threadId: 't1', body: 'r' }],
+          const inputs = [];
+          const send = async (query, { input }) => { sent.push(/mutation\(\$input:(\w+)Input/.exec(query)[1]); inputs.push(input); return { addPullRequestReview: { pullRequestReview: { id: 'R9' } } }; };
+          const plan = { summary: 'b2', deletes: ['d1'], edits: [{ id: 'e1', body: 'x' }], replies: [{ threadId: 't1', body: 'r' }],
             threads: [{ path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, body: 'n' }] };
           assert.equal(await realIo.applyPlan({ prNodeId: 'P', reviewId: null, headSha: 'h', plan, send }), 'R9');
           assert.deepEqual(sent, ['AddPullRequestReview', 'AddPullRequestReviewThread', 'AddPullRequestReviewThreadReply',
-            'UpdatePullRequestReviewComment', 'UpdatePullRequestReview', 'DeletePullRequestReviewComment']);
+            'UpdatePullRequestReviewComment', 'DeletePullRequestReviewComment']);
+          assert.ok(!('body' in inputs[0]), 'the review is created with no body');
+          assert.ok(!JSON.stringify(inputs).includes('b2'), 'the summary is not sent');
           sent.length = 0;
-          await realIo.applyPlan({ prNodeId: 'P', reviewId: 'R', headSha: 'h', plan: { ...plan, threads: [], replies: [] }, currentBody: 'b2', send });
+          await realIo.applyPlan({ prNodeId: 'P', reviewId: 'R', headSha: 'h', plan: { ...plan, threads: [], replies: [] }, send });
           assert.deepEqual(sent, ['UpdatePullRequestReviewComment', 'DeletePullRequestReviewComment']);
+          sent.length = 0;
+          assert.equal(await realIo.applyPlan({ prNodeId: 'P', reviewId: null, headSha: 'h', plan: { ...plan, threads: [], replies: [], edits: [], deletes: [] }, send }), null);
+          assert.deepEqual(sent, [], 'no empty pending review is created');
           const { sent: s2, e } = await partial(0);
           assert.equal(e.status, 'reviewed');
           assert.deepEqual(s2, ['UpdatePullRequestReviewComment', 'DeletePullRequestReviewComment']);
@@ -726,6 +784,59 @@ for (const [name, fn] of tests) {
           assert.doesNotMatch(e.statusDetail, /^partial write/);
           assert.equal(log, '');
           assert.equal(e.needsRun, true);
+        }],
+      ];
+    })(),
+    ...(() => {
+      // A fake GraphQL that lands each new thread in `live` (as GitHub would) and fails every other mutation while `fail` is set.
+      const thread = (id, extra = {}) => ({ id, threadId: 't' + id, path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, body: 'b', ...extra });
+      const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
+      const fake = (live, replies, over = {}) => {
+        const g = { fail: true, plans: [] };
+        const send = async (query, { input }) => {
+          if (/AddPullRequestReviewThreadInput/.test(query)) { live.comments.push(thread('n' + live.comments.length, { body: input.body })); return {}; }
+          if (g.fail) throw new Error('gh: HTTP 502');
+          return {};
+        };
+        const w = world({ replies, ...over, io: { diff: async () => patch, pendingReview: async () => structuredClone(live), applyPlan: (a) => { g.plans.push(a.plan); return realIo.applyPlan({ ...a, send }); } } });
+        return { w, g };
+      };
+      const quiet = async (f) => { const l = console.error; console.error = () => {}; try { await f(); } finally { console.error = l; } };
+      const origins = (w) => Object.fromEntries(JSON.parse(fs.readFileSync(path.join(w.ctx, 'pending-review.json'), 'utf8')).comments.map((x) => [x.id, x.origin]));
+      return [
+        ['partial write: the agent\'s thread that landed is still the agent\'s on the next run', async () => {
+          const live = { id: 'R', body: '', comments: [thread('c2', { body: 'his' })] };
+          const { w, g } = fake(live, [
+            block({ body: 's', comments: [{ id: 'c2', body: 'his, sharper', reason: 'r' }, { path: 'a.go', line: 2, body: 'new point' }] }),
+            block({ body: 's', comments: [{ id: 'c2' }, { id: 'n1' }] }),
+          ]);
+          await quiet(() => S.runOne(K, w.deps));
+          assert.match(w.pr1().statusDetail, /^partial write — .*"edit c2" failed after 1 change/);
+          g.fail = false;
+          await S.runOne(K, w.deps);
+          assert.deepEqual(origins(w), { c2: 'liran-added', n1: 'agent' });
+          assert.equal(w.pr1().status, 'reviewed');
+        }],
+        ['an entry held by the old "update body" bug is released, and its posted.json rebuilt from the first backup', async () => {
+          // #932's shape: a first run created the review and n1, then a second run backed up that draft and failed.
+          const live = { id: 'R', body: '', comments: [thread('c1', { body: 'his' }), thread('n1')] };
+          const { w, g } = fake(live, [block({ body: 's', comments: [{ id: 'n1' }] })], {
+            entries: entry({ status: 'failed', needsRun: true, statusDetail: 'write failed, nothing written (retried on a later poll): update body failed after 0 successful mutation(s): gh: x' }),
+          });
+          fs.mkdirSync(path.join(w.record, 'backup'), { recursive: true });
+          fs.writeFileSync(path.join(w.record, 'backup', '2026-12-07T07-35-57.806Z.json'), JSON.stringify({ id: 'R', body: '', comments: [thread('c1', { body: 'his' })] }));
+          fs.writeFileSync(path.join(w.record, 'backup', '2026-12-07T07-36-57.319Z.json'), JSON.stringify(live));
+          await S.runOne(K, w.deps);
+          assert.deepEqual(origins(w), { c1: 'liran-added', n1: 'agent' });
+          assert.deepEqual(g.plans[0].deletes, [], 'his c1 is kept although the agent left it out');
+          assert.deepEqual([w.pr1().status, w.pr1().rebuildPosted], ['reviewed', undefined]);
+          assert.equal(JSON.parse(fs.readFileSync(path.join(w.record, 'posted.json'), 'utf8')).comments.find((x) => x.id === 'c1').liran, true);
+          // A partial-write hold for this bug no longer holds: its detail is not "partial write".
+          const h = world({ entries: entry({ status: 'failed', needsRun: false,
+            statusDetail: 'partial write — backup at /x; "update body" failed after 1 change(s) landed. Check the draft, then re-run' }) });
+          await S.pollOnce(h.deps);
+          assert.deepEqual([h.pr1().status, h.pr1().needsRun], ['failed', true]);
+          assert.doesNotMatch(h.pr1().statusDetail, /^partial write/);
         }],
       ];
     })(),
@@ -836,7 +947,7 @@ for (const [name, fn] of tests) {
       assert.deepEqual([e.lastReviewedSha, e.lastRunAt, e.needsRun], ['h1', T, false]);
       const posted = JSON.parse(fs.readFileSync(path.join(w.record, 'posted.json'), 'utf8'));
       assert.deepEqual(posted.comments.map((x) => [x.id, x.liran]), [['c1', true]]);
-      assert.equal(posted.body, 'review');
+      assert.equal(posted.body, '', 'the live body, not the summary');
     }],
     ['run: a shifted line in the re-read draft is not a change', async () => {
       let line = 3;

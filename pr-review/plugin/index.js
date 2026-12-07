@@ -20,7 +20,10 @@ const CSS = `
   .tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border, #262a31); font-size: 11px; }
   a { color: inherit; text-decoration: underline; }
   button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
-  pre { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; overflow: auto; max-height: 320px;
+  .summary .hint { margin-top: 6px; }
+  .summary button { margin-top: 4px; }
+  .summary textarea { box-sizing: border-box; width: 100%; height: 240px; resize: vertical; color: inherit; border: 0; }
+  pre, .summary textarea { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; overflow: auto; max-height: 320px;
     background: var(--muted, rgba(127,127,127,.12)); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; white-space: pre-wrap; }
 `;
 
@@ -49,15 +52,44 @@ function build(root, host) {
   const wrap = el('div', { class: 'wrap' });
   shadow.append(el('style', { text: CSS }), wrap);
   const openLogs = new Map(); // key -> log text, so a refresh keeps panels open
+  const openSummaries = new Set();
 
   function showLog(key, tr, text) {
-    tr.querySelector('pre')?.remove();
-    tr.children[1].append(el('pre', { text: text || '(empty)' }));
+    tr.querySelector('pre.log')?.remove();
+    tr.children[1].append(el('pre', { class: 'log', text: text || '(empty)' }));
     openLogs.set(key, text);
   }
 
+  // The summary never goes to GitHub (it would be dropped on submit): Liran copies it into "Finish your review".
+  function showSummary(tr, text) {
+    const box = el('textarea', { readonly: '', text }); // a textarea, so it can be selected inside the shadow root
+    const copy = el('button', { class: 'link', type: 'button', text: 'Copy' });
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copy.textContent = 'Copied';
+      } catch {
+        box.select(); // no clipboard (or refused): select it for a manual copy
+        copy.textContent = 'Selected: copy it by hand';
+      }
+    });
+    tr.children[1].append(el('div', { class: 'summary' },
+      el('div', { class: 'sub hint', text: 'Paste this into "Finish your review" on GitHub when you submit.' }), box, copy));
+  }
+
+  function toggleSummary(p, tr) {
+    const open = tr.querySelector('.summary');
+    if (open) {
+      open.remove();
+      openSummaries.delete(p.key);
+    } else {
+      showSummary(tr, p.summary);
+      openSummaries.add(p.key);
+    }
+  }
+
   async function toggleLog(key, tr) {
-    const open = tr.querySelector('pre');
+    const open = tr.querySelector('pre.log');
     if (open) {
       open.remove();
       openLogs.delete(key);
@@ -85,6 +117,11 @@ function build(root, host) {
     if (p.sessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.sessionId)}`, text: 'Open session' }));
     if (p.earlierSessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.earlierSessionId)}`, text: 'Earlier session' }));
     const tr = el('tr', {}, el('td', { class: 'status', text: p.status }), main);
+    if (p.summary) {
+      const b = el('button', { class: 'link', type: 'button', text: 'Summary' });
+      b.addEventListener('click', () => toggleSummary(p, tr));
+      links.push(b);
+    }
     if (p.liranChanges > 0) {
       const b = el('button', { class: 'link', type: 'button', text: `${p.liranChanges} of your comments changed` });
       b.addEventListener('click', () => toggleLog(p.key, tr));
@@ -93,6 +130,7 @@ function build(root, host) {
     const bar = el('div', { class: 'sub' });
     links.forEach((l, i) => bar.append(i ? ' · ' : '', l));
     main.append(bar);
+    if (p.summary && openSummaries.has(p.key)) showSummary(tr, p.summary);
     if (openLogs.has(p.key)) showLog(p.key, tr, openLogs.get(p.key));
     return tr;
   }

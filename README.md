@@ -748,10 +748,17 @@ unattended job, an explicit ask), not every mention of Slack.
 A plugin tab that reviews other people's open PRs on the repos you watch, so a pending review is
 waiting for you in the morning. It polls GitHub, and for each PR that is new or has changed it
 makes a worktree at the PR head, opens a CloudCLI session in it, and has the agent write a draft.
-The plugin then puts that draft on GitHub as a **pending** review, visible only to you. It never
-submits one. Open the session from the tab to talk to the agent, edit the draft in GitHub as you
-like, and submit it yourself. Your edits are kept: the plugin tells yours from the agent's and
+The plugin then puts that draft's comments on GitHub as a **pending** review, visible only to you.
+It never submits one. Open the session from the tab to talk to the agent, edit the draft in GitHub
+as you like, and submit it yourself. Your edits are kept: the plugin tells yours from the agent's and
 merges on the next run.
+
+The review summary stays out of GitHub. GitHub won't set the body of a pending review that has none,
+and drops an API-set body on submit (community discussions #188646, #213043, #213044), so the
+plugin never writes the review body; a body you started by hand is left as it is. The agent's
+summary is kept in the plugin's record instead: the tab's **Summary** opens it, with a **Copy**
+button, for you to paste into "Finish your review" when you submit. Comments on lines that are no
+longer in the diff go into the summary.
 
 Config is `~/.config/cloudcli/pr-review.json` (mode 600, read again on every poll). `install.sh`
 seeds it once and never overwrites it:
@@ -772,7 +779,10 @@ The PR is untrusted input, so:
 
 - **Auto mode only for trusted authors.** A PR whose `author_association` is in
   `trustedAssociations` runs in `auto` (it can build and test); any other runs in `default`, where
-  only reads and your own allow rules run, and anything that would ask is denied.
+  only reads and your own allow rules run. The worktree's `.claude/settings.local.json` then also
+  denies `Bash`, `WebFetch`, `WebSearch`, `Edit`, `Write` and `NotebookEdit`, so they fail at once
+  instead of waiting on an approval nobody gives. If you continue a read-only session yourself,
+  `Bash` stays denied in that worktree until you edit its `.claude/settings.local.json`.
 - **A PR that touches `.claude` or `.mcp.json` is skipped**, whoever wrote it, because its
   hooks would run in the session. The check reads the commit checked out in the worktree, before
   the plugin writes anything there.
@@ -781,7 +791,7 @@ The PR is untrusted input, so:
   skills, which the prompt asks it to use, end by posting with `gh`), and nothing is ever
   submitted.
 - **A secret scan before every write.** The API key and the `gh` token must not appear in the
-  draft, nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
+  draft or the summary (you will paste it), nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
   whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8
   characters or more). A hit fails the run as `secret in review (value of <KEY>)`.
 - **The plugin's record of the draft is outside the agent's reach**, in

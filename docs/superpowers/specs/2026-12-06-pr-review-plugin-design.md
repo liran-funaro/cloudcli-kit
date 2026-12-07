@@ -103,12 +103,19 @@ keep working in it.
     key gives no way to abort. Only the session's tab can stop it.
 - **Pending reviews.** GitHub allows one pending review per user per PR. The
   GraphQL API can create a pending review (`addPullRequestReview` with no
-  `event`), edit its body, and add, edit or delete its comments in place:
+  `event`), and add, edit or delete its comments in place:
   `addPullRequestReviewThread`, `updatePullRequestReviewComment` and
   `deletePullRequestReviewComment`. It can also add a pending **reply** to an
   existing thread (`addPullRequestReviewThreadReply` with
   `pullRequestReviewId`). The REST replies endpoint publishes immediately, so
   the plugin never uses it.
+- **The body of a pending review can't be relied on.** `updatePullRequestReview`
+  refuses to set the body of a pending review whose body is empty ("Could not
+  edit a review with a missing body"), and a body set through the API isn't
+  shown in the "Finish your review" box and is erased on submit (GitHub
+  community discussions #188646, #213043, #213044). So the plugin never writes
+  the review body (Liran's call, option B): the agent's summary stays in the
+  plugin's record, and the tab offers it for Liran to paste when he submits.
 - **Who writes the PRs.** Each PR's `author_association` says who wrote it.
   Today 17 open PRs are by `MEMBER`s and 2 by `FIRST_TIME_CONTRIBUTOR`s.
 - **Existing sessions.** CloudCLI's database at `~/.cloudcli/auth.db`
@@ -205,11 +212,16 @@ is missing, the tab says how to fix it and nothing runs.
     the agent's.
   - `your-comments.log.md`: the log of every change the agent made to one of
     Liran's comments (below). The tab's `/log` reads it from here.
+  - `summary.md`: the agent's summary from the last run (its `body`),
+    replaced each run. `/status` carries it to the tab.
   - `backup/`: the live draft as it was just before each write, named by
     timestamp.
 - **`.claude/settings.local.json` in each worktree,** written by the plugin
-  (and excluded the same way, if the repo doesn't already ignore it). It only
-  denies access to secret locations and the record dir (Safety rule 4).
+  (and excluded the same way, if the repo doesn't already ignore it). It
+  denies access to secret locations and the record dir (Safety rule 4), and
+  in `default` mode also every tool that would ask (rule 1). Its content
+  depends on the mode, and it is rewritten when it differs, so a PR whose
+  mode changes gets the right file.
 - **Plugin state:** `~/.local/share/cloudcli-pr-review/state.json`, one entry
   per PR (below). Write it atomically (temp file, then rename).
 - **Imported sessions** keep their own folder (see Import). Their `context/`
@@ -229,11 +241,16 @@ PR's files are the session's project files.
      **`auto`** mode: it can build, test and benchmark, and the classifier
      blocks risky actions (pushing, submitting, exfiltration).
    - Any other PR runs in **`default`** mode with `unattended:true`. `Read`,
-     `Grep` and `Glob` run. Anything else asks, nobody answers, and it is
-     denied after 55 s. The prompt tells the agent it can't run code in this
-     PR, so it doesn't spend those 55 s trying.
+     `Grep` and `Glob` run. The worktree's `.claude/settings.local.json`
+     also denies `Bash`, `WebFetch`, `WebSearch`, `Edit`, `Write` and
+     `NotebookEdit`, so they fail at once: otherwise each would ask, nobody
+     would answer, and the run would hang until the approval timed out.
+     Anything else that asks is denied after 55 s. The prompt tells the agent
+     it can't run code in this PR, so it doesn't try.
    - Either way, once Liran opens the session and chats, his turns use his
-     own mode.
+     own mode. In a read-only worktree the deny file still applies to him:
+     `Bash` and the rest stay denied there until he edits
+     `.claude/settings.local.json`.
 2. **A PR that changes Claude's own configuration is not run automatically,
    whoever wrote it.** Before each run, right after the worktree is created
    or moved and **before the plugin writes anything into it**, the plugin
@@ -298,8 +315,8 @@ PR's files are the session's project files.
 > - With the patch, `/api/agent` accepts `permissionMode:"auto"`, the run
 >   really is in auto mode (the classifier approves a `go test`, and blocks a
 >   `git push`), and the session afterwards opens in auto mode for Liran.
-> - In `default` mode, an unanswered `Bash` approval is denied and the
->   settings.local.json denies apply.
+> - In `default` mode, the settings.local.json denies apply: `Bash` fails at
+>   once instead of asking.
 > - Imported sessions: whether `Read` of the context files needs an approval.
 >   They sit in the session's own folder, so it shouldn't.
 
@@ -381,8 +398,8 @@ a new session in a new worktree, and import never runs again for that repo.
      thread (with its GraphQL thread id), with authors and timestamps. Items
      after `lastEventAt` are marked **new**.
    - `pending-review.json`: the current pending draft, read fresh from GitHub,
-     with the review body and each comment's id, path, line, side, start
-     line, body and thread id. Each comment is tagged with its origin by
+     with the review body (Liran's: shown for information, never changed) and
+     each comment's id, path, line, side, start line, body and thread id. Each comment is tagged with its origin by
      comparing against `posted.json`:
      - `agent`: unchanged since the plugin posted it;
      - `liran-edited`: the plugin posted it and he changed the body;
@@ -413,7 +430,7 @@ a new session in a new worktree, and import never runs again for that repo.
 3. **Parse.** The agent's last assistant message must end with one fenced
    `json` block describing the **whole desired draft**:
    ```json
-   {"body": "...", "bodyReason": "...",
+   {"body": "...",
     "comments": [
       {"id": "<existing comment id>", "body": "...", "reason": "..."},
       {"path": "...", "line": 42, "side": "RIGHT",
@@ -434,9 +451,10 @@ a new session in a new worktree, and import never runs again for that repo.
    - **A `liran-*` comment is deleted only if `removed` lists it with a
      reason.** If one is left out without that, it is kept unchanged. That's
      the safe default.
-   - The review body follows the same rule. If his edits to it are changed,
-     `bodyReason` is required, and the change goes in the log under "review
-     body".
+   - `body` is the summary: the text Liran pastes into "Finish your review"
+     when he submits, written as his submit text. It is saved as
+     `summary.md` in the record dir, never written to GitHub, and replaced on
+     each run.
 
    If the block doesn't parse or validate: write nothing, leave the draft as
    it is, and mark `failed: bad output`. Validation means ids must exist in
@@ -444,28 +462,42 @@ a new session in a new worktree, and import never runs again for that repo.
    current diff, and every required `reason` must be present. Once per run,
    the plugin may resume the session with "your reply had no valid review
    block; reply with only the block", and then it gives up. Positions that
-   don't anchor are not a failure: those comments move into the body under
+   don't anchor are not a failure: those comments move into the summary under
    "Comments on lines no longer in the diff", with path:line.
 4. **Write the draft (GraphQL, in place).**
-   1. Re-read the live draft. If it changed since step 1 (Liran edited it
-      during the run), go back to step 1 for this PR once, with the session
+   1. Re-read the live draft. If its comments changed since step 1 (Liran
+      edited them during the run; the review body is his and doesn't
+      count), go back to step 1 for this PR once, with the session
       resumed. If it changes again, mark `failed: draft changed during run`.
-   2. Run the secret scan (Safety rule 4), then save the live draft to
-      `backup/`.
-   3. If there is no pending review, create one with `addPullRequestReview`
-      (no `event`), using the head commit. Then, additive first and
-      destructive last: add the new threads, add the replies, edit the
-      changed comments, set the body (only if it changed), and delete the
-      removed comments.
+   2. Run the secret scan (Safety rule 4) over the comments and the summary
+      (Liran will paste it), then save the live draft to `backup/` and the
+      summary to `summary.md`.
+   3. If there is no pending review and there are new threads or replies,
+      create one with `addPullRequestReview` (no `event`, no body), using the
+      head commit. Then, additive first and destructive last: add the new
+      threads, add the replies, edit the changed comments, and delete the
+      removed comments. The review body is never written; a body Liran
+      started by hand stays as it is.
    4. If a mutation fails, stop there. If nothing had landed, it is a plain
       failure, retried on a later poll. Otherwise mark
       `failed: partial write — backup at <path>; "<step>" failed after <n>
       change(s) landed. Check the draft, then re-run: node <plugin>/server.mjs
       --once <repo>#<n>`, and append the changes to Liran's comments that did
-      land to `your-comments.log.md`. Nothing has been lost: deletes come
-      last, so the old comments are still there, and the backup holds the
-      pre-write draft. This is the one state where Liran must look; it is not
-      retried on its own.
+      land to `your-comments.log.md`. Then re-read the draft (best effort) and
+      save it as `posted.json`, so the agent's comments that landed stay
+      `agent` on the next run instead of reading as `liran-added`. Nothing has
+      been lost: deletes come last, so the old comments are still there, and
+      the backup holds the pre-write draft. This is the one state where Liran
+      must look; it is not retried on its own.
+
+      A one-time recovery releases the entries that the old "update body"
+      step left held (or failed) before the plugin stopped writing the body:
+      when state loads, an entry whose `statusDetail` names a failing
+      `update body` step becomes a retryable failure with `needsRun` set.
+      Only the review and its threads had landed for those. If its
+      `posted.json` is missing, the next run rebuilds it from the live draft:
+      comments not in the **first** backup (the draft before the plugin's
+      first write) are the agent's.
    5. Append to `your-comments.log.md` (below), re-read the draft, and save it
       as `posted.json`.
 5. **Record.** Set `lastRunAt`, `lastReviewedSha`, `lastEventAt` (the newest
@@ -483,7 +515,7 @@ pending draft.
 ### Liran's comments: what the agent may do, and the log
 
 The agent may amend Liran's comments (his `liran-added` and `liran-edited`
-ones, and his review body edits). It may:
+ones). It may:
 - **mark one addressed, or drop it**, when the code has changed and the point
   is already handled;
 - **refine one**, for example by adding a concrete code example, a benchmark
@@ -497,8 +529,7 @@ must never re-add a `liran-deleted` comment, or a reworded version of one.
 before/after and the agent's `reason`, so it is complete by construction.
 `your-comments.log.md` is append-only. Each run adds a dated section with an
 entry per changed comment: `path:line`, the action (edited, removed), the
-reason, and the before and after text. An entry for the review body is
-included when it changed. The tab shows, per PR, how many of his comments the
+reason, and the before and after text. The tab shows, per PR, how many of his comments the
 last run changed, and opens the log through `/rpc/log?pr=…` as plain text.
 
 ### The review prompt
@@ -552,12 +583,15 @@ A table grouped by repo. Each row shows:
   or `skipped`, the elapsed time for `slow`;
 - the last run time;
 - "N of your comments changed", which opens the log;
+- "Summary", when the last run left one: a panel with the text and a "Copy"
+  button (it selects the text instead when the clipboard isn't available),
+  saying to paste it into "Finish your review" when he submits;
 - "Open session", plus "imported" or "Earlier session" where they apply.
 
 The tab also shows the times of the last and next poll, and a banner when
 there is a config problem or when the launcher patch isn't applied (the
 plugin detects that from a 400 on `auto`). While open, it reads `/rpc/status`
-every 30 s. There are no buttons in v1.
+every 30 s. It has no buttons that act on a PR or a run in v1.
 
 > Builder: find the CloudCLI URL that opens a session by id, from the client
 > routes. If there isn't a stable one, link the project instead.

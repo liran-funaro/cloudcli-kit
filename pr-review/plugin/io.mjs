@@ -7,7 +7,7 @@
 //   PullRequestReviewComment: id, body, path, line, originalLine, startLine
 //     (no thread id and no diff side on the comment: both come from the thread)
 //   PullRequestReviewThread: id, diffSide, startDiffSide, comments(first){id}
-//   Inputs: AddPullRequestReviewInput{pullRequestId, commitOID}, UpdatePullRequestReviewInput{pullRequestReviewId, body},
+//   Inputs: AddPullRequestReviewInput{pullRequestId, commitOID},
 //     DeletePullRequestReviewCommentInput{id}, UpdatePullRequestReviewCommentInput{pullRequestReviewCommentId, body},
 //     AddPullRequestReviewThreadInput{pullRequestReviewId, path, line, side, startLine, startSide, body},
 //     AddPullRequestReviewThreadReplyInput{pullRequestReviewId, pullRequestReviewThreadId, body}
@@ -154,10 +154,12 @@ export class PartialWriteError extends Error {
 }
 
 // The only writes in this module. Additive first, destructive last, so a failure part-way loses nothing:
-// review, new threads, replies, edits, body (only if it changed), deletes. `done` labels are
-// `create review`, `thread <path>:<line>`, `reply <thread>`, `edit <id>`, `update body`, `delete <id>`.
-// `send` is the GraphQL call (check.mjs passes a fake).
-export async function applyPlan({ prNodeId, reviewId, headSha, plan, currentBody = '', send = gql }) {
+// review, new threads, replies, edits, deletes. `done` labels are
+// `create review`, `thread <path>:<line>`, `reply <thread>`, `edit <id>`, `delete <id>`.
+// The review body is never written: GitHub refuses to set the body of a pending review that has none, and
+// drops an API-set body on submit, so the summary stays in the plugin's record for Liran to paste.
+// No review is created for a plan with nothing to put in it. `send` is the GraphQL call (check.mjs passes a fake).
+export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql }) {
   const done = [];
   const step = async (what, query, input) => {
     try {
@@ -169,6 +171,7 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, currentBody
     }
   };
   if (!reviewId) {
+    if (!plan.threads.length && !plan.replies.length) return null;
     const d = await step('create review',
       'mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id}}}',
       { pullRequestId: prNodeId, commitOID: headSha });
@@ -186,10 +189,6 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, currentBody
   for (const e of plan.edits) {
     await step(`edit ${e.id}`, 'mutation($input:UpdatePullRequestReviewCommentInput!){updatePullRequestReviewComment(input:$input){clientMutationId}}',
       { pullRequestReviewCommentId: e.id, body: e.body });
-  }
-  if (plan.body !== currentBody) {
-    await step('update body', 'mutation($input:UpdatePullRequestReviewInput!){updatePullRequestReview(input:$input){clientMutationId}}',
-      { pullRequestReviewId: reviewId, body: plan.body });
   }
   for (const id of plan.deletes) {
     await step(`delete ${id}`, 'mutation($input:DeletePullRequestReviewCommentInput!){deletePullRequestReviewComment(input:$input){clientMutationId}}', { id });

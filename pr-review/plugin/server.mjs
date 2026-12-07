@@ -20,10 +20,14 @@ const DEFAULTS = {
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], promptFile: null,
   secretFiles: ['~/.config/secrets.sh'],
 };
-const SETTINGS_LOCAL = JSON.stringify({ permissions: { deny: [
+const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
   'Read(~/.local/share/cloudcli-pr-review/**)', 'Edit(~/.local/share/cloudcli-pr-review/**)', 'Write(~/.local/share/cloudcli-pr-review/**)',
-] } }) + '\n';
+];
+// Read-only runs also deny every tool that would ask: nobody answers, so it would only hang until the timeout.
+const READ_ONLY_DENY = ['Bash', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'NotebookEdit'];
+export const settingsLocal = (mode) =>
+  JSON.stringify({ permissions: { deny: mode === 'auto' ? DENY : [...DENY, ...READ_ONLY_DENY] } }) + '\n';
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block.';
@@ -64,14 +68,14 @@ export function loadConfig(io, file) {
   return { config, problems };
 }
 
-const stateOf = (deps) => (deps.state ??= deps.io.readJson(pathsOf(deps).state, null) ?? { repos: {}, prs: {} });
+const stateOf = (deps) => (deps.state ??= L.releaseBodyBug(deps.io.readJson(pathsOf(deps).state, null) ?? { repos: {}, prs: {} }));
 const save = (deps) => deps.io.writeJsonAtomic(pathsOf(deps).state, deps.state);
 const login = async (deps) => (deps.me ??= await deps.io.me());
 
 // context/ is for the agent: in the worktree, or beside an imported session's own folder.
 const contextDir = (e) => (e.sessionFolder === e.worktree
   ? path.join(e.worktree, '.pr-review', 'context') : path.join(e.sessionFolder, `.pr-review.${e.number}`, 'context'));
-// posted.json, the log and backups are the plugin's own record, kept where the agent can't write (denied in settings.local.json).
+// posted.json, the log, summary.md and backups are the plugin's own record, kept where the agent can't write (denied in settings.local.json).
 const recordDir = (deps, repo, n) => path.join(path.dirname(pathsOf(deps).state), 'prs', repo.replace('/', '__'), String(n));
 
 // ---- Detecting work
@@ -208,8 +212,8 @@ async function prepare(e, cfg, deps, clone, me, run) {
     await io.ensureExclude(clone, EXCLUDES);
     excluded.add(clone);
   }
-  writeIfDifferent(path.join(wt.path, '.claude', 'settings.local.json'), SETTINGS_LOCAL);
   const mode = L.chooseMode(pr.association, cfg.trustedAssociations);
+  writeIfDifferent(path.join(wt.path, '.claude', 'settings.local.json'), settingsLocal(mode));
   Object.assign(e, { worktree: wt.path, mode, title: pr.title, draft: pr.draft });
   if (e.importable && !e.sessionFolder) await importSession(e, clone, deps);
   e.sessionFolder ??= wt.path;
@@ -240,11 +244,13 @@ async function prepare(e, cfg, deps, clone, me, run) {
   fs.writeFileSync(path.join(ctx, 'discussion.md'), await io.discussion(e.repo, n, e.lastEventAt ?? 0));
   const threadIds = await io.threadIds(e.repo, n);
   const live = await io.pendingReview(e.repo, n, me);
-  const posted = io.readJson(path.join(dir, 'posted.json'), null);
-  if (e.importable && live && !posted) e.imported = true; // a draft Liran started before the plugin
+  let posted = io.readJson(path.join(dir, 'posted.json'), null);
+  // Released from the old body bug with no posted.json: what wasn't in the draft before the plugin's first write is the agent's.
+  if (!posted && live && e.rebuildPosted) posted = postedFrom(live, new Set((firstBackup(dir, io)?.comments ?? []).map((x) => x.id)));
+  else if (e.importable && live && !posted) e.imported = true; // a draft Liran started before the plugin
   const tagged = L.tagOrigins(live, posted);
   io.writeJsonAtomic(path.join(ctx, 'pending-review.json'), {
-    reviewId: live?.id ?? null, body: tagged.body, bodyOrigin: tagged.bodyOrigin,
+    reviewId: live?.id ?? null, body: tagged.body,
     comments: tagged.comments, liranDeleted: tagged.deleted.map((x) => ({ ...x, origin: 'liran-deleted' })),
   });
   fs.writeFileSync(path.join(ctx, 'pr.md'), prMd(pr, head, wt.path, mode, notes));
@@ -255,7 +261,15 @@ const excluded = new Set(); // clones whose .git/info/exclude this process has a
 
 // {{NAME}} placeholders; a function replacement, so `$&` in agent text stays literal.
 const fillIn = (s, vars) => s.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
-const draftText = (d) => JSON.stringify(d && [d.body, d.comments.map((x) => [x.id, x.body])]);
+const draftText = (d) => JSON.stringify(d && d.comments.map((x) => [x.id, x.body])); // the body is Liran's, never written
+
+// posted.json: the draft as the plugin left it, each comment marked `liran` unless it is the agent's.
+const postedFrom = (d, liranIds) => d && { ...d, comments: d.comments.map((x) => ({ ...x, liran: liranIds.has(x.id) })) };
+function firstBackup(dir, io) {
+  const b = path.join(dir, 'backup');
+  const first = fs.existsSync(b) ? fs.readdirSync(b).filter((f) => f.endsWith('.json')).sort()[0] : null;
+  return first ? io.readJson(path.join(b, first), null) : null;
+}
 
 function writeIfDifferent(file, text) {
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === text) return;
@@ -332,23 +346,29 @@ async function ask(e, c, cfg, deps, run, message, firstPrompt) {
   return r.text ?? '';
 }
 
-// Step 4: secret scan, backup, write, log, posted.json. Returns how many of Liran's comments changed.
+// Step 4: secret scan, backup, summary, write, log, posted.json. Returns how many of Liran's comments changed.
 async function write(e, c, plan, deps, me, secrets) {
   const { io } = deps;
-  const text = [plan.body, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body)].join('\n');
+  const text = [plan.summary, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body)].join('\n');
   const leaked = L.findSecrets(text, secrets);
   if (leaked) stop({ status: 'failed', statusDetail: `secret in review (value of ${leaked})` });
   const at = new Date(deps.now());
   const backup = path.join(c.dir, 'backup', `${at.toISOString().replace(/:/g, '-')}.json`);
   io.writeJsonAtomic(backup, c.live);
+  fs.writeFileSync(path.join(c.dir, 'summary.md'), plan.summary);
   const label = `${e.repo}#${e.number} at ${c.head.slice(0, 7)}`;
   const logChanges = (p, runLabel) => {
     const section = L.changeLogSection(p, at, runLabel);
     if (section) fs.appendFileSync(path.join(c.dir, 'your-comments.log.md'), section + '\n');
   };
+  const liran = new Set(c.tagged.comments.filter((x) => x.origin !== 'agent').map((x) => x.id));
+  const savePosted = (d) => {
+    io.writeJsonAtomic(path.join(c.dir, 'posted.json'), postedFrom(d, liran));
+    delete e.rebuildPosted;
+  };
   let reviewId;
   try {
-    reviewId = await io.applyPlan({ prNodeId: c.pr.nodeId, reviewId: c.live?.id, headSha: c.head, plan, currentBody: c.live?.body ?? '' });
+    reviewId = await io.applyPlan({ prNodeId: c.pr.nodeId, reviewId: c.live?.id, headSha: c.head, plan });
   } catch (err) {
     console.error(`pr-review: ${e.key}: ${err.message}`);
     const done = err.done ?? [];
@@ -357,17 +377,18 @@ async function write(e, c, plan, deps, me, secrets) {
     const landed = new Set(done);
     logChanges({
       liranChanges: plan.liranChanges.filter((x) => landed.has(`${x.action === 'removed' ? 'delete' : 'edit'} ${x.id}`)),
-      bodyChange: landed.has('update body') ? plan.bodyChange : null,
     }, `${label} (partial write)`);
+    // Best effort: record what landed, so the agent's new threads stay its own on the next run.
+    try {
+      savePosted(await io.pendingReview(e.repo, e.number, me));
+    } catch (re) {
+      console.error(`pr-review: ${e.key}: re-read after partial write failed: ${re.message}`);
+    }
     stop({ status: 'failed', statusDetail: `partial write — backup at ${backup}; "${err.step ?? '?'}" failed after ${done.length} change(s) landed. `
       + `Check the draft, then re-run: node ${path.join(HERE, 'server.mjs')} --once ${e.key}` });
   }
   logChanges(plan, label);
-  const liran = new Set(c.tagged.comments.filter((x) => x.origin !== 'agent').map((x) => x.id));
-  const savePosted = (d) => io.writeJsonAtomic(path.join(c.dir, 'posted.json'), d && {
-    ...d, bodyLiran: c.tagged.bodyOrigin === 'liran', comments: d.comments.map((x) => ({ ...x, liran: liran.has(x.id) })),
-  });
-  const liranChanges = plan.liranChanges.length + (plan.bodyChange ? 1 : 0);
+  const liranChanges = plan.liranChanges.length;
   let final;
   try {
     final = await io.pendingReview(e.repo, e.number, me);
@@ -376,7 +397,7 @@ async function write(e, c, plan, deps, me, secrets) {
     console.error(`pr-review: ${e.key}: re-read after write failed: ${err.message}`);
     const gone = new Set(plan.deletes);
     const edited = new Map(plan.edits.map((x) => [x.id, x.body]));
-    savePosted({ id: reviewId ?? c.live?.id ?? null, body: plan.body,
+    savePosted({ id: reviewId ?? c.live?.id ?? null, body: c.live?.body ?? '',
       comments: (c.live?.comments ?? []).filter((x) => !gone.has(x.id)).map((x) => ({ ...x, body: edited.get(x.id) ?? x.body })) });
     stop({ status: 'failed', statusDetail: `written, re-read failed — backup at ${backup}`, lastReviewedSha: c.head,
       lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [] });
@@ -425,7 +446,7 @@ async function tick(deps) {
   setTimeout(() => tick(deps), minutes * MIN);
 }
 
-function statusJson(deps) {
+export function statusJson(deps) {
   const now = deps.now();
   const state = stateOf(deps);
   const per = deps.config ? normalizeConfig(deps.config).perPrMinMinutes : DEFAULTS.perPrMinMinutes;
@@ -438,6 +459,7 @@ function statusJson(deps) {
       status: L.statusFor(e, now), statusDetail: e.statusDetail ?? '', nextRunAt: e.needsRun ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
+      summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''),
     })),
   };
 }
