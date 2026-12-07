@@ -40,6 +40,8 @@ const tests = [
     assert.equal(L.isEligible({ ...entry, lastRunAt: now - 60 * min }, now, 60), true);
     assert.equal(L.isEligible({ ...entry, status: 'running' }, now, 60), false);
     assert.equal(L.isEligible({ ...entry, needsRun: false }, now, 60), false);
+    for (const status of ['merged', 'closed']) assert.equal(L.isEligible({ ...entry, status, manual: true }, now, 60), false, `${status} never runs`);
+    assert.equal(L.pickNext([{ ...entry, key: 'm', status: 'merged' }], now, 60), null, 'a merged PR is never picked');
     assert.equal(L.nextEligibleAt({ ...entry, lastRunAt: 1000 }, 60), 1000 + 3600000);
     assert.equal(L.nextEligibleAt(entry, 60), null);
   }],
@@ -362,7 +364,7 @@ if (domAt >= 0) {
   const evil = '<img src=x onerror=alert(1)>';
   const status = {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Chaguar/committer', 'Chaguar/empty'] },
-    lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true,
+    lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, archivePatchMissing: true,
     prs: [
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
@@ -370,7 +372,7 @@ if (domAt >= 0) {
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
-      ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
+      ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         liranChanges: 0, sessionId: null, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '' })),
     ],
@@ -389,6 +391,7 @@ if (domAt >= 0) {
   const text = shadow.textContent;
   assert.match(shadow.querySelector('.banner').textContent, /apiKey is empty/, 'problem banner');
   assert.match(shadow.querySelector('.banner').textContent, /patch 28/, 'patch 28 banner');
+  assert.match(shadow.querySelector('.banner').textContent, /patch 29 \(archive sessions through the Agent API\) is missing: restart CloudCLI/, 'patch 29 banner');
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('table').length, 2, 'one table per repo');
   assert.equal(shadow.querySelectorAll('img').length, 0, 'server strings are not parsed as HTML');
@@ -441,7 +444,8 @@ if (domAt >= 0) {
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const rowOf = (n) => [...shadow.querySelectorAll('tr')].find((r) => r.querySelector('a')?.textContent.startsWith(`#${n} `));
   const reviewNow = (n) => buttons(rowOf(n), 'Review now')[0];
-  for (const n of [20, 21, 22, 23, 24]) assert.equal(reviewNow(n).disabled, true, `Review now is off for ${rowOf(n).firstChild.textContent}`);
+  assert.equal(rowOf(25).firstChild.textContent, 'merged', 'a merged PR says merged');
+  for (const n of [20, 21, 22, 23, 24, 25]) assert.equal(reviewNow(n).disabled, true, `Review now is off for ${rowOf(n).firstChild.textContent}`);
   assert.equal(reviewNow(7).disabled, false, 'a failed PR can be reviewed now');
   const statusReads = calls.filter((p) => p === 'status').length;
   reviewNow(933).click();
@@ -591,6 +595,8 @@ for (const [name, fn] of tests) {
       sessionRows: async () => [],
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
       applyPlan: async (a) => { log('applyPlan', a); return 'R1'; },
+      prMerged: async (repo, num) => { log('prMerged', num); return false; },
+      archiveSession: async (a) => { log('archiveSession', [a.sessionId, a.archived]); return { status: 200 }; },
       ...over,
     };
     const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [] }, paths };
@@ -649,6 +655,56 @@ for (const [name, fn] of tests) {
       const w = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false }) });
       await S.pollOnce(w.deps);
       assert.equal(w.pr1().status, 'closed');
+    }],
+    ['poll tells merged from closed, once, and checks an older closed entry', async () => {
+      const w = world({ prs: { [REPO]: [] }, io: { prMerged: async (r, num) => { (w.calls.prMerged ??= []).push(num); return num === 1; } },
+        entries: { ...entry({ status: 'reviewed', needsRun: false }), [`${REPO}#2`]: { key: `${REPO}#2`, repo: REPO, number: 2, status: 'closed', needsRun: false } } });
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().status, w.state().prs[`${REPO}#2`].status], ['merged', 'closed'], 'merged when GitHub says merged, else closed');
+      assert.deepEqual(w.calls.prMerged.sort(), [1, 2], 'a closed entry from before the lookup is checked too');
+      await S.pollOnce(w.deps);
+      assert.equal(w.calls.prMerged.length, 2, 'each is looked up once');
+      const f = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false }), io: { prMerged: async () => { throw new Error('gh: HTTP 502'); } } });
+      assert.match((await S.pollOnce(f.deps)).errors.join(), /502/);
+      assert.deepEqual([f.pr1().status, f.pr1().mergeChecked], ['closed', false], 'a failed lookup is closed for now and asked again');
+      const reopened = world({ entries: entry({ status: 'merged', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0 }) });
+      await S.pollOnce(reopened.deps);
+      assert.equal(reopened.pr1().status, 'reviewed', 'a merged entry back in the open list is watched again');
+      assert.match((await S.handle(world({ entries: entry({ status: 'merged' }) }).deps, 'POST', '/run', { key: K })).error, /merged/, 'Review now refuses a merged PR');
+    }],
+    ["poll archives a merged PR's sessions once, and restores them on reopen", async () => {
+      const w = world({ prs: { [REPO]: [] }, io: { prMerged: async () => true },
+        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, sessionId: 's1', earlierSessionId: 's-imp' }) });
+      await S.pollOnce(w.deps);
+      assert.deepEqual(w.calls.archiveSession, [['s1', true], ['s-imp', true]], 'its own and the imported session are archived');
+      assert.deepEqual([w.pr1().status, w.pr1().archived], ['merged', true]);
+      await S.pollOnce(w.deps);
+      assert.equal(w.calls.archiveSession.length, 2, 'once');
+      w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1' })];
+      await S.pollOnce(w.deps);
+      assert.deepEqual(w.calls.archiveSession.slice(2), [['s1', false], ['s-imp', false]], 'a reopened PR gets its sessions back');
+      assert.deepEqual([w.pr1().status, w.pr1().archived], ['reviewed', undefined]);
+      const none = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false }) });
+      await S.pollOnce(none.deps);
+      assert.deepEqual([none.calls.archiveSession, none.pr1().archived], [undefined, true], 'no session: nothing to call, and done');
+    }],
+    ['archive: a missing patch 29 leaves it for a later poll, a missing session does not', async () => {
+      let reply = { status: 404, error: 'Cannot POST /api/agent/sessions/s1/archive' };
+      const w = world({ prs: { [REPO]: [] }, io: { archiveSession: async (a) => { (w.calls.archiveSession ??= []).push(a.sessionId); return reply; } },
+        entries: entry({ status: 'reviewed', needsRun: false, sessionId: 's1' }) });
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().status, w.pr1().archived, w.state().archivePatchMissing], ['closed', undefined, true], 'status kept, archive retried later');
+      assert.equal(S.statusJson(w.deps).archivePatchMissing, true, 'the tab is told');
+      reply = { status: 500, error: 'db locked' };
+      assert.match((await S.pollOnce(w.deps)).errors.join(), /archiving session s1 failed \(500\): db locked/);
+      assert.equal(w.pr1().archived, undefined, 'a failure is retried too');
+      reply = { status: 404, code: 'SESSION_NOT_FOUND', error: 'Session "s1" was not found' };
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().archived, w.calls.archiveSession.length], [true, 3], 'a session CloudCLI no longer has is done');
+      const ok = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false, sessionId: 's1' }) });
+      ok.deps.state = { ...ok.state(), archivePatchMissing: true };
+      await S.pollOnce(ok.deps);
+      assert.equal(ok.state().archivePatchMissing, false, 'a route that answers clears the banner');
     }],
     ['poll re-queues a reviewed PR on a new head', async () => {
       const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'old', lastEventAt: 0 }) });

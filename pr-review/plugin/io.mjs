@@ -55,6 +55,9 @@ export async function listOpenPRs(repo) {
   }));
 }
 
+// Read-only: whether a PR that left the open list was merged.
+export const prMerged = async (repo, number) => (await run('gh', ['api', `repos/${repo}/pulls/${number}`, '--jq', '.merged'])).trim() === 'true';
+
 export async function listEvents(repo, number) {
   const [ic, rv, rc] = await Promise.all([
     rest(`repos/${repo}/issues/${number}/comments?per_page=100`),
@@ -279,6 +282,30 @@ export function runAgent({ url, apiKey, projectPath, sessionId, message, mode, m
         const str = (v) => (typeof v === 'string' ? v : Array.isArray(v) ? v.map((b) => (typeof b === 'string' ? b : b?.text ?? '')).join('') : '');
         const text = (j?.messages ?? []).map((m) => (typeof m === 'string' ? m : str(m.content) || str(m.text))).join('\n');
         resolve({ status: res.statusCode, sessionId: j?.sessionId, text, aborted: j?.aborted === true });
+      });
+    });
+    req.on('error', (e) => resolve({ status: 0, error: e.message }));
+    req.end(body);
+  });
+}
+
+// Archives or restores one session through launcher patch 29's route. `code` is the route's own
+// SESSION_NOT_FOUND on a 404; a 404 without it means the route isn't there.
+export function archiveSession({ url, apiKey, sessionId, archived }) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify({ archived });
+    const req = http.request(`${url}/api/agent/sessions/${encodeURIComponent(sessionId)}/archive`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-api-key': apiKey },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', (e) => resolve({ status: res.statusCode, error: e.message }));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let j = null;
+        try { j = JSON.parse(raw); } catch { /* not JSON: Express's own 404 page */ }
+        resolve({ status: res.statusCode, code: j?.code, error: j?.error ?? raw });
       });
     });
     req.on('error', (e) => resolve({ status: 0, error: e.message }));

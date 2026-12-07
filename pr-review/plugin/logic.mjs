@@ -16,6 +16,8 @@
 
 const MIN = 60000;
 const BUSY = ['running', 'slow'];
+// A PR that left the open list: never run again unless it reopens.
+export const TERMINAL = ['merged', 'closed'];
 
 export const prKey = (repo, number) => `${repo}#${number}`;
 
@@ -37,7 +39,7 @@ export function needsRun(entry, pr, events, opts) {
 
 // `manual` ("Review now" in the tab) skips the hourly limit once.
 export function isEligible(entry, now, perPrMinMinutes) {
-  if (!entry.needsRun || BUSY.includes(entry.status)) return false;
+  if (!entry.needsRun || BUSY.includes(entry.status) || TERMINAL.includes(entry.status)) return false;
   return !!entry.manual || !entry.lastRunAt || now - entry.lastRunAt >= perPrMinMinutes * MIN;
 }
 

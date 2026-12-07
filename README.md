@@ -776,8 +776,15 @@ longer in the diff go into the summary.
 The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
 progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR
 to run next, past the per-PR interval once, and asks the agent even when nothing changed; it is off
-for rows that are running, closed or skipped, and the row says `queued` until its run starts. It
+for rows that are running, merged, closed or skipped, and the row says `queued` until its run starts. It
 also re-runs a PR held by a partial write. Both buttons refuse while a `--once` is reviewing.
+
+A PR that leaves the open list is looked up once (read-only) and shows as `merged` or `closed`. Either
+way the plugin archives its sessions in CloudCLI, the one it opened and an earlier one it imported,
+through the Agent API route launcher [patch 29](#how-the-patching-works) adds; a PR that reopens is
+watched again and gets them back. When that route isn't loaded yet the tab says
+`patch 29 (archive sessions through the Agent API) is missing: restart CloudCLI`, and each later poll
+tries again.
 
 The agent is asked only when something changed. Its last valid answer is kept in the PR's record
 (`answer.json`) until some of it lands on GitHub. So when a run fails after the agent answered (a

@@ -136,7 +136,7 @@ function build(root, host) {
     if (p.earlierSessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.earlierSessionId)}`, text: 'Earlier session' }));
     const tr = el('tr', {}, el('td', { class: 'status', text: p.status }), main);
     const now = el('button', { class: 'link', type: 'button', text: 'Review now' });
-    now.disabled = /^(running|slow|closed|skipped|queued)/.test(p.status);
+    now.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
     now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
     links.push(now);
     if (p.summary) {
@@ -160,10 +160,11 @@ function build(root, host) {
   function render(s) {
     const kids = [];
     const problems = [...(s.config?.ok ? [] : s.config?.problems ?? ['config problem']), ...(s.pollErrors ?? [])];
-    if (problems.length || s.autoPatchMissing) {
+    if (problems.length || s.autoPatchMissing || s.archivePatchMissing) {
       const b = el('div', { class: 'banner' });
       for (const t of problems) b.append(el('div', { text: String(t) }));
       if (s.autoPatchMissing) b.append(el('div', { text: 'CloudCLI patch 28 (allows auto permission mode in the Agent API) is missing: trusted PRs cannot run in auto mode.' }));
+      if (s.archivePatchMissing) b.append(el('div', { text: 'CloudCLI patch 29 (archive sessions through the Agent API) is missing: restart CloudCLI. Merged and closed PRs keep their sessions until then.' }));
       kids.push(b);
     }
     const meta = [s.running ? `running: ${s.running}` : 'idle'];

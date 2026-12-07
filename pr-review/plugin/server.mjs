@@ -127,20 +127,58 @@ export async function pollOnce(deps) {
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first, changedAt: now });
       Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft,
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
-      if (e.status === 'closed') Object.assign(e, { status: e.lastReviewedSha ? 'reviewed' : 'new', statusDetail: '' }); // reopened
+      if (L.TERMINAL.includes(e.status)) { // reopened (its sessions are restored below)
+        Object.assign(e, { status: e.lastReviewedSha ? 'reviewed' : 'new', statusDetail: '' });
+        delete e.mergeChecked;
+      }
       if (!needed || BUSY.includes(e.status)) return; // a run records its own outcome; the next poll catches up
       if (!e.needsRun) e.changedAt = now;
       Object.assign(e, { needsRun: true, reasons });
       if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
     });
+    // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
+    // `closed` without `mergeChecked`, so a later poll asks again.
     for (const e of Object.values(state.prs)) {
-      if (e.repo === repo && !seen.has(e.key) && !BUSY.includes(e.status) && e.status !== 'closed') {
-        Object.assign(e, { status: 'closed', statusDetail: '', needsRun: false, manual: false });
+      if (e.repo !== repo || seen.has(e.key) || BUSY.includes(e.status) || e.status === 'merged' || (e.status === 'closed' && e.mergeChecked)) continue;
+      let merged = null;
+      try {
+        merged = await io.prMerged(repo, e.number);
+      } catch (err) {
+        errors.push(`${e.key}: ${err.message}`);
       }
+      Object.assign(e, { status: merged ? 'merged' : 'closed', statusDetail: '', needsRun: false, manual: false, mergeChecked: merged !== null });
     }
   }
+  await syncArchive(state, cfg, deps, errors);
   save(deps);
   return { errors };
+}
+
+// A merged or closed PR's sessions (its own and an imported earlier one) are archived in CloudCLI
+// once, and restored if it reopens, through launcher patch 29's route. A failure leaves `archived`
+// as it was, so the next poll retries; a 404 without SESSION_NOT_FOUND is the route missing.
+async function syncArchive(state, cfg, deps, errors) {
+  for (const e of Object.values(state.prs)) {
+    const want = L.TERMINAL.includes(e.status);
+    if (!!e.archived === want) continue;
+    let done = true;
+    for (const sessionId of [e.sessionId, e.earlierSessionId].filter(Boolean)) {
+      const r = await deps.io.archiveSession({ url: cfg.cloudcliUrl, apiKey: cfg.apiKey, sessionId, archived: want });
+      if (r.status === 404 && r.code === 'SESSION_NOT_FOUND') continue; // gone from CloudCLI: nothing to do
+      if (r.status === 404) {
+        state.archivePatchMissing = true;
+        return;
+      }
+      if (!(r.status >= 200 && r.status < 300)) {
+        errors.push(`${e.key}: ${want ? 'archiving' : 'restoring'} session ${sessionId} failed (${r.status}): ${r.error}`);
+        done = false;
+        break;
+      }
+      state.archivePatchMissing = false;
+    }
+    if (done && want) e.archived = true;
+    if (done && !want) delete e.archived;
+  }
 }
 
 // ---- A run
@@ -555,7 +593,7 @@ async function tick(deps) {
 function reviewNow(deps, key) {
   const e = stateOf(deps).prs[key];
   if (!e) return { error: `${key} is not a watched PR` };
-  if ([...BUSY, 'closed', 'skipped'].includes(e.status)) return { error: `${key} is ${e.status}` };
+  if ([...BUSY, ...L.TERMINAL, 'skipped'].includes(e.status)) return { error: `${key} is ${e.status}` };
   Object.assign(e, { needsRun: true, manual: true });
   save(deps);
   sched.skip.delete(key);
@@ -570,7 +608,7 @@ export function statusJson(deps) {
   return {
     config: { ok: !sched.problems.length, problems: sched.problems, repos: sched.repos },
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
-    autoPatchMissing: !!state.autoPatchMissing,
+    autoPatchMissing: !!state.autoPatchMissing, archivePatchMissing: !!state.archivePatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, mode: e.mode,
       status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail ?? '',
