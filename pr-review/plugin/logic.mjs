@@ -208,7 +208,7 @@ const MOVED_HEADING = '### Comments on lines no longer in the diff\n';
  * | {replyTo,body}], removed?:[{id,reason}]}`.
  * Its `body` is the summary Liran pastes when he submits: `plan.summary`, never written to GitHub.
  */
-export function validateDesired(desired, tagged, threadIds, anchors) {
+export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '') {
   const shape = shapeErrors(desired);
   if (shape.length) return { ok: false, errors: shape };
   const errors = [];
@@ -257,7 +257,8 @@ export function validateDesired(desired, tagged, threadIds, anchors) {
   // Omitted agent comments are deleted; omitted liran-* comments are left alone.
   for (const c of tagged.comments) if (c.origin === 'agent' && !kept.has(c.id)) plan.deletes.push(c.id);
 
-  plan.summary = [desired.body ?? '', moved.length ? MOVED_HEADING + moved.map((m) => `- \`${m.path}:${m.line}\`: ${m.body}`).join('\n') : '']
+  // A block with no `body` keeps the last summary: sessions briefed before the summary existed were told to omit it.
+  plan.summary = [desired.body ?? previousSummary, moved.length ? MOVED_HEADING + moved.map((m) => `- \`${m.path}:${m.line}\`: ${m.body}`).join('\n') : '']
     .filter((x) => x.trim()).join('\n\n');
 
   return errors.length ? { ok: false, errors } : { ok: true, plan, moved };

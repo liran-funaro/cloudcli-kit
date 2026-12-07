@@ -30,7 +30,7 @@ export const settingsLocal = (mode) =>
   JSON.stringify({ permissions: { deny: mode === 'auto' ? DENY : [...DENY, ...READ_ONLY_DENY] } }) + '\n';
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
-const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block.';
+const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Its `body` is the whole summary Liran pastes when he submits; include it every time.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 const REASONS = { new: 'new PR', commits: 'new commits', discussion: 'new discussion', draft: 'Liran edited the pending draft during your run' };
 
@@ -42,6 +42,22 @@ export const defaultPaths = () => ({
   claudeSettings: path.join(os.homedir(), '.claude', 'settings.json'),
 });
 const pathsOf = (deps) => (deps.paths ??= defaultPaths());
+
+// One process runs reviews at a time: the plugin's poller or a `--once`. Each keeps its own copy of
+// state.json, so two at once import each other's drafts. The lock holds the owner's pid; a dead pid frees it.
+// ponytail: check-then-write, not atomic; two starts in the same millisecond could both win.
+export function takeLock(file) {
+  try {
+    const pid = Number(fs.readFileSync(file, 'utf8'));
+    if (pid && pid !== process.pid) {
+      try { process.kill(pid, 0); return false; } catch { /* dead: free */ }
+    }
+  } catch { /* no lock yet */ }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, String(process.pid));
+  return true;
+}
+const lockOf = (deps) => path.join(path.dirname(pathsOf(deps).state), 'run.lock');
 
 export function normalizeConfig(raw) {
   const c = { ...DEFAULTS, ...raw };
@@ -171,7 +187,7 @@ async function review(e, cfg, deps, run) {
     let v;
     for (;;) {
       const block = L.extractReviewBlock(text);
-      v = block ? L.validateDesired(block, c.tagged, c.threadIds, c.anchors) : { ok: false, errors: ['no ```json block at the end of the reply'] };
+      v = block ? L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), '')) :{ ok: false, errors: ['no ```json block at the end of the reply'] };
       if (v.ok) break;
       if (retried) stop({ status: 'failed', statusDetail: `bad output: ${v.errors.join('; ')}`.slice(0, 500) });
       retried = true;
@@ -430,7 +446,9 @@ async function tick(deps) {
   try {
     const { config, problems } = loadConfig(deps.io, pathsOf(deps).config);
     Object.assign(sched, { problems, repos: config ? Object.keys(config.repos) : [] });
-    if (!problems.length) {
+    if (!problems.length && !takeLock(lockOf(deps))) {
+      sched.pollErrors = ['a --once run is reviewing; polling resumes when it ends'];
+    } else if (!problems.length) {
       deps.config = config;
       minutes = config.pollMinutes;
       sched.skip.clear();
@@ -494,6 +512,10 @@ async function main() {
     const { config, problems } = loadConfig(io, pathsOf(deps).config);
     if (problems.length) {
       console.log(problems.join('\n'));
+      process.exit(1);
+    }
+    if (!takeLock(lockOf(deps))) {
+      console.log('the PR Reviews poller is running: turn PR Reviews off in Settings > Plugins first');
       process.exit(1);
     }
     deps.config = config;

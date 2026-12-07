@@ -140,6 +140,9 @@ const tests = [
     const his = L.tagOrigins({ id: 'r', body: 'his body', comments: [] }, null);
     assert.equal(L.validateDesired({ body: 'mine', comments: [] }, his, new Set(), new Map()).plan.summary, 'mine', 'no bodyReason needed');
     assert.equal(L.validateDesired({ comments: [] }, his, new Set(), new Map()).plan.summary, '', 'his body is never copied in');
+    assert.equal(L.validateDesired({ comments: [] }, his, new Set(), new Map(), 'last run').plan.summary, 'last run',
+      'a block with no body keeps the last summary');
+    assert.equal(L.validateDesired({ body: 'new', comments: [] }, his, new Set(), new Map(), 'last run').plan.summary, 'new');
   }],
   ['release of the old "update body" holds', () => {
     const s = L.releaseBodyBug({ repos: {}, prs: {
@@ -962,6 +965,16 @@ for (const [name, fn] of tests) {
       const w = world({ replies: [block({ comments: [{ id: '$&x$1' }] }), 'none'] });
       await S.runOne(K, w.deps);
       assert.ok(w.calls.runAgent[1].message.includes('unknown comment id $&x$1'), w.calls.runAgent[1].message);
+    }],
+    ['one process reviews at a time: a live owner keeps the lock, a dead one frees it', () => {
+      const lock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prr-lock-')), 'run.lock');
+      assert.equal(S.takeLock(lock), true, 'free');
+      assert.equal(S.takeLock(lock), true, 'its own');
+      fs.writeFileSync(lock, String(process.ppid));
+      assert.equal(S.takeLock(lock), false, 'held by a live process');
+      fs.writeFileSync(lock, '2147483646');
+      assert.equal(S.takeLock(lock), true, 'a dead pid frees it');
+      assert.equal(fs.readFileSync(lock, 'utf8'), String(process.pid));
     }],
   ];
   for (const [name, fn] of serverTests) {

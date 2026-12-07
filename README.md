@@ -803,7 +803,8 @@ The PR is untrusted input, so:
 
 To review one PR now, run `node ~/.claude-code-ui/plugins/pr-review/server.mjs --once
 <owner/repo>#<n>`. It needs the config, ignores the per-PR interval, and still obeys the skip
-rule. Stop the plugin first (disable it in Settings > Plugins) so two runs do not collide.
+rule. Only one process reviews at a time: `--once` refuses while the plugin's poller runs (turn
+PR Reviews off in Settings > Plugins first), and the poller skips its polls while a `--once` runs.
 
 Checks: `node pr-review/plugin/check.mjs` is offline; `--live` adds read-only calls to GitHub, git
 and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom install will do.
