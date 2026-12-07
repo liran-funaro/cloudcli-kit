@@ -211,24 +211,50 @@ export async function fetchHead(clone, repo, number, baseRef) {
   return (await git(clone, ['rev-parse', `refs/pr-review/${number}`])).trim();
 }
 
-export async function ensureWorktree(clone, number, sha) {
-  const wt = `${clone}.pr-review.${number}`; // matchSession accepts project paths of the form clone + '.'
-  if (!fs.existsSync(wt)) {
-    await git(clone, ['worktree', 'add', '--detach', wt, sha]);
-    return { path: wt, moved: true, dirty: false };
-  }
-  // Never touch a directory that is not this clone's worktree (Liran has hand-made `<clone>.pr-N` ones).
-  // A listed worktree whose directory was deleted (prunable) has no realpath; skip it, don't fail.
+const worktreeOf = (clone, number) => `${clone}.pr-review.${number}`; // matchSession accepts project paths of the form clone + '.'
+
+// Never touch a directory that is not this clone's worktree (Liran has hand-made `<clone>.pr-N` ones).
+// A listed worktree whose directory was deleted (prunable) has no realpath; skip it, don't fail.
+async function assertWorktreeOf(clone, wt) {
   const listed = (await git(clone, ['worktree', 'list', '--porcelain'])).split('\n\n').flatMap((b) => {
     const p = /^worktree (.*)$/m.exec(b)?.[1];
     if (!p || /^prunable/m.test(b)) return [];
     try { return [fs.realpathSync.native(p)]; } catch { return []; }
   });
   if (!listed.includes(fs.realpathSync.native(wt))) throw new Error(`${wt} exists but is not a worktree of ${clone}`);
-  if ((await git(wt, ['status', '--porcelain', '--untracked-files=no'])).trim()) return { path: wt, moved: false, dirty: true };
+}
+const trackedChanges = async (wt) => (await git(wt, ['status', '--porcelain', '--untracked-files=no'])).trim() !== '';
+
+export async function ensureWorktree(clone, number, sha) {
+  const wt = worktreeOf(clone, number);
+  if (!fs.existsSync(wt)) {
+    await git(clone, ['worktree', 'add', '--detach', wt, sha]);
+    return { path: wt, moved: true, dirty: false };
+  }
+  await assertWorktreeOf(clone, wt);
+  if (await trackedChanges(wt)) return { path: wt, moved: false, dirty: true };
   const was = (await git(wt, ['rev-parse', 'HEAD'])).trim();
   await git(wt, ['checkout', '--detach', sha]);
   return { path: wt, moved: was !== sha, dirty: false };
+}
+
+// Removes the plugin's own worktree of PR `number`, unless it holds uncommitted work: tracked changes, or
+// untracked files other than the plugin's `.pr-review/` and `.claude/settings.local.json`. Answers
+// 'removed', 'kept' (uncommitted work), or 'gone' (there was none). The refs stay: deleteRefs.
+export async function removeWorktree(clone, number) {
+  const wt = worktreeOf(clone, number);
+  if (!fs.existsSync(wt)) return 'gone';
+  await assertWorktreeOf(clone, wt);
+  const untracked = (await git(wt, ['ls-files', '-z', '--others', '--exclude-standard'])).split('\0')
+    .filter((f) => f && !f.startsWith('.pr-review/') && f !== '.claude/settings.local.json');
+  if (untracked.length || (await trackedChanges(wt))) return 'kept';
+  await git(clone, ['worktree', 'remove', '--force', wt]); // --force: the plugin's own untracked files go with it
+  return 'removed';
+}
+
+// The refs fetchHead wrote for PR `number`; a missing one is no error.
+export async function deleteRefs(clone, number) {
+  for (const ref of [`refs/pr-review/${number}`, `refs/pr-review/${number}-base`]) await git(clone, ['update-ref', '-d', ref]);
 }
 
 export async function ensureExclude(clone, lines) {
@@ -289,13 +315,14 @@ export function runAgent({ url, apiKey, projectPath, sessionId, message, mode, m
   });
 }
 
-// Archives or restores one session through launcher patch 29's route. `code` is the route's own
-// SESSION_NOT_FOUND on a 404; a 404 without it means the route isn't there.
-export function archiveSession({ url, apiKey, sessionId, archived }) {
+// Launcher patch 29's session routes: archive or restore, move (the folder chip's move), and remove (the
+// sidebar's Delete, transcripts included). `code` is the route's own SESSION_NOT_FOUND on a 404; a 404
+// without it, or a 501, means the route isn't there.
+function sessionCall({ url, apiKey, sessionId }, method, suffix, payload) {
   return new Promise((resolve) => {
-    const body = JSON.stringify({ archived });
-    const req = http.request(`${url}/api/agent/sessions/${encodeURIComponent(sessionId)}/archive`, {
-      method: 'POST',
+    const body = payload === undefined ? '' : JSON.stringify(payload);
+    const req = http.request(`${url}/api/agent/sessions/${encodeURIComponent(sessionId)}${suffix}`, {
+      method,
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-api-key': apiKey },
     }, (res) => {
       const chunks = [];
@@ -312,6 +339,9 @@ export function archiveSession({ url, apiKey, sessionId, archived }) {
     req.end(body);
   });
 }
+export const archiveSession = (a) => sessionCall(a, 'POST', '/archive', { archived: a.archived });
+export const moveSession = (a) => sessionCall(a, 'POST', '/cwd', { folder: a.folder });
+export const removeSession = (a) => sessionCall(a, 'DELETE', '');
 
 // ---- Sessions
 

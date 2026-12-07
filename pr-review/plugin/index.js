@@ -1,10 +1,17 @@
 /* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
    GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
-   Review now (POST run) queues one PR. Every string from the server goes in via
-   textContent: PR titles and details are written by other people.
+   Review now (POST run) queues one PR. Open PRs are grouped per repo; merged and
+   closed ones from every repo go last, newest end first. Every string from the
+   server goes in via textContent: PR titles and details are written by other people.
    The host calls mount(container, host) on activate, unmount(container) on leave. */
 
 const REFRESH_MS = 30 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
+const ended = (p) => p.status === 'merged' || p.status === 'closed';
+function removal(at) {
+  const days = Math.ceil((at - Date.now()) / DAY);
+  return days > 1 ? `removed in ${days} days` : days === 1 ? 'removed in 1 day' : 'removed on the next poll';
+}
 
 const CSS = `
   :host { display: block; }
@@ -126,9 +133,10 @@ function build(root, host) {
     if (p.mode === 'default') title.append(el('span', { class: 'tag', text: 'read-only' }));
     if (p.mode === 'auto') title.append(el('span', { class: 'tag', text: 'auto' }));
     if (p.imported) title.append(el('span', { class: 'tag', text: 'imported' }));
-    const sub = el('div', { class: 'sub', text: `by ${p.author}` });
+    const sub = el('div', { class: 'sub', text: `${ended(p) ? `${p.repo} · ` : ''}by ${p.author}` });
     if (p.lastRunAt) sub.append(` · last run ${fmt(p.lastRunAt)}`);
     if (p.nextRunAt) sub.append(` · next run after ${fmt(p.nextRunAt)}`);
+    if (ended(p) && p.removeAt) sub.append(` · ${removal(p.removeAt)}`);
     const main = el('td', {}, title, sub);
     if (p.statusDetail) main.append(el('div', { class: 'sub', text: p.statusDetail }));
     const links = [];
@@ -160,11 +168,11 @@ function build(root, host) {
   function render(s) {
     const kids = [];
     const problems = [...(s.config?.ok ? [] : s.config?.problems ?? ['config problem']), ...(s.pollErrors ?? [])];
-    if (problems.length || s.autoPatchMissing || s.archivePatchMissing) {
+    if (problems.length || s.autoPatchMissing || s.sessionPatchMissing) {
       const b = el('div', { class: 'banner' });
       for (const t of problems) b.append(el('div', { text: String(t) }));
       if (s.autoPatchMissing) b.append(el('div', { text: 'CloudCLI patch 28 (allows auto permission mode in the Agent API) is missing: trusted PRs cannot run in auto mode.' }));
-      if (s.archivePatchMissing) b.append(el('div', { text: 'CloudCLI patch 29 (archive sessions through the Agent API) is missing: restart CloudCLI. Merged and closed PRs keep their sessions until then.' }));
+      if (s.sessionPatchMissing) b.append(el('div', { text: 'CloudCLI patch 29 (archive, move and remove sessions through the Agent API) is missing: run the kit\'s install.sh, then restart CloudCLI. Merged and closed PRs keep their sessions and worktrees until then.' }));
       kids.push(b);
     }
     const meta = [s.running ? `running: ${s.running}` : 'idle'];
@@ -175,14 +183,17 @@ function build(root, host) {
     refresh.addEventListener('click', () => act(refresh, 'polling…', 'poll', () => host.rpc('POST', 'poll')));
     kids.push(el('p', { class: 'meta' }, refresh, meta.join(' · ')));
     if (notice) kids.push(el('p', { class: 'err', text: notice }));
-    const repos = [...new Set([...(s.config?.repos ?? []), ...s.prs.map((p) => p.repo)])];
+    const open = s.prs.filter((p) => !ended(p));
+    const repos = [...new Set([...(s.config?.repos ?? []), ...open.map((p) => p.repo)])];
     for (const repo of repos) {
-      const prs = s.prs.filter((p) => p.repo === repo);
+      const prs = open.filter((p) => p.repo === repo);
       const table = el('table');
       if (prs.length) table.append(...prs.map(row));
-      else table.append(el('tr', {}, el('td', { class: 'empty', text: 'no PRs' })));
+      else table.append(el('tr', {}, el('td', { class: 'empty', text: 'no open PRs' })));
       kids.push(el('h3', { text: repo }), table);
     }
+    const done = s.prs.filter(ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+    if (done.length) kids.push(el('h3', { text: 'Merged and closed' }), el('table', {}, ...done.map(row)));
     return kids;
   }
 

@@ -37,9 +37,10 @@ export function needsRun(entry, pr, events, opts) {
   return { needed: reasons.length > 0, reasons };
 }
 
-// `manual` ("Review now" in the tab) skips the hourly limit once.
+// `manual` ("Review now" in the tab) skips the hourly limit once. A reopened PR whose sessions and
+// worktree are not back yet (`ended`) waits for them.
 export function isEligible(entry, now, perPrMinMinutes) {
-  if (!entry.needsRun || BUSY.includes(entry.status) || TERMINAL.includes(entry.status)) return false;
+  if (!entry.needsRun || entry.ended || BUSY.includes(entry.status) || TERMINAL.includes(entry.status)) return false;
   return !!entry.manual || !entry.lastRunAt || now - entry.lastRunAt >= perPrMinMinutes * MIN;
 }
 

@@ -793,12 +793,29 @@ to run next, past the per-PR interval once, and asks the agent even when nothing
 for rows that are running, merged, closed or skipped, and the row says `queued` until its run starts. It
 also re-runs a PR held by a partial write. Both buttons refuse while a `--once` is reviewing.
 
-A PR that leaves the open list is looked up once (read-only) and shows as `merged` or `closed`. Either
-way the plugin archives its sessions in CloudCLI, the one it opened and an earlier one it imported,
-through the Agent API route launcher [patch 29](#how-the-patching-works) adds; a PR that reopens is
-watched again and gets them back. When that route isn't loaded yet the tab says
-`patch 29 (archive sessions through the Agent API) is missing: restart CloudCLI`, and each later poll
-tries again.
+A PR that leaves the open list is looked up once (read-only) and shows as `merged` or `closed`.
+Either way the plugin puts it away, once, in order, through the Agent API routes launcher
+[patch 29](#how-the-patching-works) adds:
+
+1. Its sessions, the one it opened and an earlier one it imported (one you started by hand
+   included), move to the repo's clone, as the folder chip would move them.
+2. Its worktree `<clone>.pr-review.<N>` is removed, with the refs it was checked out from
+   (`refs/pr-review/<N>` and `<N>-base`). A worktree with uncommitted work (a change to a tracked
+   file, or an untracked file that isn't the plugin's own `.pr-review/` or
+   `.claude/settings.local.json`) is kept, and the row says `worktree kept: uncommitted changes`.
+   No other worktree is ever touched.
+3. The sessions are archived.
+
+Each step is recorded, so one that fails is retried on a later poll from where it stopped. A PR
+that reopens gets it all back in reverse: the worktree is recreated, each session moves back to
+where it was and is restored, and the PR doesn't run until that is done. `pruneDays` (7) after the
+plugin first saw it end, a PR that is still merged or closed is forgotten: its sessions are removed
+as the sidebar's Delete removes them (transcripts included), its worktree goes unless it holds
+uncommitted work, and its refs, its record in `~/.local/share/cloudcli-pr-review/prs/` and its state
+entry are deleted. Seen again after that, it is a new PR. The tab lists merged and closed PRs from
+every repo in one section at the bottom, newest end first, each with its repo and when it will be
+removed. When a route isn't loaded yet the tab says `patch 29 (archive, move and remove sessions
+through the Agent API) is missing`, and each later poll tries again.
 
 The agent is asked only when something changed. Its last valid answer is kept in the PR's record
 (`answer.json`) until some of it lands on GitHub. So when a run fails after the agent answered (a
@@ -820,6 +837,7 @@ seeds it once and never overwrites it:
 | `apiKey` | `""`: create one in Settings > API & Tokens |
 | `cloudcliUrl` | `http://127.0.0.1:3001` |
 | `pollMinutes`, `perPrMinMinutes` | `10`, `60`: the poll interval, and the least time between runs of one PR |
+| `pruneDays` | `7`: how long a merged or closed PR stays before its sessions, worktree and record are removed |
 | `model` | `opus` |
 | `trustedAssociations` | `OWNER`, `MEMBER`, `COLLABORATOR` |
 | `ignoreAuthors` | `coveralls` |

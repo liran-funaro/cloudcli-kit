@@ -42,6 +42,7 @@ const tests = [
     assert.equal(L.isEligible({ ...entry, needsRun: false }, now, 60), false);
     for (const status of ['merged', 'closed']) assert.equal(L.isEligible({ ...entry, status, manual: true }, now, 60), false, `${status} never runs`);
     assert.equal(L.pickNext([{ ...entry, key: 'm', status: 'merged' }], now, 60), null, 'a merged PR is never picked');
+    assert.equal(L.isEligible({ ...entry, ended: { moved: {} }, manual: true }, now, 60), false, 'a reopened PR waits until what was put away is back');
     assert.equal(L.nextEligibleAt({ ...entry, lastRunAt: 1000 }, 60), 1000 + 3600000);
     assert.equal(L.nextEligibleAt(entry, 60), null);
   }],
@@ -364,7 +365,7 @@ if (domAt >= 0) {
   const evil = '<img src=x onerror=alert(1)>';
   const status = {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Chaguar/committer', 'Chaguar/empty'] },
-    lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, archivePatchMissing: true,
+    lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
@@ -374,7 +375,11 @@ if (domAt >= 0) {
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
-        liranChanges: 0, sessionId: null, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '' })),
+        liranChanges: 0, sessionId: null, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
+        endedAt: /^(merged|closed)$/.test(st) ? Date.now() - (i + 1) * 3600000 : null, removeAt: /^(merged|closed)$/.test(st) ? Date.now() + 4.5 * 86400000 : null })),
+      { key: 'Chaguar/empty#40', repo: 'Chaguar/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
+        statusDetail: 'worktree kept: uncommitted changes', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null, earlierSessionId: null,
+        imported: false, prUrl: 'https://github.com/Chaguar/empty/pull/40', summary: '', endedAt: Date.now() - 60000, removeAt: Date.now() - 1000 },
     ],
   };
   const calls = [];
@@ -391,9 +396,21 @@ if (domAt >= 0) {
   const text = shadow.textContent;
   assert.match(shadow.querySelector('.banner').textContent, /apiKey is empty/, 'problem banner');
   assert.match(shadow.querySelector('.banner').textContent, /patch 28/, 'patch 28 banner');
-  assert.match(shadow.querySelector('.banner').textContent, /patch 29 \(archive sessions through the Agent API\) is missing: restart CloudCLI/, 'patch 29 banner');
+  assert.match(shadow.querySelector('.banner').textContent, /patch 29 \(archive, move and remove sessions through the Agent API\) is missing: run the kit's install\.sh, then restart CloudCLI/, 'patch 29 banner');
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
-  assert.equal(shadow.querySelectorAll('table').length, 2, 'one table per repo');
+  assert.equal(shadow.querySelectorAll('table').length, 3, 'one table per repo, and one for merged and closed');
+  const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
+  assert.deepEqual(heads, ['Chaguar/committer', 'Chaguar/empty', 'Merged and closed'], 'merged and closed PRs go last, in one section for all repos');
+  const tables = [...shadow.querySelectorAll('table')];
+  const nums = (t) => [...t.querySelectorAll('tr a')].filter((a) => a.textContent.startsWith('#')).map((a) => a.textContent.split(' ')[0]);
+  assert.deepEqual(nums(tables[0]), ['#933', '#7', '#20', '#21', '#23', '#24'], 'open PRs stay grouped per repo');
+  assert.equal(tables[1].textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
+  assert.deepEqual(nums(tables[2]), ['#40', '#22', '#25'], 'the newest end first');
+  const endRows = [...tables[2].querySelectorAll('tr')];
+  assert.match(endRows[0].textContent, /Chaguar\/empty · by carol · removed on the next poll/, 'an ended row shows its repo, and when it is removed');
+  assert.match(endRows[1].textContent, /Chaguar\/committer · by bob · removed in 5 days/);
+  assert.match(endRows[0].textContent, /worktree kept: uncommitted changes/, 'and why its worktree is kept');
+  assert.doesNotMatch(tables[0].textContent, /removed in|Chaguar\/committer · by/, 'open rows show neither');
   assert.equal(shadow.querySelectorAll('img').length, 0, 'server strings are not parsed as HTML');
   assert.ok(text.includes(evil), 'the title is shown as text');
   const hrefs = [...shadow.querySelectorAll('a')].map((a) => a.getAttribute('href'));
@@ -543,10 +560,31 @@ for (const [name, fn] of tests) {
     assert.deepEqual(L.touchesClaudeConfig(await io.changedFiles(p.path, head)).sort(), ['.claude', 'x/.mcp.json']);
     assert.deepEqual(await io.changedFiles(w.path, head), []); // worktree 7 is still at the first commit
     assert.throws(() => { fs.writeFileSync(path.join(tmp, 'bad.json'), '{'); io.readJson(path.join(tmp, 'bad.json'), null); });
+    // Put away: only the plugin's own worktree goes, and only without uncommitted work.
+    const r = await io.ensureWorktree(c, 11, sha);
+    for (const ref of ['refs/pr-review/11', 'refs/pr-review/11-base', 'refs/pr-review/12']) await g('update-ref', ref, sha);
+    fs.mkdirSync(path.join(r.path, '.pr-review', 'context'), { recursive: true });
+    fs.writeFileSync(path.join(r.path, '.pr-review', 'context', 'pr.md'), 'x');
+    fs.mkdirSync(path.join(r.path, '.claude'));
+    fs.writeFileSync(path.join(r.path, '.claude', 'settings.local.json'), '{}');
+    assert.equal(await io.removeWorktree(c, 11), 'removed', "the plugin's own untracked files don't count");
+    assert.ok(!fs.existsSync(r.path) && !(await g('worktree', 'list')).includes(r.path), 'the worktree is gone, from disk and from git');
+    await io.deleteRefs(c, 11);
+    const refs = (await g('for-each-ref', '--format=%(refname)', 'refs/pr-review/')).trim().split('\n');
+    assert.deepEqual(refs, ['refs/pr-review/12'], 'both of its refs are deleted, and no other');
+    await io.deleteRefs(c, 11); // missing refs are no error
+    assert.equal(await io.removeWorktree(c, 11), 'gone');
+    assert.equal(await io.removeWorktree(c, 7), 'kept', 'a tracked change keeps it');
+    assert.ok(fs.existsSync(`${c}.pr-review.7`));
+    const u = await io.ensureWorktree(c, 12, sha);
+    fs.writeFileSync(path.join(u.path, 'notes.txt'), 'mine');
+    assert.equal(await io.removeWorktree(c, 12), 'kept', 'an untracked file of anyone else keeps it');
+    await assert.rejects(io.removeWorktree(c, 8), /not a worktree/, 'a directory that is not its worktree is never touched');
+    assert.ok(fs.existsSync(`${c}.pr-review.8`));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  console.log('ok ensureWorktree on a temp repo');
+  console.log('ok ensureWorktree, removeWorktree and deleteRefs on a temp repo');
 }
 
 // The backend's poll and run, against a fake io (same function names as io.mjs) and temp dirs.
@@ -596,7 +634,11 @@ for (const [name, fn] of tests) {
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
       applyPlan: async (a) => { log('applyPlan', a); return 'R1'; },
       prMerged: async (repo, num) => { log('prMerged', num); return false; },
-      archiveSession: async (a) => { log('archiveSession', [a.sessionId, a.archived]); return { status: 200 }; },
+      archiveSession: async (a) => { log('archiveSession', [a.sessionId, a.archived]); log('order', 'archive'); return { status: 200 }; },
+      moveSession: async (a) => { log('moveSession', [a.sessionId, a.folder]); log('order', 'move'); return { status: 200 }; },
+      removeSession: async (a) => { log('removeSession', a.sessionId); log('order', 'remove'); return { status: 200 }; },
+      removeWorktree: async (c, num) => { log('removeWorktree', num); log('order', 'worktree'); return 'removed'; },
+      deleteRefs: async (c, num) => { log('deleteRefs', num); log('order', 'refs'); },
       ...over,
     };
     const deps = { io, now: () => T, config: { repos: { [REPO]: clone }, apiKey: 'cloudcli-key-123456', cloudcliUrl: 'http://x', secretFiles: [] }, paths };
@@ -672,39 +714,118 @@ for (const [name, fn] of tests) {
       assert.equal(reopened.pr1().status, 'reviewed', 'a merged entry back in the open list is watched again');
       assert.match((await S.handle(world({ entries: entry({ status: 'merged' }) }).deps, 'POST', '/run', { key: K })).error, /merged/, 'Review now refuses a merged PR');
     }],
-    ["poll archives a merged PR's sessions once, and restores them on reopen", async () => {
-      const w = world({ prs: { [REPO]: [] }, io: { prMerged: async () => true },
-        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, sessionId: 's1', earlierSessionId: 's-imp' }) });
+    ['end: a merged PR is put away in order, once: sessions to the clone, worktree and refs, archive', async () => {
+      const w = world({ prs: { [REPO]: [] }, io: { prMerged: async () => true } });
+      const sdlr = w.clone + '.sdlr';
+      w.deps.state = { repos: {}, prs: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0,
+        sessionId: 's1', sessionFolder: w.wt, earlierSessionId: 's-imp', earlierSessionFolder: sdlr, archived: true }) };
       await S.pollOnce(w.deps);
-      assert.deepEqual(w.calls.archiveSession, [['s1', true], ['s-imp', true]], 'its own and the imported session are archived');
-      assert.deepEqual([w.pr1().status, w.pr1().archived], ['merged', true]);
+      assert.deepEqual(w.calls.order, ['move', 'move', 'worktree', 'refs', 'archive', 'archive'], 'move, then the worktree and its refs, then archive');
+      assert.deepEqual(w.calls.moveSession, [['s1', w.clone], ['s-imp', w.clone]], "both sessions, its own and the imported one, move to the repo's clone");
+      assert.deepEqual(w.calls.archiveSession, [['s1', true], ['s-imp', true]]);
+      const e = w.pr1();
+      assert.deepEqual([e.status, e.endedAt, e.statusDetail, e.archived], ['merged', T, '', undefined], 'endedAt is when the plugin first saw it end');
+      assert.deepEqual(e.ended, { moved: { s1: w.wt, 's-imp': sdlr }, worktree: 'removed', archived: true }, 'each step is recorded, with where each session was');
+      w.deps.now = () => T + 10 * min;
       await S.pollOnce(w.deps);
-      assert.equal(w.calls.archiveSession.length, 2, 'once');
-      w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1' })];
-      await S.pollOnce(w.deps);
-      assert.deepEqual(w.calls.archiveSession.slice(2), [['s1', false], ['s-imp', false]], 'a reopened PR gets its sessions back');
-      assert.deepEqual([w.pr1().status, w.pr1().archived], ['reviewed', undefined]);
+      assert.deepEqual([w.calls.order.length, w.pr1().endedAt], [6, T], 'done once, and the clock is not reset');
+      const row = S.statusJson(w.deps).prs[0];
+      assert.deepEqual([row.endedAt, row.removeAt], [T, T + 7 * 24 * 60 * min], '/status says when it will be removed');
+      w.deps.config.pruneDays = 2;
+      assert.equal(S.statusJson(w.deps).prs[0].removeAt, T + 2 * 24 * 60 * min, 'after pruneDays');
+
+      const dirty = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false, sessionId: 's1' }),
+        io: { removeWorktree: async () => { (dirty.calls.order ??= []).push('worktree'); return 'kept'; } } });
+      await S.pollOnce(dirty.deps);
+      assert.deepEqual(dirty.calls.order, ['move', 'worktree', 'archive'], 'a dirty worktree keeps its refs, and the session is still archived');
+      assert.deepEqual([dirty.pr1().status, dirty.pr1().statusDetail, dirty.pr1().ended.worktree], ['closed', 'worktree kept: uncommitted changes', 'kept']);
       const none = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false }) });
       await S.pollOnce(none.deps);
-      assert.deepEqual([none.calls.archiveSession, none.pr1().archived], [undefined, true], 'no session: nothing to call, and done');
+      assert.deepEqual([none.calls.order, none.pr1().ended], [['worktree', 'refs'], { moved: {}, worktree: 'removed', archived: true }], 'no session: only the worktree, and done');
     }],
-    ['archive: a missing patch 29 leaves it for a later poll, a missing session does not', async () => {
-      let reply = { status: 404, error: 'Cannot POST /api/agent/sessions/s1/archive' };
-      const w = world({ prs: { [REPO]: [] }, io: { archiveSession: async (a) => { (w.calls.archiveSession ??= []).push(a.sessionId); return reply; } },
-        entries: entry({ status: 'reviewed', needsRun: false, sessionId: 's1' }) });
-      await S.pollOnce(w.deps);
-      assert.deepEqual([w.pr1().status, w.pr1().archived, w.state().archivePatchMissing], ['closed', undefined, true], 'status kept, archive retried later');
-      assert.equal(S.statusJson(w.deps).archivePatchMissing, true, 'the tab is told');
-      reply = { status: 500, error: 'db locked' };
+    ['end: a failed step is retried on a later poll from where it stopped', async () => {
+      let fail = 's-imp';
+      const w = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false, sessionId: 's1', earlierSessionId: 's-imp' }),
+        io: { moveSession: async (a) => { (w.calls.moveSession ??= []).push(a.sessionId); return a.sessionId === fail ? { status: 500, error: 'db locked' } : { status: 200 }; } } });
+      assert.match((await S.pollOnce(w.deps)).errors.join(), /O\/r#1: moving session s-imp failed \(500\): db locked/);
+      assert.deepEqual([w.pr1().ended, w.calls.removeWorktree], [{ moved: { s1: null } }, undefined], 'the worktree stays while a session may still be in it');
+      fail = null;
+      w.io.removeWorktree = async () => { throw new Error('git worktree remove failed: locked'); };
+      assert.match((await S.pollOnce(w.deps)).errors.join(), /locked/);
+      assert.deepEqual(w.calls.moveSession, ['s1', 's-imp', 's-imp'], 'only the session that had not moved is moved again');
+      assert.deepEqual([w.pr1().ended.worktree, w.calls.archiveSession], [undefined, undefined], 'nothing is archived before the worktree step');
+      w.io.removeWorktree = async () => 'removed';
+      w.io.archiveSession = async (a) => ({ status: 500, error: 'db locked' });
       assert.match((await S.pollOnce(w.deps)).errors.join(), /archiving session s1 failed \(500\): db locked/);
-      assert.equal(w.pr1().archived, undefined, 'a failure is retried too');
+      assert.deepEqual([w.pr1().ended.worktree, w.pr1().ended.archived, w.calls.deleteRefs], ['removed', undefined, [1]]);
+      w.io.archiveSession = async () => ({ status: 200 });
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().ended, w.calls.moveSession.length], [{ moved: { s1: null, 's-imp': null }, worktree: 'removed', archived: true }, 3]);
+    }],
+    ['reopen: the worktree comes back, the sessions move back and are restored, and the clock is cleared', async () => {
+      const w = world({ prs: { [REPO]: [] }, io: { prMerged: async () => true } });
+      const sdlr = w.clone + '.sdlr';
+      fs.mkdirSync(sdlr);
+      w.deps.state = { repos: {}, prs: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0,
+        sessionId: 's1', sessionFolder: w.wt, earlierSessionId: 's-imp', earlierSessionFolder: sdlr, worktree: w.wt }) };
+      await S.pollOnce(w.deps);
+      fs.rmSync(sdlr, { recursive: true });
+      w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1' })];
+      let restore = { status: 500, error: 'db locked' };
+      w.io.archiveSession = async (a) => { (w.calls.archiveSession ??= []).push([a.sessionId, a.archived]); return a.archived ? { status: 200 } : restore; };
+      w.io.fetchHead = async (c, repo, num, baseRef) => { (w.calls.fetchHead ??= []).push([num, baseRef]); return 'h1'; };
+      await S.pollOnce(w.deps);
+      assert.deepEqual(w.calls.fetchHead, [[1, undefined]], 'the head is fetched again');
+      assert.ok(fs.existsSync(w.wt), 'and the worktree recreated');
+      assert.deepEqual(w.calls.moveSession.slice(2), [['s1', w.wt], ['s-imp', w.wt]], 'each session moves back where it was, or into the worktree when that folder is gone');
+      assert.deepEqual([w.pr1().status, w.pr1().endedAt, w.pr1().ended], ['reviewed', undefined, { moved: {}, archived: true }], 'a failed restore is retried, with the clock cleared');
+      assert.equal(L.isEligible({ ...w.pr1(), needsRun: true }, T, 60), false, 'and nothing runs until it is back');
+      assert.equal((await S.runOne(K, w.deps)).statusDetail, 'reopened: its sessions are not back in place yet; retried on a later poll', '--once neither');
+      restore = { status: 200 };
+      await S.pollOnce(w.deps);
+      assert.deepEqual(w.calls.archiveSession.slice(-2), [['s1', false], ['s-imp', false]], 'the sessions are restored');
+      assert.equal(w.pr1().ended, undefined, 'and the entry is open again');
+      assert.equal(w.calls.fetchHead.length, 1, 'the worktree was recreated once');
+    }],
+    ['prune: after pruneDays the sessions, worktree, refs, record and entry go; never before', async () => {
+      const ended = { moved: { s1: null, 's-imp': null }, worktree: 'removed', archived: true };
+      const w = world({ prs: { [REPO]: [] }, entries: entry({ status: 'merged', needsRun: false, sessionId: 's1', earlierSessionId: 's-imp', endedAt: T - 7 * 24 * 60 * min + min, ended }) });
+      fs.mkdirSync(path.join(w.record, 'backup'), { recursive: true });
+      fs.writeFileSync(path.join(w.record, 'summary.md'), 'x');
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.calls.order, Object.keys(w.state().prs)], [undefined, [K]], 'a minute before pruneDays nothing goes');
+      w.deps.now = () => T + min;
+      await S.pollOnce(w.deps);
+      assert.deepEqual(w.calls.order, ['remove', 'remove', 'worktree', 'refs'], 'the sessions are removed first, then the worktree (unless dirty) and its refs');
+      assert.deepEqual(w.calls.removeSession, ['s1', 's-imp'], 'both sessions');
+      assert.deepEqual([fs.existsSync(w.record), w.state().prs], [false, {}], 'its record dir and its entry are gone');
+      w.io.listOpenPRs = async () => [mkPr(1)];
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().status, w.pr1().needsRun, w.pr1().ended], ['new', true, undefined], 'seen again, it is a new PR');
+      const open = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, endedAt: T - 30 * 24 * 60 * min }) });
+      await S.pollOnce(open.deps);
+      assert.deepEqual([open.calls.removeSession, open.pr1().status], [undefined, 'reviewed'], 'an open PR is never pruned');
+      const later = world({ prs: { [REPO]: [] }, entries: entry({ status: 'closed', mergeChecked: true, endedAt: T - 3 * 24 * 60 * min, ended }) });
+      later.deps.config.pruneDays = 3;
+      await S.pollOnce(later.deps);
+      assert.deepEqual(later.state().prs, {}, 'pruneDays is read from the config');
+    }],
+    ['patch 29 missing: each step waits for a later poll, a missing session does not', async () => {
+      let reply = { status: 404, error: 'Cannot POST /api/agent/sessions/s1/cwd' };
+      const w = world({ prs: { [REPO]: [] }, io: { moveSession: async () => reply }, entries: entry({ status: 'reviewed', needsRun: false, sessionId: 's1' }) });
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().status, w.pr1().ended, w.calls.order, w.state().sessionPatchMissing], ['closed', { moved: {} }, undefined, true], 'nothing after the move is done');
+      assert.equal(S.statusJson(w.deps).sessionPatchMissing, true, 'the tab is told');
+      reply = { status: 501, error: 'kit-agents.js is not installed' };
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().ended, w.state().sessionPatchMissing], [{ moved: {} }, true], 'a 501 (no kit-agents.js) is the route missing too');
       reply = { status: 404, code: 'SESSION_NOT_FOUND', error: 'Session "s1" was not found' };
       await S.pollOnce(w.deps);
-      assert.deepEqual([w.pr1().archived, w.calls.archiveSession.length], [true, 3], 'a session CloudCLI no longer has is done');
-      const ok = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false, sessionId: 's1' }) });
-      ok.deps.state = { ...ok.state(), archivePatchMissing: true };
-      await S.pollOnce(ok.deps);
-      assert.equal(ok.state().archivePatchMissing, false, 'a route that answers clears the banner');
+      assert.deepEqual([w.pr1().ended, w.state().sessionPatchMissing], [{ moved: { s1: null }, worktree: 'removed', archived: true }, false], 'a session CloudCLI no longer has is done, and a route that answers clears the banner');
+      const p = world({ prs: { [REPO]: [] }, io: { removeSession: async () => ({ status: 404, error: 'Cannot DELETE' }) },
+        entries: entry({ status: 'merged', needsRun: false, sessionId: 's1', endedAt: 1, ended: { moved: {}, worktree: 'removed', archived: true } }) });
+      await S.pollOnce(p.deps);
+      assert.deepEqual([Object.keys(p.state().prs), p.state().sessionPatchMissing, p.calls.removeWorktree], [[K], true, undefined], 'a prune waits for the route too');
     }],
     ['poll re-queues a reviewed PR on a new head', async () => {
       const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'old', lastEventAt: 0 }) });
@@ -1040,7 +1161,7 @@ for (const [name, fn] of tests) {
       await S.runOne(K, bad.w.deps);
       const b = bad.w.calls.runAgent[0];
       assert.deepEqual([b.sessionId, b.projectPath], [undefined, bad.w.wt]);
-      assert.equal(bad.w.pr1().earlierSessionId, 's-imp');
+      assert.deepEqual([bad.w.pr1().earlierSessionId, bad.w.pr1().earlierSessionFolder], ['s-imp', bad.folder], 'the earlier session and its folder are kept');
       assert.match(bad.w.pr1().statusDetail, /hooks/);
     }],
     ['run: rule 2 re-checks an imported folder on every run', async () => {

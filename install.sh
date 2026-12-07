@@ -171,6 +171,7 @@ if [[ $PR_REVIEW == 1 ]]; then
 {
   "pollMinutes": 10,
   "perPrMinMinutes": 60,
+  "pruneDays": 7,
   "model": "opus",
   "trustedAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
   "ignoreAuthors": ["coveralls"],

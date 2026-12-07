@@ -13,12 +13,13 @@ import { fileURLToPath } from 'node:url';
 import * as L from './logic.mjs';
 
 const MIN = 60000;
+const DAY = 24 * 60 * MIN;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUSY = ['running', 'slow'];
 const DEFAULTS = {
   repos: {}, apiKey: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], promptFile: null,
-  secretFiles: ['~/.config/secrets.sh'],
+  secretFiles: ['~/.config/secrets.sh'], pruneDays: 7,
 };
 const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
@@ -127,9 +128,10 @@ export async function pollOnce(deps) {
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first, changedAt: now });
       Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft,
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
-      if (L.TERMINAL.includes(e.status)) { // reopened (its sessions are restored below)
+      if (L.TERMINAL.includes(e.status)) { // reopened (syncEnded below gives back what it put away)
         Object.assign(e, { status: e.lastReviewedSha ? 'reviewed' : 'new', statusDetail: '' });
         delete e.mergeChecked;
+        delete e.endedAt;
       }
       if (!needed || BUSY.includes(e.status)) return; // a run records its own outcome; the next poll catches up
       if (!e.needsRun) e.changedAt = now;
@@ -149,35 +151,98 @@ export async function pollOnce(deps) {
       Object.assign(e, { status: merged ? 'merged' : 'closed', statusDetail: '', needsRun: false, manual: false, mergeChecked: merged !== null });
     }
   }
-  await syncArchive(state, cfg, deps, errors);
+  await syncEnded(state, cfg, deps, errors);
   save(deps);
   return { errors };
 }
 
-// A merged or closed PR's sessions (its own and an imported earlier one) are archived in CloudCLI
-// once, and restored if it reopens, through launcher patch 29's route. A failure leaves `archived`
-// as it was, so the next poll retries; a 404 without SESSION_NOT_FOUND is the route missing.
-async function syncArchive(state, cfg, deps, errors) {
-  for (const e of Object.values(state.prs)) {
-    const want = L.TERMINAL.includes(e.status);
-    if (!!e.archived === want) continue;
-    let done = true;
-    for (const sessionId of [e.sessionId, e.earlierSessionId].filter(Boolean)) {
-      const r = await deps.io.archiveSession({ url: cfg.cloudcliUrl, apiKey: cfg.apiKey, sessionId, archived: want });
-      if (r.status === 404 && r.code === 'SESSION_NOT_FOUND') continue; // gone from CloudCLI: nothing to do
-      if (r.status === 404) {
-        state.archivePatchMissing = true;
-        return;
+const sessionsOf = (e) => [e.sessionId, e.earlierSessionId].filter(Boolean);
+const MISSING = new Error('launcher patch 29 is missing');
+
+// One call to a launcher patch 29 route. A session CloudCLI no longer has counts as done; any other
+// failure throws, which leaves the step for a later poll. A 404 without SESSION_NOT_FOUND, or a 501
+// (kit-agents.js not installed), is the route missing.
+async function settle(state, what, call) {
+  const r = await call;
+  if ((r.status === 404 && r.code !== 'SESSION_NOT_FOUND') || r.status === 501) throw MISSING;
+  if (r.status !== 404 && !(r.status >= 200 && r.status < 300)) throw new Error(`${what} failed (${r.status}): ${r.error}`);
+  state.sessionPatchMissing = false;
+}
+
+// A merged or closed PR is put away once, in order, each step recorded in `e.ended` so a failed one is
+// retried on a later poll from where it stopped: its sessions (its own and an imported earlier one)
+// move to the repo's clone, its worktree and refs go (the worktree is kept when it holds uncommitted
+// work), and the sessions are archived. A PR that reopens gets them back in reverse; until it has,
+// it doesn't run. `pruneDays` after the plugin first saw it end, the PR is forgotten: its sessions are
+// removed as the sidebar's Delete does, then its worktree (unless dirty), refs, record and entry.
+async function syncEnded(state, cfg, deps, errors) {
+  const { io } = deps;
+  const now = deps.now();
+  const api = { url: cfg.cloudcliUrl, apiKey: cfg.apiKey };
+  const step = (what, call) => settle(state, what, call);
+  try {
+    for (const e of Object.values(state.prs)) {
+      const clone = cfg.repos[e.repo];
+      const ended = L.TERMINAL.includes(e.status);
+      if (!clone || (!ended && !e.ended)) continue;
+      try {
+        if (ended) {
+          e.endedAt ??= now;
+          const d = (e.ended ??= { moved: {} });
+          for (const [sid, from] of [[e.sessionId, e.sessionFolder], [e.earlierSessionId, e.earlierSessionFolder]]) {
+            if (!sid || sid in d.moved) continue;
+            await step(`moving session ${sid}`, io.moveSession({ ...api, sessionId: sid, folder: clone }));
+            d.moved[sid] = from ?? null;
+          }
+          if (!d.worktree) {
+            const w = await io.removeWorktree(clone, e.number);
+            if (w !== 'kept') await io.deleteRefs(clone, e.number);
+            d.worktree = w;
+          }
+          if (d.worktree === 'kept') e.statusDetail = 'worktree kept: uncommitted changes';
+          if (!d.archived) {
+            for (const sid of sessionsOf(e)) await step(`archiving session ${sid}`, io.archiveSession({ ...api, sessionId: sid, archived: true }));
+            d.archived = true;
+            delete e.archived; // the flag before `ended`
+          }
+        } else {
+          const d = e.ended;
+          const wt = `${clone}.pr-review.${e.number}`;
+          if (d.worktree && d.worktree !== 'kept') await io.ensureWorktree(clone, e.number, await io.fetchHead(clone, e.repo, e.number));
+          delete d.worktree;
+          for (const [sid, to] of Object.entries(d.moved)) {
+            await step(`moving session ${sid} back`, io.moveSession({ ...api, sessionId: sid, folder: to && fs.existsSync(to) ? to : wt }));
+            delete d.moved[sid];
+          }
+          if (d.archived) {
+            for (const sid of sessionsOf(e)) await step(`restoring session ${sid}`, io.archiveSession({ ...api, sessionId: sid, archived: false }));
+          }
+          delete e.ended;
+        }
+      } catch (err) {
+        if (err === MISSING) throw err;
+        errors.push(`${e.key}: ${err.message}`);
       }
-      if (!(r.status >= 200 && r.status < 300)) {
-        errors.push(`${e.key}: ${want ? 'archiving' : 'restoring'} session ${sessionId} failed (${r.status}): ${r.error}`);
-        done = false;
-        break;
-      }
-      state.archivePatchMissing = false;
     }
-    if (done && want) e.archived = true;
-    if (done && !want) delete e.archived;
+    for (const e of Object.values(state.prs)) {
+      if (!L.TERMINAL.includes(e.status) || !(now - e.endedAt >= cfg.pruneDays * DAY)) continue;
+      const clone = cfg.repos[e.repo];
+      try {
+        for (const sid of sessionsOf(e)) await step(`removing session ${sid}`, io.removeSession({ ...api, sessionId: sid }));
+        if (clone) {
+          await io.removeWorktree(clone, e.number); // a dirty one is left as it is
+          await io.deleteRefs(clone, e.number);
+        }
+        fs.rmSync(recordDir(deps, e.repo, e.number), { recursive: true, force: true });
+        delete state.prs[e.key]; // seen again, it is a new PR
+      } catch (err) {
+        if (err === MISSING) throw err;
+        errors.push(`${e.key}: ${err.message}`);
+      }
+    }
+  } catch (err) {
+    if (err !== MISSING) throw err;
+    state.sessionPatchMissing = true;
   }
 }
 
@@ -324,6 +389,8 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const n = e.number;
   const pr = (await io.listOpenPRs(e.repo)).find((p) => p.number === n);
   if (!pr) stop({ status: 'closed', statusDetail: '', needsRun: false });
+  // Reopened, but what was put away is not all back yet (its session may still be in the clone).
+  if (e.ended) stop({ status: 'waiting', statusDetail: 'reopened: its sessions are not back in place yet; retried on a later poll' });
   const head = await io.fetchHead(clone, e.repo, n, pr.baseRef);
   const wt = await io.ensureWorktree(clone, n, head);
   const events = await io.listEvents(e.repo, n);
@@ -349,7 +416,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
     const problems = folderProblems(e.sessionFolder, deps.io);
     if (problems.length) {
       run.details.push(`earlier session not continued (${problems.join('; ')}); started a new one in the worktree`);
-      Object.assign(e, { earlierSessionId: e.sessionId, sessionId: null, briefed: false, sessionFolder: wt.path });
+      Object.assign(e, { earlierSessionId: e.sessionId, earlierSessionFolder: e.sessionFolder, sessionId: null, briefed: false, sessionFolder: wt.path });
     }
   }
 
@@ -604,17 +671,18 @@ function reviewNow(deps, key) {
 export function statusJson(deps) {
   const now = deps.now();
   const state = stateOf(deps);
-  const per = deps.config ? normalizeConfig(deps.config).perPrMinMinutes : DEFAULTS.perPrMinMinutes;
+  const { perPrMinMinutes: per, pruneDays } = deps.config ? normalizeConfig(deps.config) : DEFAULTS;
   return {
     config: { ok: !sched.problems.length, problems: sched.problems, repos: sched.repos },
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
-    autoPatchMissing: !!state.autoPatchMissing, archivePatchMissing: !!state.archivePatchMissing,
+    autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, mode: e.mode,
       status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail ?? '',
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
+      endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null,
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''),
     })),
   };
