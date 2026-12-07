@@ -30,13 +30,22 @@ const CSS = `
   h3 { margin: 0; padding: 6px 10px; font-size: 14px; font-weight: 600; background: var(--muted, rgba(127,127,127,.08)); }
   h3 .count { font-weight: 400; color: var(--muted-foreground, #9198a1); }
   section .empty { margin: 0; padding: 5px 10px; border-top: 1px solid var(--border, #2f2f2f); }
-  .row { padding: 5px 10px; border-top: 1px solid var(--border, #2f2f2f); }
-  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
-  svg.state { flex: none; }
-  a.title { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+  .wrap { container-type: inline-size; }
+  /* GitHub's list: the icon in its own column, the title and pills as flowing text, the meta line under them,
+     the actions on the right; on a narrow panel the actions drop under the meta line. */
+  .row { padding: 6px 10px; border-top: 1px solid var(--border, #2f2f2f); display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: start; }
+  svg.state { grid-column: 1; margin-top: 2px; }
+  .main { grid-column: 2; min-width: 0; }
+  .acts { grid-column: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
+  .row > :not(svg):not(.main):not(.acts) { grid-column: 2 / -1; }
+  @container (max-width: 560px) { .acts { grid-column: 2 / -1; justify-content: flex-start; margin: 2px 0 0 -6px; } }
+  a.title { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; margin-right: 4px; }
   a.title:hover { text-decoration: underline; color: var(--primary, #2eaadc); }
+  .head .pill { display: inline-block; vertical-align: 1px; margin: 1px 4px 1px 0; }
+  .info { display: block; }
+  .info, .sub { font-size: 13px; }
   .info, .sub { color: var(--muted-foreground, #9198a1); }
-  .row > :not(.line) { margin-left: 24px; }
   .pill { padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; white-space: nowrap;
     border: 1px solid var(--border, #2f2f2f); color: var(--muted-foreground, #9198a1); }
   .pill.approved, .pill.draft, .pill.merged, .pill.closed { color: #fff; border-color: transparent; }
@@ -48,7 +57,6 @@ const CSS = `
   .pill.pending { color: #d29922; } /* Primer attention, 5.7:1 on #2a2a2a */
   .pill.published { color: #4493f8; } /* Primer accent, 4.6:1 on #2a2a2a */
   .pill.busy { color: var(--primary, #2eaadc); }
-  .acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 2px; }
   .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
     color: var(--muted-foreground, #9198a1); cursor: pointer; text-decoration: none; }
   .act:hover:not(:disabled) { border-color: var(--border, #2f2f2f); color: var(--foreground, inherit); }
@@ -183,18 +191,16 @@ function build(root, host) {
   // A small action: a link or a button, with its full name as tooltip and accessible label.
   const action = (tag, text, label, props = {}) => el(tag, { class: 'act', title: label, 'aria-label': label, text, ...props });
 
-  // One line, GitHub's compact list: state icon, title, #N and author, pills, then the actions on the right.
+  // GitHub's compact list: the state icon, then the title with its pills and the meta line under it, the actions on the right
   // The status detail, a result and any open panel go below it.
   function row(p) {
     const tr = el('div', { class: 'row' });
-    const line = el('div', { class: 'line' }, stateIcon(ended(p) ? p.status : p.draft ? 'draft' : 'open'),
-      el('a', { class: 'title', href: p.prUrl, target: '_blank', rel: 'noopener', text: p.title }));
+    const line = el('div', { class: 'head' }, el('a', { class: 'title', href: p.prUrl, target: '_blank', rel: 'noopener', text: p.title }));
     const info = el('span', { class: 'info' }, el('span', { class: 'num', text: `#${p.number}` }),
       ` · ${ended(p) ? `${p.repo} · ` : ''}by ${p.author}`);
     if (p.lastRunAt) info.append(` · last run ${fmt(p.lastRunAt)}`);
     if (p.nextRunAt) info.append(` · next run after ${fmt(p.nextRunAt)}`);
     if (ended(p) && p.removeAt) info.append(` · ${removal(p.removeAt)}`);
-    line.append(info);
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
     if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));
     if (p.mode === 'default') line.append(el('span', { class: 'pill tag', text: 'read-only' }));
@@ -235,8 +241,7 @@ function build(root, host) {
     now.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
     now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
     acts.append(now);
-    line.append(acts);
-    tr.append(line);
+    tr.append(stateIcon(ended(p) ? p.status : p.draft ? 'draft' : 'open'), el('div', { class: 'main' }, line, info), acts);
     if (p.statusDetail) tr.append(el('div', { class: 'sub', text: p.statusDetail }));
     const a = applied.get(p.key);
     if (a) tr.append(el('div', { class: a.error ? 'sub err applied' : 'sub applied', text: a.error ?? a.text }));
