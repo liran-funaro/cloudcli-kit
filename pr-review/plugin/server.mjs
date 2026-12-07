@@ -126,7 +126,7 @@ export async function pollOnce(deps) {
       seen.add(key);
       const { needed, reasons } = L.needsRun(state.prs[key], pr, events[i], opts);
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first, changedAt: now });
-      Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft,
+      Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
       if (L.TERMINAL.includes(e.status)) { // reopened (syncEnded below gives back what it put away)
         Object.assign(e, { status: e.lastReviewedSha ? 'reviewed' : 'new', statusDetail: '' });
@@ -761,7 +761,7 @@ export function statusJson(deps) {
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
-      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, mode: e.mode,
+      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, mode: e.mode,
       status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail ?? '',
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,

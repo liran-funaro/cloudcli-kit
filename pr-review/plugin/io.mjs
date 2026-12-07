@@ -7,6 +7,7 @@
 //   PullRequestReviewComment: id, body, path, line, originalLine, startLine
 //     (no thread id and no diff side on the comment: both come from the thread)
 //   PullRequestReviewThread: id, diffSide, startDiffSide, comments(first){id}
+//   Repository.pullRequests(states, first, after){number, reviewDecision}: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or null
 //   Inputs: AddPullRequestReviewInput{pullRequestId, commitOID},
 //     DeletePullRequestReviewCommentInput{id}, UpdatePullRequestReviewCommentInput{pullRequestReviewCommentId, body},
 //     AddPullRequestReviewThreadInput{pullRequestReviewId, path, line, side, startLine, startSide, body},
@@ -46,12 +47,27 @@ async function gql(query, variables = {}) {
   return out.data;
 }
 
+const DECISIONS_Q = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+  pullRequests(states:OPEN,first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{number reviewDecision}}}}`;
+
+// Read-only: each open PR's reviewDecision, by number (REST doesn't carry it).
+export async function reviewDecisions(repo) {
+  const [owner, name] = repo.split('/');
+  const out = new Map();
+  for (let after = null; ;) {
+    const p = (await gql(DECISIONS_Q, { owner, name, after })).repository.pullRequests;
+    for (const n of p.nodes) out.set(n.number, n.reviewDecision);
+    if (!p.pageInfo.hasNextPage) return out;
+    after = p.pageInfo.endCursor;
+  }
+}
+
 export async function listOpenPRs(repo) {
-  const prs = await rest(`repos/${repo}/pulls?state=open&per_page=100`);
+  const [prs, decisions] = await Promise.all([rest(`repos/${repo}/pulls?state=open&per_page=100`), reviewDecisions(repo)]);
   return prs.map((p) => ({
     repo, number: p.number, nodeId: p.node_id, title: p.title, author: p.user.login, authorType: p.user.type,
     association: p.author_association, draft: p.draft, headSha: p.head.sha, baseRef: p.base.ref, baseSha: p.base.sha,
-    body: p.body ?? '', labels: (p.labels ?? []).map((l) => l.name),
+    body: p.body ?? '', labels: (p.labels ?? []).map((l) => l.name), approved: decisions.get(p.number) === 'APPROVED',
   }));
 }
 

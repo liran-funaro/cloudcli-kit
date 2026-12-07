@@ -1,8 +1,8 @@
 /* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
    GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
    Review now (POST run) queues one PR, and Apply from session (POST apply) writes the
-   newest review block from its session, shown inline in the row. Open PRs are grouped per repo; merged and
-   closed ones from every repo go last, newest end first. Every string from the
+   newest review block from its session, shown inline in the row. Open PRs are grouped per repo, approved
+   ones last; merged and closed ones from every repo go last, newest end first. Every string from the
    server goes in via textContent: PR titles and details are written by other people.
    The host calls mount(container, host) on activate, unmount(container) on leave. */
 
@@ -14,30 +14,74 @@ function removal(at) {
   return days > 1 ? `removed in ${days} days` : days === 1 ? 'removed in 1 day' : 'removed on the next poll';
 }
 
+// GitHub's Primer dark colours: the state icons' foregrounds, and the pills' emphasis backgrounds
+// (white text on each is at least 4.6:1). Everything else is the app's own variables.
+const STATE = { open: '#3fb950', draft: '#9198a1', merged: '#ab7df8', closed: '#f85149' };
+
 const CSS = `
   :host { display: block; }
-  .wrap { padding: 12px 16px; font-size: 13px; color: var(--foreground, inherit); }
+  .wrap { padding: 12px 16px; font-size: 14px; line-height: 1.4; color: var(--foreground, inherit); }
   .banner { margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--destructive, #c0392b);
     background: var(--muted, rgba(127,127,127,.12)); line-height: 1.5; }
-  .meta, .err, .empty { color: var(--muted-foreground, #9aa1ac); margin: 0 0 10px; }
+  .meta, .err, .empty { color: var(--muted-foreground, #9198a1); margin: 0 0 10px; }
   .err { color: var(--destructive, #c0392b); }
-  h3 { margin: 16px 0 6px; font-size: 14px; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
-  td { padding: 6px 8px; border-top: 1px solid var(--border, #262a31); vertical-align: top; }
-  td.status { white-space: nowrap; font-weight: 600; }
-  .sub { color: var(--muted-foreground, #9aa1ac); font-size: 12px; }
-  .tag { margin-left: 6px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border, #262a31); font-size: 11px; }
-  a { color: inherit; text-decoration: underline; }
+  section { margin-bottom: 14px; border: 1px solid var(--border, #2f2f2f); border-radius: 6px; }
+  h3 { margin: 0; padding: 6px 10px; font-size: 14px; font-weight: 600; background: var(--muted, rgba(127,127,127,.08)); }
+  h3 .count { font-weight: 400; color: var(--muted-foreground, #9198a1); }
+  section .empty { margin: 0; padding: 5px 10px; border-top: 1px solid var(--border, #2f2f2f); }
+  .row { padding: 5px 10px; border-top: 1px solid var(--border, #2f2f2f); }
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+  svg.state { flex: none; }
+  a.title { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+  a.title:hover { text-decoration: underline; color: var(--primary, #2eaadc); }
+  .info, .sub { color: var(--muted-foreground, #9198a1); }
+  .row > :not(.line) { margin-left: 24px; }
+  .pill { padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; white-space: nowrap;
+    border: 1px solid var(--border, #2f2f2f); color: var(--muted-foreground, #9198a1); }
+  .pill.approved, .pill.draft, .pill.merged, .pill.closed { color: #fff; border-color: transparent; }
+  .pill.approved { background: #238636; }
+  .pill.draft { background: #656c76; }
+  .pill.merged { background: #8957e5; }
+  .pill.closed { background: #da3633; }
+  .pill.failed { color: #ff7b72; }
+  .pill.busy { color: var(--primary, #2eaadc); }
+  .acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 2px; }
+  .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
+    color: var(--muted-foreground, #9198a1); cursor: pointer; text-decoration: none; }
+  .act:hover:not(:disabled) { border-color: var(--border, #2f2f2f); color: var(--foreground, inherit); }
+  .act:disabled { opacity: .5; cursor: default; }
+  a { color: inherit; }
   button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
   button.link:disabled { opacity: .5; cursor: default; text-decoration: none; }
   .meta button { margin-right: 10px; }
-  .applied { margin: 4px 0 0; }
+  .applied { margin: 2px 0 0; }
   .summary .hint { margin-top: 6px; }
   .summary button { margin-top: 4px; }
   .summary textarea { box-sizing: border-box; width: 100%; height: 240px; resize: vertical; color: inherit; border: 0; }
   pre, .summary textarea { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; overflow: auto; max-height: 320px;
-    background: var(--muted, rgba(127,127,127,.12)); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; white-space: pre-wrap; }
+    background: var(--muted, rgba(127,127,127,.12)); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; white-space: pre-wrap; }
 `;
+
+// 16px state glyphs drawn for this tab, stroked in the state colour: [element, attributes].
+const GLYPH = {
+  open: [['circle', { cx: 8, cy: 8, r: 6 }], ['circle', { cx: 8, cy: 8, r: 2, fill: 'currentColor' }]],
+  draft: [['circle', { cx: 8, cy: 8, r: 6, 'stroke-dasharray': '3 2.3' }]],
+  merged: [['circle', { cx: 4.5, cy: 3.5, r: 1.75 }], ['circle', { cx: 4.5, cy: 12.5, r: 1.75 }], ['circle', { cx: 11.5, cy: 8, r: 1.75 }],
+    ['path', { d: 'M4.5 5.25v5.5M4.5 5.25C4.5 8 7 8 9.75 8' }]],
+  closed: [['circle', { cx: 8, cy: 8, r: 6 }], ['path', { d: 'M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5' }]],
+};
+function svg(tag, attrs) {
+  const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+}
+function stateIcon(state) {
+  const i = svg('svg', { class: 'state', width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5,
+    'stroke-linecap': 'round', color: STATE[state], 'data-state': state, role: 'img', 'aria-label': state });
+  i.append(...GLYPH[state].map(([t, a]) => svg(t, a)));
+  return i;
+}
+const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|queued)/.test(st) ? 'busy' : '');
 
 const pad = (n) => String(n).padStart(2, '0');
 // HH:MM local; "Dec 7 HH:MM" when not today.
@@ -84,7 +128,7 @@ function build(root, host) {
 
   function showLog(key, tr, text) {
     tr.querySelector('pre.log')?.remove();
-    tr.children[1].append(el('pre', { class: 'log', text: text || '(empty)' }));
+    tr.append(el('pre', { class: 'log', text: text || '(empty)' }));
     openLogs.set(key, text);
   }
 
@@ -101,7 +145,7 @@ function build(root, host) {
         copy.textContent = 'Selected: copy it by hand';
       }
     });
-    tr.children[1].append(el('div', { class: 'summary' },
+    tr.append(el('div', { class: 'summary' },
       el('div', { class: 'sub hint', text: 'Paste this into "Finish your review" on GitHub when you submit.' }), box, copy));
   }
 
@@ -130,28 +174,42 @@ function build(root, host) {
     }
   }
 
+  // A small action: a link or a button, with its full name as tooltip and accessible label.
+  const action = (tag, text, label, props = {}) => el(tag, { class: 'act', title: label, 'aria-label': label, text, ...props });
+
+  // One line, GitHub's compact list: state icon, title, #N and author, pills, then the actions on the right.
+  // The status detail, a result and any open panel go below it.
   function row(p) {
-    const title = el('div', {}, el('a', { href: p.prUrl, target: '_blank', rel: 'noopener', text: `#${p.number} ${p.title}` }));
-    if (p.draft) title.append(el('span', { class: 'tag', text: 'draft' }));
-    if (p.mode === 'default') title.append(el('span', { class: 'tag', text: 'read-only' }));
-    if (p.mode === 'auto') title.append(el('span', { class: 'tag', text: 'auto' }));
-    if (p.imported) title.append(el('span', { class: 'tag', text: 'imported' }));
-    const sub = el('div', { class: 'sub', text: `${ended(p) ? `${p.repo} · ` : ''}by ${p.author}` });
-    if (p.lastRunAt) sub.append(` · last run ${fmt(p.lastRunAt)}`);
-    if (p.nextRunAt) sub.append(` · next run after ${fmt(p.nextRunAt)}`);
-    if (ended(p) && p.removeAt) sub.append(` · ${removal(p.removeAt)}`);
-    const main = el('td', {}, title, sub);
-    if (p.statusDetail) main.append(el('div', { class: 'sub', text: p.statusDetail }));
-    const links = [];
-    if (p.sessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.sessionId)}`, text: 'Open session' }));
-    if (p.earlierSessionId) links.push(el('a', { href: `/session/${encodeURIComponent(p.earlierSessionId)}`, text: 'Earlier session' }));
-    const tr = el('tr', {}, el('td', { class: 'status', text: p.status }), main);
-    const now = el('button', { class: 'link', type: 'button', text: 'Review now' });
-    now.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
-    now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
-    links.push(now);
+    const tr = el('div', { class: 'row' });
+    const line = el('div', { class: 'line' }, stateIcon(ended(p) ? p.status : p.draft ? 'draft' : 'open'),
+      el('a', { class: 'title', href: p.prUrl, target: '_blank', rel: 'noopener', text: p.title }));
+    const info = el('span', { class: 'info' }, el('span', { class: 'num', text: `#${p.number}` }),
+      ` · ${ended(p) ? `${p.repo} · ` : ''}by ${p.author}`);
+    if (p.lastRunAt) info.append(` · last run ${fmt(p.lastRunAt)}`);
+    if (p.nextRunAt) info.append(` · next run after ${fmt(p.nextRunAt)}`);
+    if (ended(p) && p.removeAt) info.append(` · ${removal(p.removeAt)}`);
+    line.append(info);
+    if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
+    if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));
+    if (p.mode === 'default') line.append(el('span', { class: 'pill tag', text: 'read-only' }));
+    if (p.mode === 'auto') line.append(el('span', { class: 'pill tag', text: 'auto' }));
+    if (p.imported) line.append(el('span', { class: 'pill tag', text: 'imported' }));
+    line.append(el('span', { class: `pill run ${runClass(p.status)}`.trim(), text: p.status }));
+    const acts = el('span', { class: 'acts' });
+    if (p.sessionId) acts.append(action('a', 'Session', 'Open session', { href: `/session/${encodeURIComponent(p.sessionId)}` }));
+    if (p.earlierSessionId) acts.append(action('a', 'Earlier', 'Earlier session', { href: `/session/${encodeURIComponent(p.earlierSessionId)}` }));
+    if (p.summary) {
+      const b = action('button', 'Summary', 'Summary', { type: 'button' });
+      b.addEventListener('click', () => toggleSummary(p, tr));
+      acts.append(b);
+    }
+    if (p.liranChanges > 0) {
+      const b = action('button', `Log (${p.liranChanges})`, `${p.liranChanges} of your comments changed`, { type: 'button' });
+      b.addEventListener('click', () => toggleLog(p.key, tr));
+      acts.append(b);
+    }
     if (p.sessionId && !ended(p)) {
-      const b = el('button', { class: 'link', type: 'button', text: 'Apply from session' });
+      const b = action('button', 'Apply', 'Apply from session', { type: 'button' });
       b.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
       b.addEventListener('click', async () => {
         b.disabled = true;
@@ -165,27 +223,24 @@ function build(root, host) {
         applied.set(p.key, r?.error ? { error: String(r.error) } : { text: String(r?.result ?? '') });
         await load();
       });
-      links.push(b);
+      acts.append(b);
     }
-    if (p.summary) {
-      const b = el('button', { class: 'link', type: 'button', text: 'Summary' });
-      b.addEventListener('click', () => toggleSummary(p, tr));
-      links.push(b);
-    }
-    if (p.liranChanges > 0) {
-      const b = el('button', { class: 'link', type: 'button', text: `${p.liranChanges} of your comments changed` });
-      b.addEventListener('click', () => toggleLog(p.key, tr));
-      links.push(b);
-    }
-    const bar = el('div', { class: 'sub' });
-    links.forEach((l, i) => bar.append(i ? ' · ' : '', l));
-    main.append(bar);
+    const now = action('button', 'Review now', 'Review now', { type: 'button' });
+    now.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
+    now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
+    acts.append(now);
+    line.append(acts);
+    tr.append(line);
+    if (p.statusDetail) tr.append(el('div', { class: 'sub', text: p.statusDetail }));
     const a = applied.get(p.key);
-    if (a) main.append(el('div', { class: a.error ? 'sub err applied' : 'sub applied', text: a.error ?? a.text }));
+    if (a) tr.append(el('div', { class: a.error ? 'sub err applied' : 'sub applied', text: a.error ?? a.text }));
     if (p.summary && openSummaries.has(p.key)) showSummary(tr, p.summary);
     if (openLogs.has(p.key)) showLog(p.key, tr, openLogs.get(p.key));
     return tr;
   }
+
+  const group = (name, counts, rows) => el('section', {}, el('h3', {}, name, el('span', { class: 'count', text: counts.map((c) => ` · ${c}`).join('') })),
+    ...(rows.length ? rows : [el('p', { class: 'empty', text: 'no open PRs' })]));
 
   function render(s) {
     const kids = [];
@@ -209,13 +264,12 @@ function build(root, host) {
     const repos = [...new Set([...(s.config?.repos ?? []), ...open.map((p) => p.repo)])];
     for (const repo of repos) {
       const prs = open.filter((p) => p.repo === repo);
-      const table = el('table');
-      if (prs.length) table.append(...prs.map(row));
-      else table.append(el('tr', {}, el('td', { class: 'empty', text: 'no open PRs' })));
-      kids.push(el('h3', { text: repo }), table);
+      const approved = prs.filter((p) => p.approved);
+      const counts = [`${prs.length} open`, ...(approved.length ? [`${approved.length} approved`] : [])];
+      kids.push(group(repo, counts, [...prs.filter((p) => !p.approved), ...approved].map(row))); // approved last, each in its order
     }
     const done = s.prs.filter(ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
-    if (done.length) kids.push(el('h3', { text: 'Merged and closed' }), el('table', {}, ...done.map(row)));
+    if (done.length) kids.push(group('Merged and closed', [done.length], done.map(row)));
     return kids;
   }
 

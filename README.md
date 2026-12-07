@@ -787,6 +787,12 @@ summary is kept in the plugin's record instead: the tab's **Summary** opens it, 
 button, for you to paste into "Finish your review" when you submit. Comments on lines that are no
 longer in the diff go into the summary.
 
+The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
+merged, closed), the title, its number and author, pills for `Approved`, the mode, `imported` and
+the run status, and the row's actions on the right. A PR is approved when GitHub's review decision
+says so (one read-only GraphQL query per repo per poll). Approved PRs go last in their repo, and
+approval only changes the display: new commits or discussion still get reviewed.
+
 The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
 progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR
 to run next, past the per-PR interval once, and asks the agent even when nothing changed; it is off

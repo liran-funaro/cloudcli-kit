@@ -370,11 +370,11 @@ if (domAt >= 0) {
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
         imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}` },
-      { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, mode: 'auto',
+      { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
-        number: 20 + i, title: st, author: 'bob', draft: false, mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
+        number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         liranChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
         endedAt: /^(merged|closed)$/.test(st) ? Date.now() - (i + 1) * 3600000 : null, removeAt: /^(merged|closed)$/.test(st) ? Date.now() + 4.5 * 86400000 : null })),
       { key: 'Chaguar/empty#40', repo: 'Chaguar/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
@@ -398,15 +398,16 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /patch 28/, 'patch 28 banner');
   assert.match(shadow.querySelector('.banner').textContent, /patch 29 \(archive, move and remove sessions through the Agent API\) is missing: run the kit's install\.sh, then restart CloudCLI/, 'patch 29 banner');
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
-  assert.equal(shadow.querySelectorAll('table').length, 3, 'one table per repo, and one for merged and closed');
+  assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Chaguar/committer', 'Chaguar/empty', 'Merged and closed'], 'merged and closed PRs go last, in one section for all repos');
-  const tables = [...shadow.querySelectorAll('table')];
-  const nums = (t) => [...t.querySelectorAll('tr a')].filter((a) => a.textContent.startsWith('#')).map((a) => a.textContent.split(' ')[0]);
-  assert.deepEqual(nums(tables[0]), ['#933', '#7', '#20', '#21', '#23', '#24'], 'open PRs stay grouped per repo');
-  assert.equal(tables[1].textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
+  assert.deepEqual(heads, ['Chaguar/committer · 6 open · 2 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
+    'merged and closed PRs go last, in one section for all repos; each header counts its rows');
+  const tables = [...shadow.querySelectorAll('section')];
+  const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
+  assert.deepEqual(nums(tables[0]), ['#933', '#20', '#23', '#24', '#7', '#21'], 'open PRs stay grouped per repo, approved ones last, each in its order');
+  assert.equal(tables[1].querySelector('.empty').textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
   assert.deepEqual(nums(tables[2]), ['#40', '#22', '#25'], 'the newest end first');
-  const endRows = [...tables[2].querySelectorAll('tr')];
+  const endRows = [...tables[2].querySelectorAll('.row')];
   assert.match(endRows[0].textContent, /Chaguar\/empty · by carol · removed on the next poll/, 'an ended row shows its repo, and when it is removed');
   assert.match(endRows[1].textContent, /Chaguar\/committer · by bob · removed in 5 days/);
   assert.match(endRows[0].textContent, /worktree kept: uncommitted changes/, 'and why its worktree is kept');
@@ -415,28 +416,42 @@ if (domAt >= 0) {
   assert.ok(text.includes(evil), 'the title is shown as text');
   const hrefs = [...shadow.querySelectorAll('a')].map((a) => a.getAttribute('href'));
   assert.ok(hrefs.includes('https://github.com/Chaguar/committer/pull/933') && hrefs.includes('https://github.com/Chaguar/committer/pull/7'), 'PR links');
-  const open = [...shadow.querySelectorAll('a')].find((a) => a.textContent === 'Open session');
+  const open = shadow.querySelector('a[aria-label="Open session"]');
   assert.equal(open.getAttribute('href'), '/session/sess-1');
   assert.ok(text.includes(`next run after ${hhmm(next)}`), 'next run time');
   assert.ok(text.includes('partial write — backup at /x'), 'failed detail');
   assert.ok(text.includes('read-only'), 'read-only marker');
-  const rows = [...shadow.querySelectorAll('tr')];
+  const rows = [...shadow.querySelectorAll('.row')];
+  const rowOf = (n) => rows.find((r) => r.querySelector('.num').textContent === `#${n}`);
   const tagsOf = (r) => [...r.querySelectorAll('.tag')].map((t) => t.textContent);
-  assert.deepEqual(tagsOf(rows[0]), ['read-only', 'imported'], 'mode default + imported on the first PR');
-  assert.deepEqual(tagsOf(rows[1]), ['auto'], 'mode auto, not imported on the second');
-  assert.ok([...shadow.querySelectorAll('a')].some((a) => a.textContent === 'Earlier session' && a.getAttribute('href') === '/session/sess-0'), 'Earlier session link');
+  assert.deepEqual(tagsOf(rowOf(933)), ['read-only', 'imported'], 'mode default + imported on the first PR');
+  assert.deepEqual(tagsOf(rowOf(7)), ['auto'], 'mode auto, not imported on the second');
+  assert.equal(rowOf(7).querySelector('.pill.approved').textContent, 'Approved', 'an approved PR has the Approved pill');
+  assert.equal(rowOf(933).querySelector('.pill.approved'), null, 'and only an approved one');
+  const icon = (n) => rowOf(n).querySelector('svg.state');
+  assert.deepEqual([icon(25).getAttribute('data-state'), icon(25).getAttribute('color')], ['merged', '#ab7df8'], 'a merged row has the merged icon, in purple');
+  assert.deepEqual([icon(40).getAttribute('data-state'), icon(933).getAttribute('data-state'), icon(933).getAttribute('color')], ['closed', 'open', '#3fb950']);
+  assert.equal(rowOf(7).querySelector('.pill.run').className, 'pill run failed', 'a failed run is a red pill');
+  assert.equal(rowOf(24).querySelector('.pill.run').className, 'pill run busy', 'queued is in the accent colour');
+  assert.equal(rowOf(25).querySelector('.pill.run').className, 'pill run merged');
+  assert.equal(rowOf(7).querySelector('.title').getAttribute('href'), 'https://github.com/Chaguar/committer/pull/7', 'the title links to the PR');
+  assert.equal(rowOf(7).querySelectorAll('.sub').length, 1, 'the status detail is a second line');
+  assert.equal(rowOf(20).querySelectorAll('.sub').length, 0, 'only when there is one');
+  for (const b of shadow.querySelectorAll('.act')) assert.ok(b.getAttribute('title') && b.getAttribute('title') === b.getAttribute('aria-label'), 'each action has a tooltip and a label');
+  const earlier = shadow.querySelector('a[aria-label="Earlier session"]');
+  assert.equal(earlier.getAttribute('href'), '/session/sess-0', 'Earlier session link');
   assert.ok(new RegExp('last run Jun 15 12:00').test(text), 'not today: date prefix');
   assert.ok(!text.includes(`next run after Dec`) && !/next run after [A-Z][a-z]{2} /.test(text), 'today: no date prefix');
-  const btn = [...shadow.querySelectorAll('button')].find((b) => b.textContent === '2 of your comments changed');
+  const btn = shadow.querySelector('button[aria-label="2 of your comments changed"]');
   assert.ok(btn, '2 of your comments changed');
   btn.click();
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(shadow.querySelector('pre.log').textContent, 'log line <b>1</b>', 'log opens in a pre panel');
   assert.ok(calls.includes('log?key=Chaguar%2Fcommitter%23933'));
-  const buttons = (r, t) => [...r.querySelectorAll('button')].filter((b) => b.textContent === t);
-  assert.equal(buttons(rows[1], 'Summary').length, 0, 'no Summary control without a summary');
-  buttons(rows[0], 'Summary')[0].click();
-  const panel = rows[0].querySelector('.summary');
+  const buttons = (r, t) => [...r.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') ?? b.textContent) === t);
+  assert.equal(buttons(rowOf(7), 'Summary').length, 0, 'no Summary control without a summary');
+  buttons(rowOf(933), 'Summary')[0].click();
+  const panel = rowOf(933).querySelector('.summary');
   const box = panel.querySelector('textarea');
   assert.equal(box.value, `Looks good.\n${evil}`, 'the summary is shown as text');
   assert.equal(shadow.querySelectorAll('img').length, 0, 'the summary is not parsed as HTML');
@@ -454,15 +469,16 @@ if (domAt >= 0) {
   assert.deepEqual([box.selectionStart, box.selectionEnd], [0, box.value.length], 'without a clipboard the summary is selected');
   assert.match(panel.querySelector('button').textContent, /by hand/);
   if (nav) Object.defineProperty(globalThis, 'navigator', nav);
-  buttons(rows[0], 'Summary')[0].click();
-  assert.equal(rows[0].querySelector('.summary'), null, 'Summary toggles the panel closed');
-  assert.ok(rows[0].querySelector('pre.log'), 'the log panel stays open');
-  // Review now and Refresh.
+  buttons(rowOf(933), 'Summary')[0].click();
+  assert.equal(rowOf(933).querySelector('.summary'), null, 'Summary toggles the panel closed');
+  assert.ok(rowOf(933).querySelector('pre.log'), 'the log panel stays open');
+  // Review now and Refresh. From here the tab re-renders, so rows are looked up again.
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  const rowOf = (n) => [...shadow.querySelectorAll('tr')].find((r) => r.querySelector('a')?.textContent.startsWith(`#${n} `));
-  const reviewNow = (n) => buttons(rowOf(n), 'Review now')[0];
-  assert.equal(rowOf(25).firstChild.textContent, 'merged', 'a merged PR says merged');
-  for (const n of [20, 21, 22, 23, 24, 25]) assert.equal(reviewNow(n).disabled, true, `Review now is off for ${rowOf(n).firstChild.textContent}`);
+  const liveRow = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`);
+  const statusOf = (n) => liveRow(n).querySelector('.pill.run').textContent;
+  const reviewNow = (n) => buttons(liveRow(n), 'Review now')[0];
+  assert.equal(statusOf(25), 'merged', 'a merged PR says merged');
+  for (const n of [20, 21, 22, 23, 24, 25]) assert.equal(reviewNow(n).disabled, true, `Review now is off for ${statusOf(n)}`);
   assert.equal(reviewNow(7).disabled, false, 'a failed PR can be reviewed now');
   const statusReads = calls.filter((p) => p === 'status').length;
   reviewNow(933).click();
@@ -494,22 +510,22 @@ if (domAt >= 0) {
   assert.deepEqual([refresh().textContent, refresh().disabled], ['polling…', true], 'a poll in progress elsewhere shows as polling…');
   delete status.polling;
   // Apply from session: on open rows with a session, off while busy, and its result or error inline, as text.
-  const applyBtn = (n) => buttons(rowOf(n), 'Apply from session')[0];
+  const applyBtn = (n) => buttons(liveRow(n), 'Apply from session')[0];
   assert.equal(applyBtn(7), undefined, 'no Apply from session without a session');
   assert.equal(applyBtn(25), undefined, 'nor on a merged row');
-  for (const n of [20, 21, 23, 24]) assert.equal(applyBtn(n).disabled, true, `Apply from session is off for ${rowOf(n).firstChild.textContent}`);
+  for (const n of [20, 21, 23, 24]) assert.equal(applyBtn(n).disabled, true, `Apply from session is off for ${statusOf(n)}`);
   post = async (p) => (p === 'apply' ? { result: 'applied: 2 new comments, 1 edit, summary updated' } : status);
   const ab = applyBtn(933);
   ab.click();
   assert.deepEqual([ab.textContent, ab.disabled], ['Applying…', true], 'it says Applying… while it runs');
   await tick();
   assert.deepEqual(posts.at(-1), ['apply', { key: 'Chaguar/committer#933' }], 'Apply from session posts apply with the key');
-  assert.equal(rowOf(933).querySelector('.applied').textContent, 'applied: 2 new comments, 1 edit, summary updated', 'the result shows in the row');
+  assert.equal(liveRow(933).querySelector('.applied').textContent, 'applied: 2 new comments, 1 edit, summary updated', 'the result shows in the row');
   assert.equal(applyBtn(933).disabled, false);
   post = async () => ({ error: 'comment c2 changed since that answer <img src=x onerror=alert(1)>' });
   applyBtn(933).click();
   await tick();
-  assert.equal(rowOf(933).querySelector('.applied.err').textContent, 'comment c2 changed since that answer <img src=x onerror=alert(1)>', 'an error shows in the row, as text');
+  assert.equal(liveRow(933).querySelector('.applied.err').textContent, 'comment c2 changed since that answer <img src=x onerror=alert(1)>', 'an error shows in the row, as text');
   assert.equal(shadow.querySelectorAll('img').length, 0);
   post = async () => status;
   assert.equal(intervals.size, 1, 'one refresh timer while mounted');
@@ -711,6 +727,19 @@ for (const [name, fn] of tests) {
       s = w.state();
       assert.equal(s.repos[REPO].importedAt, T);
       assert.deepEqual([s.prs[`${REPO}#5`].importable, s.prs[`${REPO}#5`].mode], [false, 'default']);
+    }],
+    ['poll stores approved, /status shows it, and runs ignore it', async () => {
+      const open = [mkPr(1, { approved: true }), mkPr(2)];
+      const w = world({ prs: { [REPO]: open }, entries: {} });
+      await S.pollOnce(w.deps);
+      const s = w.state();
+      assert.deepEqual([s.prs[`${REPO}#1`].approved, s.prs[`${REPO}#2`].approved], [true, false], 'stored from the poll');
+      assert.deepEqual([s.prs[`${REPO}#1`].needsRun, s.prs[`${REPO}#2`].needsRun], [true, true], 'an approved PR is still queued');
+      const status = await S.handle(w.deps, 'GET', '/status');
+      assert.deepEqual(status.prs.map((p) => [p.number, p.approved]).sort(), [[1, true], [2, false]], '/status exposes it');
+      open[0] = mkPr(1);
+      await S.pollOnce(w.deps);
+      assert.equal(w.pr1().approved, false, 'a dismissed approval clears on the next poll');
     }],
     ['poll marks closed PRs', async () => {
       const w = world({ prs: { [REPO]: [] }, entries: entry({ status: 'reviewed', needsRun: false }) });
@@ -1503,6 +1532,13 @@ if (process.argv.includes('--live')) {
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
+    }],
+    ['live: reviewDecision for open PRs (read-only GraphQL)', async () => {
+      const d = await io.reviewDecisions(repo);
+      const prs = await io.listOpenPRs(repo);
+      assert.ok(prs.length > 0 && prs.every((p) => d.has(p.number)), 'every open PR has a reviewDecision entry');
+      for (const v of d.values()) assert.ok([null, 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(v), String(v));
+      assert.ok(prs.every((p) => p.approved === (d.get(p.number) === 'APPROVED')), 'listOpenPRs joins it as approved');
     }],
     ['live: session rows', async () => {
       const rows = await io.sessionRows();
