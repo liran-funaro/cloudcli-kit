@@ -375,7 +375,7 @@ if (domAt >= 0) {
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
-        liranChanges: 0, sessionId: null, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
+        liranChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
         endedAt: /^(merged|closed)$/.test(st) ? Date.now() - (i + 1) * 3600000 : null, removeAt: /^(merged|closed)$/.test(st) ? Date.now() + 4.5 * 86400000 : null })),
       { key: 'Chaguar/empty#40', repo: 'Chaguar/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
         statusDetail: 'worktree kept: uncommitted changes', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null, earlierSessionId: null,
@@ -493,6 +493,25 @@ if (domAt >= 0) {
   await tick();
   assert.deepEqual([refresh().textContent, refresh().disabled], ['polling…', true], 'a poll in progress elsewhere shows as polling…');
   delete status.polling;
+  // Apply from session: on open rows with a session, off while busy, and its result or error inline, as text.
+  const applyBtn = (n) => buttons(rowOf(n), 'Apply from session')[0];
+  assert.equal(applyBtn(7), undefined, 'no Apply from session without a session');
+  assert.equal(applyBtn(25), undefined, 'nor on a merged row');
+  for (const n of [20, 21, 23, 24]) assert.equal(applyBtn(n).disabled, true, `Apply from session is off for ${rowOf(n).firstChild.textContent}`);
+  post = async (p) => (p === 'apply' ? { result: 'applied: 2 new comments, 1 edit, summary updated' } : status);
+  const ab = applyBtn(933);
+  ab.click();
+  assert.deepEqual([ab.textContent, ab.disabled], ['Applying…', true], 'it says Applying… while it runs');
+  await tick();
+  assert.deepEqual(posts.at(-1), ['apply', { key: 'Chaguar/committer#933' }], 'Apply from session posts apply with the key');
+  assert.equal(rowOf(933).querySelector('.applied').textContent, 'applied: 2 new comments, 1 edit, summary updated', 'the result shows in the row');
+  assert.equal(applyBtn(933).disabled, false);
+  post = async () => ({ error: 'comment c2 changed since that answer <img src=x onerror=alert(1)>' });
+  applyBtn(933).click();
+  await tick();
+  assert.equal(rowOf(933).querySelector('.applied.err').textContent, 'comment c2 changed since that answer <img src=x onerror=alert(1)>', 'an error shows in the row, as text');
+  assert.equal(shadow.querySelectorAll('img').length, 0);
+  post = async () => status;
   assert.equal(intervals.size, 1, 'one refresh timer while mounted');
   tab.unmount(c);
   assert.equal(intervals.size, 0, 'refresh timer cleared in unmount');
@@ -1330,6 +1349,88 @@ for (const [name, fn] of tests) {
           fs.writeFileSync(path.join(w.tmp, 'run.lock'), String(process.ppid));
           for (const p of ['/poll', '/run']) assert.match((await S.handle(w.deps, 'POST', p, { key: K })).error, /--once/);
           fs.rmSync(path.join(w.tmp, 'run.lock'));
+        }],
+      ];
+    })(),
+    ...(() => {
+      // "Apply from session": c1 is the agent's, c2 Liran's; the transcript ends with a chat reply that has no block.
+      const at = (t) => new Date(t).toISOString();
+      const line = (t, text, type = 'assistant') => JSON.stringify({ type, timestamp: at(t), message: { content: [{ type: 'text', text }] } });
+      const cm = (id, body) => ({ id, threadId: 't' + id, path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, body });
+      const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
+      const oldBlock = { body: 'old sum', comments: [{ id: 'c1' }] };
+      const newBlock = { body: 'new sum', comments: [{ id: 'c1', body: 'mine, sharper' }, { id: 'c2', body: 'his, sharper', reason: 'added the number' },
+        { path: 'a.go', line: 2, body: 'n1' }, { path: 'a.go', line: 2, body: 'n2' }] };
+      const mk = ({ newest = newBlock, live = { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'his')] }, io = {} } = {}) => {
+        const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true }),
+          io: { diff: async () => patch, pendingReview: async () => structuredClone(live), ...io } });
+        fs.mkdirSync(w.record, { recursive: true });
+        fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), { ...cm('c2', 'his'), liran: true }], block: oldBlock }));
+        fs.writeFileSync(path.join(w.record, 'summary.md'), 'old sum');
+        const jsonl = path.join(w.tmp, 't.jsonl');
+        fs.writeFileSync(jsonl, [line(T - 50 * min, block(oldBlock)), line(T - 40 * min, 'sharpen them', 'user'),
+          line(T - 30 * min, block(newest)), line(T - 20 * min, 'ok?', 'user'), line(T - 10 * min, 'Done, see above.')].join('\n') + '\n');
+        w.io.sessionRows = async () => [{ session_id: 's1', project_path: w.wt, jsonl_path: jsonl, created_at: '2026-12-06 01:00:00' }];
+        return w;
+      };
+      const apply = (w) => S.handle(w.deps, 'POST', '/apply', { key: K });
+      return [
+        ['POST /apply writes the newest block in the session as a run writes, and never asks the agent', async () => {
+          const w = mk();
+          const r = await apply(w);
+          assert.deepEqual(r, { result: 'applied: 2 new comments, 2 edits, summary updated' });
+          assert.equal(w.calls.runAgent, undefined, 'no agent call');
+          assert.equal(w.calls.applyPlan.length, 1);
+          const plan = w.calls.applyPlan[0].plan;
+          assert.deepEqual([plan.threads.map((x) => x.body), plan.edits, plan.deletes], [['n1', 'n2'], [{ id: 'c1', body: 'mine, sharper' }, { id: 'c2', body: 'his, sharper' }], []]);
+          const e = w.pr1();
+          assert.deepEqual([e.status, e.statusDetail, e.lastReviewedSha, e.lastEventAt, e.needsRun, e.lastRunAt, e.lastRunLiranChanges],
+            ['reviewed', 'applied from session', 'h1', 0, false, undefined, 1]);
+          assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'new sum');
+          assert.match(realIo.readText(path.join(w.record, 'your-comments.log.md'), ''), /Reason: added the number/);
+          assert.equal(fs.readdirSync(path.join(w.record, 'backup')).length, 1, 'the draft is backed up first');
+          assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.record, 'posted.json'), 'utf8')).block, newBlock);
+          const saved = JSON.parse(fs.readFileSync(path.join(w.record, 'answer.json'), 'utf8'));
+          assert.deepEqual([saved.block, saved.headSha, saved.applied], [newBlock, 'h1', true]);
+          assert.deepEqual(await apply(w), { result: 'nothing new in the session' }, 'the same block again writes nothing');
+          assert.equal(w.calls.applyPlan.length, 1);
+          // A run later on the same head does not reapply the saved answer (its threads would be duplicated): it asks.
+          Object.assign(w.deps.state.prs[K], { needsRun: true });
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.calls.runAgent.length, w.calls.applyPlan.length], [1, 2]);
+        }],
+        ['POST /apply: the last applied block, an invalid block and a stale edit write nothing', async () => {
+          const same = mk({ newest: oldBlock });
+          assert.deepEqual(await apply(same), { result: 'nothing new in the session' });
+          assert.equal(same.calls.fetchHead, undefined, 'not even a prepare');
+          const bad = mk({ newest: { comments: [{ id: 'nope' }] } });
+          assert.match((await apply(bad)).error, /^the session's block does not apply: unknown comment id nope/);
+          const stale = mk({ live: { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'his, edited since')] } });
+          assert.match((await apply(stale)).error, /comment c2 changed since that answer/);
+          const leak = mk({ newest: { body: 'see cloudcli-key-123456', comments: [{ id: 'c1' }] } });
+          assert.equal((await apply(leak)).error, 'secret in review (value of apiKey)');
+          for (const w of [same, bad, stale, leak]) {
+            assert.deepEqual([w.calls.applyPlan, w.calls.runAgent], [undefined, undefined]);
+            assert.deepEqual([w.pr1().status, w.pr1().lastReviewedSha], ['reviewed', 'h0'], 'the entry is as it was');
+            assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'old sum');
+          }
+        }],
+        ['POST /apply is refused while busy, queued, ended, without a session, under a --once, or on a PR touching .claude', async () => {
+          const w = mk();
+          S.statusJson(w.deps); // loads the state
+          for (const [over, re] of [[{ status: 'running' }, /is running/], [{ status: 'merged' }, /is merged/], [{ manual: true }, /is queued/],
+            [{ status: 'skipped' }, /is skipped/], [{ sessionId: null }, /has no session/]]) {
+            const prev = { ...w.deps.state.prs[K] };
+            Object.assign(w.deps.state.prs[K], over);
+            assert.match((await apply(w)).error, re);
+            w.deps.state.prs[K] = prev;
+          }
+          fs.writeFileSync(path.join(w.tmp, 'run.lock'), String(process.ppid));
+          assert.match((await apply(w)).error, /--once/);
+          fs.rmSync(path.join(w.tmp, 'run.lock'));
+          w.io.changedFiles = async () => ['.mcp.json'];
+          assert.match((await apply(w)).error, /^PR changes Claude settings: \.mcp\.json/);
+          assert.deepEqual([w.pr1().status, w.calls.applyPlan, w.calls.runAgent], ['skipped', undefined, undefined]);
         }],
       ];
     })(),

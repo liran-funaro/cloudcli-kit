@@ -111,8 +111,8 @@ export function runSession(rows, { sessionId, folder, since }) {
     .reduce((a, b) => (!a || ms(b.created_at) > ms(a.created_at) ? b : a), null);
 }
 
-// The newest assistant text in a Claude transcript (JSONL) written after `since` (ms), or null.
-export function lastAssistantText(jsonl, since) {
+// The newest assistant text in a Claude transcript (JSONL) written after `since` (ms) that `wanted` accepts, or null.
+export function lastAssistantText(jsonl, since, wanted = () => true) {
   let last = null;
   for (const line of jsonl.split('\n')) {
     let j;
@@ -120,7 +120,7 @@ export function lastAssistantText(jsonl, since) {
     if (j?.type !== 'assistant' || j.isSidechain || !(Date.parse(j.timestamp) > since)) continue;
     const content = Array.isArray(j.message?.content) ? j.message.content : [];
     const text = content.filter((b) => b?.type === 'text').map((b) => b.text).join('');
-    if (text) last = text;
+    if (text && wanted(text)) last = text;
   }
   return last;
 }

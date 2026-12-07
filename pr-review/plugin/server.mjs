@@ -1,4 +1,4 @@
-// The PR review plugin's backend: polls the watched repos, runs one review at a time, serves /status and /log.
+// The PR review plugin's backend: polls the watched repos, runs one review at a time, serves /status, /log, /poll, /run and /apply.
 //
 //   node server.mjs                        the CloudCLI plugin server (prints {"ready":true,"port":N})
 //   node server.mjs --once Owner/repo#N    review that PR now (ignores the hourly limit, not safety rule 2)
@@ -282,9 +282,7 @@ async function review(e, cfg, deps, run) {
   const me = await login(deps);
   const clone = cfg.repos[e.repo];
   if (!clone) stop({ status: 'failed', statusDetail: `${e.repo} is not in the config` });
-  const env = io.readJson(pathsOf(deps).claudeSettings, null)?.env ?? {};
-  const secrets = L.secretsToScan([['apiKey', cfg.apiKey], ['gh token', await io.ghToken()]],
-    [...Object.entries(env), ...cfg.secretFiles.flatMap((f) => L.envFileEntries(io.readText(f, '')))]);
+  const secrets = await secretsFor(cfg, deps);
   const template = fs.readFileSync(cfg.promptFile ?? path.join(HERE, 'review-prompt.md'), 'utf8');
   const opts = { me, ignoreAuthors: cfg.ignoreAuthors };
   let draftChanged = false;
@@ -300,7 +298,7 @@ async function review(e, cfg, deps, run) {
       ...(e.secretHit ? [`the last answer contained a secret (value of ${e.secretHit})`] : []), ...changed];
     const saved = io.readJson(files.answer, null);
     let v = null;
-    if (saved && !run.manual && !changed.length && saved.headSha === c.head) {
+    if (saved && !saved.applied && !run.manual && !changed.length && saved.headSha === c.head) {
       v = check(saved.block, c, io, saved.seen);
       if (v.ok) run.details.push('applied the answer the agent gave before');
       else {
@@ -327,7 +325,7 @@ async function review(e, cfg, deps, run) {
       }
     }
     // Before the answer is kept: a secret must not be saved, nor applied again.
-    const leaked = L.findSecrets([v.plan.summary, ...[...v.plan.edits, ...v.plan.threads, ...v.plan.replies].map((x) => x.body)].join('\n'), secrets);
+    const leaked = leakIn(v.plan, secrets);
     if (leaked) {
       fs.rmSync(files.answer, { force: true });
       stop({ status: 'failed', statusDetail: `secret in review (value of ${leaked})`, secretHit: leaked, answeredSha: c.head, answeredEventAt: c.lastEventAt });
@@ -345,7 +343,7 @@ async function review(e, cfg, deps, run) {
       draftChanged = true;
       continue;
     }
-    const liranChanges = await write(e, c, v.plan, deps, me, files.answer);
+    const liranChanges = await write(e, c, v, deps, me, files.answer);
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
       lastRunLiranChanges: liranChanges, needsRun: false, reasons: [],
@@ -361,6 +359,14 @@ function check(block, c, io, seen) {
   return stale.length ? { ok: false, errors: stale } : { ...v, block };
 }
 const seenOf = (c) => Object.fromEntries(c.tagged.comments.map((x) => [x.id, x.body]));
+
+// What the secret scan looks for, and the name of the first one in a plan's text (never the value).
+async function secretsFor(cfg, deps) {
+  const env = deps.io.readJson(pathsOf(deps).claudeSettings, null)?.env ?? {};
+  return L.secretsToScan([['apiKey', cfg.apiKey], ['gh token', await deps.io.ghToken()]],
+    [...Object.entries(env), ...cfg.secretFiles.flatMap((f) => L.envFileEntries(deps.io.readText(f, '')))]);
+}
+const leakIn = (plan, secrets) => L.findSecrets([plan.summary, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body)].join('\n'), secrets);
 
 // After a restart mid-run: the Agent API run went on inside CloudCLI, so its answer may be in the session's
 // transcript (read-only). Found, it becomes the saved answer. Not found, the run asks, and a session still
@@ -543,8 +549,10 @@ async function ask(e, c, cfg, deps, run, message, firstPrompt) {
 
 // Step 4: backup, summary, write, log, posted.json (the secret scan is done). Returns how many of Liran's comments changed.
 // The saved answer is dropped once any of it lands: applied again, its new threads would be duplicated.
-async function write(e, c, plan, deps, me, answerFile) {
+// posted.json keeps the block too, so "Apply from session" knows it was applied.
+async function write(e, c, v, deps, me, answerFile) {
   const { io } = deps;
+  const { plan, block } = v;
   const at = new Date(deps.now());
   const backup = path.join(c.dir, 'backup', `${at.toISOString().replace(/:/g, '-')}.json`);
   io.writeJsonAtomic(backup, c.live);
@@ -556,7 +564,7 @@ async function write(e, c, plan, deps, me, answerFile) {
   };
   const liran = new Set(c.tagged.comments.filter((x) => x.origin !== 'agent').map((x) => x.id));
   const savePosted = (d) => {
-    io.writeJsonAtomic(path.join(c.dir, 'posted.json'), postedFrom(d, liran));
+    io.writeJsonAtomic(path.join(c.dir, 'posted.json'), { ...postedFrom(d, liran), block });
     delete e.rebuildPosted;
   };
   let reviewId;
@@ -668,6 +676,82 @@ function reviewNow(deps, key) {
   return statusJson(deps);
 }
 
+// "Apply from session": Liran kept talking to the agent in its session, and it ended a reply with a new
+// review block. The newest block in the whole transcript goes through a run's own steps (prepare, check,
+// secret scan, write), and never to the agent. The stale-edits guard compares the comments it edits or
+// removes with the agent's last view of the draft: an unapplied answer's `seen`, else posted.json (the
+// draft as the plugin left it). Comments carry no edit time, and an edit Liran made before the chat
+// is one the agent never saw, so a time check would let the block overwrite it.
+async function applyFromSession(deps, key) {
+  const { io } = deps;
+  const e = stateOf(deps).prs[key];
+  if (!e) return { error: `${key} is not a watched PR` };
+  if (e.manual) return { error: `${key} is queued` };
+  if ([...BUSY, ...L.TERMINAL, 'skipped'].includes(e.status) || e.ended) return { error: `${key} is ${e.status}` };
+  if (!e.sessionId) return { error: `${key} has no session` };
+  if (!deps.config) return { error: 'the config is not loaded yet' };
+  const cfg = normalizeConfig(deps.config);
+  const clone = cfg.repos[e.repo];
+  if (!clone) return { error: `${e.repo} is not in the config` };
+  const row = L.runSession(await io.sessionRows(), { sessionId: e.sessionId });
+  const text = row?.jsonl_path && L.lastAssistantText(io.readText(row.jsonl_path, ''), 0, (t) => /^```json/m.test(t));
+  if (!text) return { error: 'no review block in the session' };
+  const block = L.extractReviewBlock(text);
+  const dir = recordDir(deps, e.repo, e.number);
+  const answerFile = path.join(dir, 'answer.json');
+  const posted = io.readJson(path.join(dir, 'posted.json'), null);
+  const saved = io.readJson(answerFile, null);
+  const same = (b) => b != null && JSON.stringify(b) === JSON.stringify(block);
+  if (same(posted?.block) || same(saved?.block)) return { result: 'nothing new in the session' };
+  const seen = saved && !saved.applied ? saved.seen : Object.fromEntries((posted?.comments ?? []).map((x) => [x.id, x.body]));
+  const before = { status: e.status, statusDetail: e.statusDetail };
+  Object.assign(e, { status: 'running', statusDetail: 'applying from session', runStartedAt: deps.now() });
+  save(deps);
+  try {
+    const me = await login(deps);
+    const run = { details: [] };
+    const c = await prepare(e, cfg, deps, clone, me, run);
+    const v = check(block, c, io, seen);
+    if (!v.ok) {
+      Object.assign(e, before);
+      return { error: `the session's block does not apply: ${v.errors.join('; ')}`.slice(0, 1000) };
+    }
+    const leaked = leakIn(v.plan, await secretsFor(cfg, deps));
+    if (leaked) {
+      Object.assign(e, before);
+      return { error: `secret in review (value of ${leaked})` };
+    }
+    const summaryBefore = io.readText(path.join(c.dir, 'summary.md'), '');
+    Object.assign(e, { answeredSha: c.head, answeredEventAt: c.lastEventAt });
+    const liranChanges = await write(e, c, v, deps, me, answerFile);
+    io.writeJsonAtomic(answerFile, { block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now(), applied: true });
+    Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details].join('; '), lastReviewedSha: c.head,
+      lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [] });
+    return { result: applied(v.plan, summaryBefore) };
+  } catch (err) {
+    if (!(err instanceof Outcome)) {
+      console.error(`pr-review: ${key}: apply from session:`, err);
+      Object.assign(e, before);
+      return { error: err.message };
+    }
+    Object.assign(e, err.fields);
+    return { error: e.statusDetail || e.status };
+  } finally {
+    e.updatedAt = deps.now();
+    save(deps);
+    startNext(deps); // a run held back while this one wrote
+  }
+}
+
+// "applied: 2 new comments, 1 edit, summary updated"
+function applied(plan, summaryBefore) {
+  const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : '');
+  const parts = [n(plan.threads.length, 'new comment', 'new comments'), n(plan.replies.length, 'reply', 'replies'),
+    n(plan.edits.length, 'edit', 'edits'), n(plan.deletes.length, 'removal', 'removals'),
+    plan.summary !== summaryBefore ? 'summary updated' : ''].filter(Boolean);
+  return `applied: ${parts.join(', ') || 'no changes to the draft'}`;
+}
+
 export function statusJson(deps) {
   const now = deps.now();
   const state = stateOf(deps);
@@ -697,12 +781,13 @@ export async function handle(deps, method, target, body) {
     const e = stateOf(deps).prs[url.searchParams.get('key')];
     return { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' };
   }
-  if (method === 'POST' && ['/poll', '/run'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
+  if (method === 'POST' && ['/poll', '/run', '/apply'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
   if (method === 'POST' && url.pathname === '/poll') {
     await pollNow(deps);
     return statusJson(deps);
   }
   if (method === 'POST' && url.pathname === '/run') return reviewNow(deps, String(body?.key ?? ''));
+  if (method === 'POST' && url.pathname === '/apply') return applyFromSession(deps, String(body?.key ?? ''));
   return null;
 }
 

@@ -1,6 +1,7 @@
 /* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
    GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
-   Review now (POST run) queues one PR. Open PRs are grouped per repo; merged and
+   Review now (POST run) queues one PR, and Apply from session (POST apply) writes the
+   newest review block from its session, shown inline in the row. Open PRs are grouped per repo; merged and
    closed ones from every repo go last, newest end first. Every string from the
    server goes in via textContent: PR titles and details are written by other people.
    The host calls mount(container, host) on activate, unmount(container) on leave. */
@@ -30,6 +31,7 @@ const CSS = `
   button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
   button.link:disabled { opacity: .5; cursor: default; text-decoration: none; }
   .meta button { margin-right: 10px; }
+  .applied { margin: 4px 0 0; }
   .summary .hint { margin-top: 6px; }
   .summary button { margin-top: 4px; }
   .summary textarea { box-sizing: border-box; width: 100%; height: 240px; resize: vertical; color: inherit; border: 0; }
@@ -63,6 +65,7 @@ function build(root, host) {
   shadow.append(el('style', { text: CSS }), wrap);
   const openLogs = new Map(); // key -> log text, so a refresh keeps panels open
   const openSummaries = new Set();
+  const applied = new Map(); // key -> the last Apply from session's result or error, kept across refreshes
   let notice = ''; // the last button's error, shown until the next click
 
   // A button's RPC, then a re-render. A refusal comes back as `{error}`.
@@ -147,6 +150,23 @@ function build(root, host) {
     now.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
     now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
     links.push(now);
+    if (p.sessionId && !ended(p)) {
+      const b = el('button', { class: 'link', type: 'button', text: 'Apply from session' });
+      b.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        b.textContent = 'Applying…';
+        let r;
+        try {
+          r = await host.rpc('POST', 'apply', { key: p.key });
+        } catch (e) {
+          r = { error: `could not apply: ${e?.message || e}` };
+        }
+        applied.set(p.key, r?.error ? { error: String(r.error) } : { text: String(r?.result ?? '') });
+        await load();
+      });
+      links.push(b);
+    }
     if (p.summary) {
       const b = el('button', { class: 'link', type: 'button', text: 'Summary' });
       b.addEventListener('click', () => toggleSummary(p, tr));
@@ -160,6 +180,8 @@ function build(root, host) {
     const bar = el('div', { class: 'sub' });
     links.forEach((l, i) => bar.append(i ? ' · ' : '', l));
     main.append(bar);
+    const a = applied.get(p.key);
+    if (a) main.append(el('div', { class: a.error ? 'sub err applied' : 'sub applied', text: a.error ?? a.text }));
     if (p.summary && openSummaries.has(p.key)) showSummary(tr, p.summary);
     if (openLogs.has(p.key)) showLog(p.key, tr, openLogs.get(p.key));
     return tr;

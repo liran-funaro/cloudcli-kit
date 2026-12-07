@@ -619,11 +619,13 @@ A table grouped by repo. Each row shows:
   button (it selects the text instead when the clipboard isn't available),
   saying to paste it into "Finish your review" when he submits;
 - "Open session", plus "imported" or "Earlier session" where they apply.
+- "Apply from session", for an open PR with a session, with its last result
+  or error shown in the row.
 
 The tab also shows the times of the last and next poll, and a banner when
 there is a config problem or when the launcher patch isn't applied (the
 plugin detects that from a 400 on `auto`). While open, it reads `/rpc/status`
-every 30 s. Two buttons act:
+every 30 s. Three buttons act:
 
 - **Refresh** (`POST /rpc/poll`) runs a poll now, as the timer does, and
   re-renders when it returns. A poll already in progress is not started
@@ -635,6 +637,28 @@ every 30 s. Two buttons act:
   even if nothing changed. It is off for `running`, `slow`, `closed`,
   `skipped` and `queued` rows, and it releases a partial-write hold. Safety
   rule 2 still applies.
+- **Apply from session** per row (`POST /rpc/apply` with `{key}`) writes the
+  newest review block in the PR session's transcript (found through
+  `runSession`, read with `lastAssistantText` for the newest text holding a
+  `json` fence), for when Liran kept talking to the agent there. It never
+  calls the agent and never retries. It is refused while the entry is
+  `running`, `slow`, `queued`, `merged`, `closed` or `skipped`, has no session,
+  or a `--once` holds the lock. A block equal to the last applied one (the
+  `block` that `posted.json` keeps, or `answer.json`'s) is "nothing new in
+  the session" and writes nothing. Otherwise it takes a run's own steps 1, 3
+  and 4: a fresh prepare (rule 2 included), `validateDesired` against the
+  fresh draft with the previous summary, the stale-edits guard, the secret
+  scan, then the same write (backup, `applyPlan`, log, `posted.json`,
+  `summary.md`). The stale-edits guard compares the comments the block edits
+  or removes with the agent's last view of the draft: an unapplied
+  `answer.json`'s `seen`, else `posted.json`. Comments carry no edit time,
+  and a time check would let through an edit Liran made before the chat,
+  which the agent never saw. A failed check returns its errors and leaves the
+  entry as it was. On success `lastReviewedSha` and `lastEventAt` become the
+  current head and events, `answer.json` is saved marked `applied` (so a run
+  never reapplies it), and the status detail is "applied from session". The
+  reply says what was applied, for example "applied: 2 new comments, 1 edit,
+  summary updated".
 
 The routes hold the run lock already (they are in the poller); while a
 `--once` holds it they refuse. A refusal is a 200 `{error}`, since the host's

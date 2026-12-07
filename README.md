@@ -791,7 +791,16 @@ The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a
 progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR
 to run next, past the per-PR interval once, and asks the agent even when nothing changed; it is off
 for rows that are running, merged, closed or skipped, and the row says `queued` until its run starts. It
-also re-runs a PR held by a partial write. Both buttons refuse while a `--once` is reviewing.
+also re-runs a PR held by a partial write. The buttons refuse while a `--once` is reviewing.
+
+When you keep talking to the agent in the PR's session and it ends a reply with a new review block,
+the row's **Apply from session** writes that block (the newest one in the transcript) to the
+pending review and says what it applied, or why not, in the row. It never calls the agent. It goes
+through a run's own steps: a fresh read of the PR and the draft, safety rule 2, the same checks
+against the draft, the secret scan, a backup and the change log. It writes nothing when the block
+is the one last applied, fails a check, or edits or removes a comment that changed since the
+agent's last view of the draft (comments carry no edit time, so it compares their text). It is off
+while the row is running, queued, merged, closed or skipped.
 
 A PR that leaves the open list is looked up once (read-only) and shows as `merged` or `closed`.
 Either way the plugin puts it away, once, in order, through the Agent API routes launcher
