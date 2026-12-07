@@ -179,13 +179,15 @@ edits apply without a restart:
   "trustedAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
   "ignoreAuthors": ["coveralls"],
   "promptFile": null,
-  "secretFiles": ["~/.config/secrets.sh"]
+  "secretFiles": ["~/.config/secrets.sh"],
+  "requiredSkills": ["pr-review", "development", "tests", "ponytail:ponytail-review"]
 }
 ```
 
 Each repo maps to Liran's local clone, which the worktrees are made from.
 `promptFile` null means the shipped `review-prompt.md`. `secretFiles` are
-shell-style env files whose values join the secret scan (Safety rule 4). If the file or the key
+shell-style env files whose values join the secret scan (Safety rule 4). `requiredSkills` are the skills a run checks the agent
+invoked (step 3); an empty list turns the check off. If the file or the key
 is missing, the tab says how to fix it and nothing runs.
 
 ### On disk
@@ -419,7 +421,9 @@ a new session in a new worktree, and import never runs again for that repo.
    - First run in an imported session: a message that says the plugin now
      maintains this PR's draft, followed by the same review prompt.
    - Later runs: a short update message that names what changed (new commits,
-     new comments) and says to merge with `pending-review.json`. The reasons
+     new comments) and says to merge with `pending-review.json`, to keep the
+     `pr-review` skill's format and the summary's sections, and to invoke the
+     skills again if they are no longer in context. The reasons
      are worked out against what the agent last answered about
      (`answeredSha`, `answeredEventAt`), and include "Liran asked for a fresh
      review" for a "Review now", "the last answer contained a secret (value of
@@ -491,6 +495,23 @@ a new session in a new worktree, and import never runs again for that repo.
    block; reply with only the block", and then it gives up. Positions that
    don't anchor are not a failure: those comments move into the summary under
    "Comments on lines no longer in the diff", with path:line.
+
+   **The skill check.** After a valid block, the plugin reads the session's
+   transcript (`jsonl_path`, read-only) for the `requiredSkills` the agent
+   invoked: `Skill` tool calls in the main thread since the last
+   `compact_boundary`, plus the skills Claude Code carries over that
+   compaction in an `invoked_skills` attachment, unless it truncated them
+   ("truncated for compaction", for a skill over 20K characters). A repo skill
+   is required only where the session's folder has
+   `.claude/skills/<name>/SKILL.md`; a plugin skill (`plugin:name`) always is.
+   If any is missing, the plugin sends one follow-up in the same session
+   ("You did not invoke these skills: X, Y. Invoke them now with the Skill
+   tool, apply them to this review, and reply with the revised block.") and
+   validates the new block as usual. The follow-up and the bad-output retry
+   are each sent at most once per run. Still missing after it, the review is
+   accepted and `statusDetail` says `skills not used: X`. With no transcript,
+   it says `skill check skipped: no transcript`. A saved answer applied
+   without the agent is not checked.
 4. **Write the draft (GraphQL, in place).**
    1. Re-read the live draft. If its comments changed since step 1 (Liran
       edited them during the run; the review body is his and doesn't
@@ -580,7 +601,17 @@ with `promptFile`. It must:
 - Ask for findings grounded in the code it actually read or ran, with file
   and line, verified rather than guessed. This is Liran's standing rule for
   his work on Chaguar.
-- Ask it to write in Liran's voice, as a draft he will edit.
+- Ask it to invoke the repo's `pr-review`, `development` and `tests` skills
+  and `ponytail:ponytail-review` with the Skill tool before it reads the
+  diff, again on an update if they are no longer in context, and say the
+  plugin checks. It writes the `pr-review` skill's local review document to
+  `context/PR_<N>_REVIEW.md` (not in a read-only run).
+- Ask for the `pr-review` skill's comment format (labels, ✅/⚠️/❌ with
+  **Why:** and **Recommendation:**, `suggestion` blocks, `<details>`, "we"
+  language), as a draft Liran will edit, and for a summary with the skill's
+  review summary and `### Development conventions`, `### Tests` and
+  `### Simplification (ponytail-review)` sections. A comment that comes from
+  a convention names it.
 - Carry the rules on his comments and his existing reviews above.
 - Ask it to answer new discussion with replies (`replyTo`) where a reply in
   the review is useful.

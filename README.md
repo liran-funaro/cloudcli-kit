@@ -848,6 +848,21 @@ does when you toggle it in Settings > Plugins), the Agent API run goes on inside
 run looks for its answer in the session's transcript (read-only) before asking, and while that
 session is still busy its 409 keeps the PR waiting for a later poll.
 
+The agent reviews with the repo's own `pr-review`, `development` and `tests` skills and
+`ponytail:ponytail-review`, invoked with the Skill tool before it reads the diff, and writes in the
+`pr-review` skill's format: Major 🔴 / Minor 🟡 / Nit 🔵 labels, ✅/⚠️/❌ assessments with **Why:** and
+**Recommendation:**, `suggestion` blocks and `<details>`, "we" language. The summary carries
+`### Development conventions`, `### Tests` (with the commands it ran, when it may run them) and
+`### Simplification (ponytail-review)` sections, and an inline comment from a convention names it.
+The skill's local review document goes to the run's context dir as `PR_<N>_REVIEW.md`. After a valid
+answer, the plugin reads the session's transcript for the Skill calls since its last compaction (a
+skill Claude Code carries over a compaction whole counts too). If one of `requiredSkills` is
+missing, it sends one follow-up in the same session asking the agent to invoke it and revise the
+block. Still missing after that, the review is written anyway and the row says `skills not used: …`;
+with no transcript to read it says `skill check skipped: no transcript`. A repo skill is required
+only where the session's folder has it; a plugin skill (`plugin:name`) always is. A saved answer
+applied without asking the agent is not checked.
+
 Config is `~/.config/cloudcli/pr-review.json` (mode 600, read again on every poll). `install.sh`
 seeds it once and never overwrites it:
 
@@ -863,6 +878,7 @@ seeds it once and never overwrites it:
 | `ignoreAuthors` | `coveralls` |
 | `promptFile` | `null`: a replacement for [`review-prompt.md`](pr-review/plugin/review-prompt.md) |
 | `secretFiles` | `~/.config/secrets.sh`: `KEY=VALUE` files whose secret-named values join the secret scan |
+| `requiredSkills` | `pr-review`, `development`, `tests`, `ponytail:ponytail-review`: the skills a run checks the agent invoked; `[]` turns the check off |
 
 The PR is untrusted input, so:
 

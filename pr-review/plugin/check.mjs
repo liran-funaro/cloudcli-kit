@@ -1021,6 +1021,91 @@ for (const [name, fn] of tests) {
       assert.equal(w.calls.runAgent[1].sessionId, 's-new');
       assert.equal(w.pr1().lastRunAt, T);
     }],
+    ...(() => {
+      // The skill check: the worktree has the repo skills `have`, and each agent call leaves the transcript `after[i]`.
+      const skill = (...names) => JSON.stringify({ type: 'assistant', message: { content: names.map((n) => ({ type: 'tool_use', name: 'Skill', input: { skill: n } })) } });
+      const ALL = ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'];
+      const mk = (after, { have = ['pr-review', 'development', 'tests'], transcript = true, ...over } = {}) => {
+        const w = world({ replies: [block({ body: 'first', comments: [] }), block({ body: 'second', comments: [] })], ...over });
+        for (const s of have) {
+          fs.mkdirSync(path.join(w.wt, '.claude', 'skills', s), { recursive: true });
+          fs.writeFileSync(path.join(w.wt, '.claude', 'skills', s, 'SKILL.md'), '');
+        }
+        const jsonl = path.join(w.tmp, 't.jsonl');
+        const agent = w.io.runAgent;
+        let i = 0;
+        w.io.runAgent = async (a) => { fs.writeFileSync(jsonl, after[Math.min(i++, after.length - 1)].join('\n')); return agent(a); };
+        w.io.sessionRows = async () => (transcript ? [{ session_id: 's-new', project_path: w.wt, jsonl_path: jsonl, created_at: '2026-12-06 01:59:00' }] : []);
+        return w;
+      };
+      const summary = (w) => fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8');
+      return [
+        ['run: a review that used every required skill is not asked again', async () => {
+          const w = mk([[skill('pr-review', 'development'), skill('tests'), skill('ponytail:ponytail-review')]]);
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.calls.runAgent.length, summary(w)], ['reviewed', '', 1, 'first']);
+        }],
+        ['run: missing skills get one follow-up, and its block is the review', async () => {
+          const w = mk([[skill('pr-review'), skill('tests')], [skill('pr-review'), skill('tests'), skill('development', 'ponytail:ponytail-review')]]);
+          await S.runOne(K, w.deps);
+          assert.equal(w.calls.runAgent.length, 2);
+          assert.equal(w.calls.runAgent[1].message, 'You did not invoke these skills: development, ponytail:ponytail-review. '
+            + 'Invoke them now with the Skill tool, apply them to this review, and reply with the revised block.');
+          assert.equal(w.calls.runAgent[1].sessionId, 's-new');
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, summary(w)], ['reviewed', '', 'second']);
+        }],
+        ['run: skills still missing after the follow-up: the review is accepted, and the row says so', async () => {
+          const w = mk([[skill('pr-review')], [skill('pr-review', 'development', 'ponytail:ponytail-review')]]);
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.calls.runAgent.length, w.calls.applyPlan.length, summary(w)],
+            ['reviewed', 'skills not used: tests', 2, 1, 'second']);
+        }],
+        ['run: the follow-up is separate from the bad-output retry, each sent once', async () => {
+          const w = mk([[skill('pr-review')]], { replies: ['no block', block({ body: 'fixed', comments: [] }), 'no block again', block({ body: 'x', comments: [] })] });
+          await S.runOne(K, w.deps);
+          assert.match(w.calls.runAgent[1].message, /^Your reply had no valid review block/);
+          assert.match(w.calls.runAgent[2].message, /^You did not invoke these skills: development, tests, ponytail:ponytail-review\./);
+          assert.deepEqual([w.calls.runAgent.length, w.pr1().status], [3, 'failed'], 'a bad block after the follow-up fails as usual, the retry being spent');
+          assert.match(w.pr1().statusDetail, /^bad output/);
+        }],
+        ['run: a compaction drops the skills invoked before it, unless it carried them over whole', async () => {
+          const boundary = JSON.stringify({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted' });
+          const carried = (name, content) => JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: [{ name, path: 'x', content }] } });
+          const used = L.skillsUsed([skill(...ALL), 'not json', boundary, carried('tests', 'whole'),
+            carried('pr-review', 'Base … [… truncated for compaction; use Read on the skill path if you need the full text]'),
+            JSON.stringify({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'tool_use', name: 'Skill', input: { skill: 'development' } }] } }),
+            skill('ponytail:ponytail-review')].join('\n'));
+          assert.deepEqual([...used].sort(), ['ponytail:ponytail-review', 'tests']);
+          assert.deepEqual([...L.skillsUsed(skill(...ALL))].sort(), [...ALL].sort());
+          const w = mk([[skill(...ALL), boundary, skill('pr-review')]]);
+          await S.runOne(K, w.deps);
+          assert.match(w.calls.runAgent[1].message, /^You did not invoke these skills: development, tests, ponytail:ponytail-review\./);
+        }],
+        ['run: requiredSkills [] turns the check off, a repo skill the worktree lacks is not required, and no transcript skips it', async () => {
+          const off = mk([[]], { transcript: false });
+          off.deps.config.requiredSkills = [];
+          await S.runOne(K, off.deps);
+          assert.deepEqual([off.calls.runAgent.length, off.pr1().statusDetail], [1, '']);
+          const lacks = mk([[skill('pr-review', 'ponytail:ponytail-review')]], { have: ['pr-review'] });
+          await S.runOne(K, lacks.deps);
+          assert.deepEqual([lacks.calls.runAgent.length, lacks.pr1().statusDetail], [1, '']);
+          const plugin = mk([[skill('pr-review')]], { have: ['pr-review'] });
+          await S.runOne(K, plugin.deps);
+          assert.match(plugin.calls.runAgent[1].message, /^You did not invoke these skills: ponytail:ponytail-review\./, 'a plugin skill is always required');
+          const none = mk([[]], { transcript: false });
+          await S.runOne(K, none.deps);
+          assert.deepEqual([none.calls.runAgent.length, none.pr1().status, none.pr1().statusDetail], [1, 'reviewed', 'skill check skipped: no transcript']);
+        }],
+        ['run: a saved answer applied without the agent is not skill-checked', async () => {
+          const w = mk([[]], { entries: entry({ answeredSha: 'h1', answeredEventAt: 0, lastReviewedSha: 'h0' }) });
+          fs.mkdirSync(w.record, { recursive: true });
+          fs.writeFileSync(path.join(w.record, 'answer.json'), JSON.stringify({ block: { body: 'saved', comments: [] }, headSha: 'h1', lastEventAt: 0, seen: {}, at: T - min }));
+          w.io.sessionRows = async () => assert.fail('no transcript read');
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.calls.runAgent, w.pr1().status, w.pr1().statusDetail, summary(w)], [undefined, 'reviewed', 'applied the answer the agent gave before', 'saved']);
+        }],
+      ];
+    })(),
     ['run: secret blocks the write', async () => {
       for (const [secret, name] of [['cloudcli-key-123456', 'apiKey'], ['gho_faketoken_123456', 'gh token'], ['env-secret-value-1', 'SOME_TOKEN']]) {
         const w = world({ replies: [block({ body: `see ${secret}`, comments: [] })] });
@@ -1482,6 +1567,7 @@ for (const [name, fn] of tests) {
           assert.equal(w.calls.applyPlan.length, 1);
           // A run later on the same head does not reapply the saved answer (its threads would be duplicated): it asks.
           Object.assign(w.deps.state.prs[K], { needsRun: true });
+          w.deps.config.requiredSkills = []; // the skill check is its own test
           await S.runOne(K, w.deps);
           assert.deepEqual([w.calls.runAgent.length, w.calls.applyPlan.length], [1, 2]);
         }],

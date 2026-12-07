@@ -19,7 +19,7 @@ const BUSY = ['running', 'slow'];
 const DEFAULTS = {
   repos: {}, apiKey: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], promptFile: null,
-  secretFiles: ['~/.config/secrets.sh'], pruneDays: 7,
+  secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, requiredSkills: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'],
 };
 const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
@@ -31,8 +31,9 @@ export const settingsLocal = (mode) =>
   JSON.stringify({ permissions: { deny: mode === 'auto' ? DENY : [...DENY, ...READ_ONLY_DENY] } }) + '\n';
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
-const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Its `body` is the whole summary Liran pastes when he submits; include it every time.';
+const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Its `body` is the whole summary Liran pastes when he submits; include it every time. Keep the pr-review skill\'s comment format and the summary\'s sections. If the four skills are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
+const SKILLS = 'You did not invoke these skills: {{SKILLS}}. Invoke them now with the Skill tool, apply them to this review, and reply with the revised block.';
 const REASONS = {
   new: 'new PR', commits: 'new commits', discussion: 'new discussion', draft: 'Liran edited the pending draft during your run',
   manual: 'Liran asked for a fresh review',
@@ -290,6 +291,7 @@ async function review(e, cfg, deps, run) {
   const opts = { me, ignoreAuthors: cfg.ignoreAuthors };
   let draftChanged = false;
   let retried = false; // the bad-output retry is sent at most once per run
+  let skillsAsked = false; // and so is the missing-skills follow-up
   for (let pass = 1; ; pass++) {
     const c = await prepare(e, cfg, deps, clone, me, run);
     const files = { asked: path.join(c.dir, 'asked.json'), answer: path.join(c.dir, 'answer.json') };
@@ -321,10 +323,20 @@ async function review(e, cfg, deps, run) {
       let text = await ask(e, c, cfg, deps, run, message, firstPrompt);
       for (;;) {
         v = check(L.extractReviewBlock(text), c, io);
-        if (v.ok) break;
-        if (retried) stop({ status: 'failed', statusDetail: `bad output: ${v.errors.join('; ')}`.slice(0, 500) });
-        retried = true;
-        text = await ask(e, c, cfg, deps, run, fillIn(RETRY, { ERRORS: v.errors.join('; ') }), firstPrompt);
+        if (!v.ok) {
+          if (retried) stop({ status: 'failed', statusDetail: `bad output: ${v.errors.join('; ')}`.slice(0, 500) });
+          retried = true;
+          text = await ask(e, c, cfg, deps, run, fillIn(RETRY, { ERRORS: v.errors.join('; ') }), firstPrompt);
+          continue;
+        }
+        const missing = await missingSkills(e, cfg, deps);
+        if (!missing?.length || skillsAsked) {
+          if (!missing) run.details.push('skill check skipped: no transcript');
+          else if (missing.length) run.details.push(`skills not used: ${missing.join(', ')}`);
+          break;
+        }
+        skillsAsked = true;
+        text = await ask(e, c, cfg, deps, run, fillIn(SKILLS, { SKILLS: missing.join(', ') }), firstPrompt);
       }
     }
     // Before the answer is kept: a secret must not be saved, nor applied again.
@@ -352,6 +364,19 @@ async function review(e, cfg, deps, run) {
       lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], reviewedAt: deps.now(), published: false,
     };
   }
+}
+
+// The required skills the session has not invoked since its last compaction, or null without a transcript.
+// A repo skill counts only where the session's folder has it; a plugin skill (`plugin:name`) always does.
+async function missingSkills(e, cfg, deps) {
+  const required = cfg.requiredSkills.filter((s) => s.includes(':') || fs.existsSync(path.join(e.sessionFolder, '.claude', 'skills', s, 'SKILL.md')));
+  if (!required.length) return [];
+  const rows = await deps.io.sessionRows().catch(() => []);
+  const row = e.sessionId && L.runSession(rows, { sessionId: e.sessionId });
+  const jsonl = row?.jsonl_path && deps.io.readText(row.jsonl_path, '');
+  if (!jsonl) return null;
+  const used = L.skillsUsed(jsonl);
+  return required.filter((s) => !used.has(s));
 }
 
 // The block checked against the fresh draft; a saved answer (with its `seen`) also against what Liran changed since.

@@ -125,6 +125,25 @@ export function lastAssistantText(jsonl, since, wanted = () => true) {
   return last;
 }
 
+// The skills a session's main thread has in context: its Skill tool calls since the last compaction,
+// and the ones Claude Code carries over one (an `invoked_skills` attachment after the boundary), unless
+// it cut them short (a skill over 20K characters comes back "truncated for compaction").
+export function skillsUsed(jsonl) {
+  let used = new Set();
+  for (const line of jsonl.split('\n')) {
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    if (!j || j.isSidechain) continue;
+    if (j.type === 'system' && j.subtype === 'compact_boundary') used = new Set();
+    if (j.attachment?.type === 'invoked_skills') {
+      for (const s of j.attachment.skills ?? []) if (!/truncated for compaction/.test(s.content ?? '')) used.add(s.name);
+    }
+    const content = j.type === 'assistant' && Array.isArray(j.message?.content) ? j.message.content : [];
+    for (const b of content) if (b?.type === 'tool_use' && b.name === 'Skill' && typeof b.input?.skill === 'string') used.add(b.input.skill);
+  }
+  return used;
+}
+
 // GitHub's reviewDecision is null on a repo whose branch rules require no review, however the PR was
 // reviewed. Then each reviewer's latest review decides: approved when one approves and none asks for changes.
 export function decisionOf(reviewDecision, latestStates = []) {

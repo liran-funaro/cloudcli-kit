@@ -178,6 +178,7 @@ if [[ $PR_REVIEW == 1 ]]; then
   "cloudcliUrl": "http://127.0.0.1:3001",
   "promptFile": null,
   "secretFiles": ["~/.config/secrets.sh"],
+  "requiredSkills": ["pr-review", "development", "tests", "ponytail:ponytail-review"],
   "repos": {
     "Chaguar/committer": "$HOME/workspace/chaguar-committer",
     "Chaguar/common": "$HOME/workspace/chaguar-common"
