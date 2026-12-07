@@ -277,9 +277,19 @@ await navigate('/');
 assert.equal(chip(), null, 'no session, no chip');
 
 // The view tabs: icons only while the labels don't fit (jsdom has no layout, so the widths are faked).
-document.body.insertAdjacentHTML('beforeend', `<div class="scrollbar-hide max-w-full overflow-x-auto"><div role="tablist">
+document.body.insertAdjacentHTML('beforeend', `<div class="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+  <div id="title-side" class="flex min-w-0 items-center gap-2 sm:max-w-[min(34%,24rem)] sm:flex-[1_1_18rem]"><h2>title</h2></div>
+  <div id="tab-side" class="-mx-3 min-w-0 sm:mx-0 sm:flex-1"><div class="relative ml-auto w-fit max-w-full">
+  <div class="scrollbar-hide max-w-full overflow-x-auto"><div role="tablist">
   <button role="tab" aria-selected="true"><svg></svg><span class="inline max-w-28 truncate">Chat</span></button>
-  <button role="tab" aria-selected="false"><svg></svg><span class="hidden truncate lg:inline">Review PRs</span></button></div></div>`);
+  <button role="tab" aria-selected="false"><svg></svg><span class="hidden truncate lg:inline">Review PRs</span></button></div></div></div></div></div>`);
+// Side by side, the tabs take the width they need and the title gives way down to a floor.
+const wide = [...document.styleSheets].flatMap((s) => [...s.cssRules]).find((r) => r.media?.mediaText.includes('640px'));
+assert.ok(wide, 'the header rules apply only side by side (640px up)');
+const ruleOf = (id) => [...wide.cssRules].find((r) => document.getElementById(id).matches(r.selectorText))?.style;
+assert.equal(ruleOf('title-side')?.getPropertyValue('min-width'), '12rem', 'the title gives way to the tabs down to 12rem');
+assert.equal(ruleOf('title-side')?.getPropertyValue('max-width'), 'none', 'the title is not held to a third of the header');
+assert.match(ruleOf('tab-side')?.cssText ?? '', /flex: 0 1 auto/, 'the tabs take the width their labels need');
 const tabs = document.querySelector('[role="tablist"]');
 let room = 300;
 Object.defineProperty(tabs.parentElement, 'clientWidth', { get: () => room });

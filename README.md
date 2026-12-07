@@ -311,9 +311,11 @@ URL.
   the Cost report, so no key reaches the browser, and refreshes every minute. With no report on
   disk it reads `today —` and says why.
 - **The view tabs fit.** From 1024px up, upstream shows every tab's label and scrolls the strip
-  sideways when they don't fit, so plugin tabs fall off a small screen. When they don't fit,
-  the tabs show what upstream shows on a narrow screen: the icons, and the active tab's label.
-  The labels come back once there is room. This lives in the agent map's browser script, so
+  sideways when they don't fit, so plugin tabs fall off a small screen. Upstream also grows
+  the title beside them to a third of the header, and the tabs get only what is left. Here the
+  tabs take the width their labels need and the title truncates, down to 12rem. When even that
+  is not enough, the tabs show what upstream shows on a narrow screen: the icons, and the
+  active tab's label. The labels come back once there is room. This lives in the agent map's browser script, so
   `CLOUDCLI_AGENTS=0` turns it off; `agents/pill-check.mjs` checks it.
 
 ## The model menu and the pinned alias

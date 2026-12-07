@@ -4515,6 +4515,8 @@ if [[ -n $VER ]]; then
   check "inline-code chip"   "$AJS"  'prose-invert'
   check "accent variable"    "$ACSS" '--primary:'
   check "accent substitution" "$ACSS" 'blue-'
+  check "view tabs room"     "$AJS"  'sm:max-w-[min(34%,24rem)] sm:flex-[1_1_18rem]'
+  check "view tabs room"     "$AJS"  '-mx-3 min-w-0 sm:mx-0 sm:flex-1'
 fi
 if (( miss )); then
   echo "anchors: $ok ok, $miss MISSING -- those overrides will not apply; see the kit README" >&2

@@ -90,7 +90,11 @@
 .kit-cwd-list .b{flex:1;min-width:0;color:hsl(var(--muted-foreground));overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kit-cwd-path{display:block;width:calc(100% - 24px);margin:6px 12px 2px;padding:4px 8px;border:1px solid hsl(var(--border));
   border-radius:6px;background:hsl(var(--background));color:hsl(var(--foreground));font:12px ui-monospace,monospace}
-.kit-tabs-icons [role="tab"][aria-selected="false"]>span.truncate{display:none!important}`;
+.kit-tabs-icons [role="tab"][aria-selected="false"]>span.truncate{display:none!important}
+@media (min-width:640px){
+  [class~="sm:flex-[1_1_18rem]"]{flex:1 1 0%!important;min-width:12rem!important;max-width:none!important}
+  [class~="sm:flex-1"]:has(>div>div.overflow-x-auto>[role="tablist"]){flex:0 1 auto!important}
+}`;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -628,6 +632,9 @@
   // From 1024px up, upstream shows every tab's label and scrolls the strip when
   // they don't fit, so plugin tabs fall off a small screen. When they don't fit,
   // show what upstream shows below 1024px: the icons, and the active tab's label.
+  // Before that, the header gives them room (the 640px rules in `css`): upstream
+  // grows the title side to a third of the header and the tabs get only the rest.
+  // Now the tabs take what their labels need and the title truncates, down to 12rem.
   const tabList = () => document.querySelector('.overflow-x-auto > [role="tablist"]');
   function fitTabs() {
     const list = tabList();
