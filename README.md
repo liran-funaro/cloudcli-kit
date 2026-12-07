@@ -762,6 +762,17 @@ summary is kept in the plugin's record instead: the tab's **Summary** opens it, 
 button, for you to paste into "Finish your review" when you submit. Comments on lines that are no
 longer in the diff go into the summary.
 
+The agent is asked only when something changed. Its last valid answer is kept in the PR's record
+(`answer.json`) until some of it lands on GitHub. So when a run fails after the agent answered (a
+failed write, or a draft you edited during the run), the next run applies that answer without
+asking, as long as the PR head and its discussion are as the agent saw them and the answer still
+validates against the draft as it is then (none of the comments it edits or removes has changed
+since). Otherwise the agent is asked, and told the real reasons. An answer that held a secret is
+never applied: the agent is asked again, told which key. When the plugin restarts during a run (it
+does when you toggle it in Settings > Plugins), the Agent API run goes on inside CloudCLI. The next
+run looks for its answer in the session's transcript (read-only) before asking, and while that
+session is still busy its 409 keeps the PR waiting for a later poll.
+
 Config is `~/.config/cloudcli/pr-review.json` (mode 600, read again on every poll). `install.sh`
 seeds it once and never overwrites it:
 

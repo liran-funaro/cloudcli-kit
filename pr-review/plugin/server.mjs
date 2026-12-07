@@ -166,6 +166,10 @@ export async function runOne(key, deps) {
   return e;
 }
 
+// The agent's last valid answer is kept in the record dir (answer.json) until some of it lands on GitHub,
+// so a run that fails after the answer, or is cut off by a restart, applies it later instead of asking
+// again. It is applied only while the PR head and its discussion are as the agent saw them, and only
+// if it still validates against the draft as it is now.
 async function review(e, cfg, deps, run) {
   const { io } = deps;
   const me = await login(deps);
@@ -175,36 +179,101 @@ async function review(e, cfg, deps, run) {
   const secrets = L.secretsToScan([['apiKey', cfg.apiKey], ['gh token', await io.ghToken()]],
     [...Object.entries(env), ...cfg.secretFiles.flatMap((f) => L.envFileEntries(io.readText(f, '')))]);
   const template = fs.readFileSync(cfg.promptFile ?? path.join(HERE, 'review-prompt.md'), 'utf8');
-  let reasons = e.reasons ?? [];
+  const opts = { me, ignoreAuthors: cfg.ignoreAuthors };
+  let draftChanged = false;
   let retried = false; // the bad-output retry is sent at most once per run
   for (let pass = 1; ; pass++) {
     const c = await prepare(e, cfg, deps, clone, me, run);
-    const why = reasons.filter((r) => r !== 'new').map((r) => REASONS[r] ?? r).join(' and ') || 'a manual re-run';
-    const fill = (s) => fillIn(s, { PR: e.number, REPO: e.repo, CONTEXT: c.ctx, WORKTREE: c.wt.path, REASONS: why, ME: me });
-    const firstPrompt = fill(template);
-    const message = !e.sessionId ? firstPrompt : !e.briefed ? IMPORT + firstPrompt : fill(UPDATE);
-    let text = await ask(e, c, cfg, deps, run, message, firstPrompt);
-    let v;
-    for (;;) {
-      const block = L.extractReviewBlock(text);
-      v = block ? L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), '')) :{ ok: false, errors: ['no ```json block at the end of the reply'] };
-      if (v.ok) break;
-      if (retried) stop({ status: 'failed', statusDetail: `bad output: ${v.errors.join('; ')}`.slice(0, 500) });
-      retried = true;
-      text = await ask(e, c, cfg, deps, run, fillIn(RETRY, { ERRORS: v.errors.join('; ') }), firstPrompt);
+    const files = { asked: path.join(c.dir, 'asked.json'), answer: path.join(c.dir, 'answer.json') };
+    if (e.recoverFrom) await recoverAnswer(e, deps, files);
+    // The real reasons: what changed since the agent last answered.
+    const changed = L.needsRun({ lastReviewedSha: e.answeredSha ?? e.lastReviewedSha, lastEventAt: e.answeredEventAt ?? e.lastEventAt },
+      { headSha: c.head }, c.events, opts).reasons;
+    const reasons = [...(draftChanged ? ['draft'] : []),
+      ...(e.secretHit ? [`the last answer contained a secret (value of ${e.secretHit})`] : []), ...changed];
+    const saved = io.readJson(files.answer, null);
+    let v = null;
+    if (saved && !changed.length && saved.headSha === c.head) {
+      v = check(saved.block, c, io, saved.seen);
+      if (v.ok) run.details.push('applied the answer the agent gave before');
+      else {
+        reasons.push(`your last answer no longer fits the draft (${v.errors.join('; ')})`);
+        v = null;
+      }
+    }
+    const fresh = !v;
+    if (fresh) {
+      const why = reasons.filter((r) => r !== 'new').map((r) => REASONS[r] ?? r).join(' and ') || 'a manual re-run';
+      const fill = (s) => fillIn(s, { PR: e.number, REPO: e.repo, CONTEXT: c.ctx, WORKTREE: c.wt.path, REASONS: why, ME: me });
+      const firstPrompt = fill(template);
+      const message = !e.sessionId ? firstPrompt : !e.briefed ? IMPORT + firstPrompt : fill(UPDATE);
+      // What the agent is shown, for finding its answer after a restart. An interrupted run's record is kept until that is settled.
+      // ponytail: a second restart before it is settled loses that run's record, and the PR is asked again.
+      if (!e.recoverFrom) io.writeJsonAtomic(files.asked, { headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now() });
+      let text = await ask(e, c, cfg, deps, run, message, firstPrompt);
+      for (;;) {
+        v = check(L.extractReviewBlock(text), c, io);
+        if (v.ok) break;
+        if (retried) stop({ status: 'failed', statusDetail: `bad output: ${v.errors.join('; ')}`.slice(0, 500) });
+        retried = true;
+        text = await ask(e, c, cfg, deps, run, fillIn(RETRY, { ERRORS: v.errors.join('; ') }), firstPrompt);
+      }
+    }
+    // Before the answer is kept: a secret must not be saved, nor applied again.
+    const leaked = L.findSecrets([v.plan.summary, ...[...v.plan.edits, ...v.plan.threads, ...v.plan.replies].map((x) => x.body)].join('\n'), secrets);
+    if (leaked) {
+      fs.rmSync(files.answer, { force: true });
+      stop({ status: 'failed', statusDetail: `secret in review (value of ${leaked})`, secretHit: leaked, answeredSha: c.head, answeredEventAt: c.lastEventAt });
+    }
+    if (fresh) {
+      io.writeJsonAtomic(files.answer, { block: v.block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now() });
+      Object.assign(e, { answeredSha: c.head, answeredEventAt: c.lastEventAt });
+      delete e.secretHit;
+      save(deps);
     }
     // Step 4.1: Liran may have edited the draft during the run. Lines shift with new commits, so only text counts.
+    // The second pass applies the same answer to his new draft when it still fits, and asks again otherwise.
     if (draftText(await io.pendingReview(e.repo, e.number, me)) !== draftText(c.live)) {
       if (pass === 2) stop({ status: 'failed', statusDetail: 'draft changed during run' });
-      reasons = ['draft'];
+      draftChanged = true;
       continue;
     }
-    const liranChanges = await write(e, c, v.plan, deps, me, secrets);
+    const liranChanges = await write(e, c, v.plan, deps, me, files.answer);
     return {
-      status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: c.head, lastEventAt: c.lastEventAt,
+      status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
       lastRunLiranChanges: liranChanges, needsRun: false, reasons: [],
     };
   }
+}
+
+// The block checked against the fresh draft; a saved answer (with its `seen`) also against what Liran changed since.
+function check(block, c, io, seen) {
+  if (!block) return { ok: false, errors: ['no ```json block at the end of the reply'] };
+  const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''));
+  const stale = v.ok && seen ? L.staleEdits(block, seen, c.tagged) : [];
+  return stale.length ? { ok: false, errors: stale } : { ...v, block };
+}
+const seenOf = (c) => Object.fromEntries(c.tagged.comments.map((x) => [x.id, x.body]));
+
+// After a restart mid-run: the Agent API run went on inside CloudCLI, so its answer may be in the session's
+// transcript (read-only). Found, it becomes the saved answer. Not found, the run asks, and a session still
+// mid-run answers that with a 409, so the PR waits for a later poll.
+async function recoverAnswer(e, deps, files) {
+  const asked = deps.io.readJson(files.asked, null);
+  if (!asked || asked.at < e.recoverFrom) {
+    delete e.recoverFrom; // the interrupted run never reached the agent
+    return;
+  }
+  const row = L.runSession(await deps.io.sessionRows(), { sessionId: e.sessionId, folder: e.sessionFolder, since: asked.at });
+  if (!row) return;
+  if (!e.sessionId) Object.assign(e, { sessionId: row.session_id, briefed: true });
+  const block = L.extractReviewBlock(L.lastAssistantText(deps.io.readText(row.jsonl_path, ''), asked.at) ?? '');
+  if (block) {
+    deps.io.writeJsonAtomic(files.answer, { ...asked, block, at: deps.now() });
+    Object.assign(e, { answeredSha: asked.headSha, answeredEventAt: asked.lastEventAt });
+    delete e.recoverFrom;
+  }
+  save(deps);
 }
 
 // Step 1: fetch, worktree, safety rule 2, mode, and context/.
@@ -270,7 +339,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
     comments: tagged.comments, liranDeleted: tagged.deleted.map((x) => ({ ...x, origin: 'liran-deleted' })),
   });
   fs.writeFileSync(path.join(ctx, 'pr.md'), prMd(pr, head, wt.path, mode, notes));
-  return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), lastEventAt, mode };
+  return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), events, lastEventAt, mode };
 }
 
 const excluded = new Set(); // clones whose .git/info/exclude this process has already checked
@@ -357,17 +426,16 @@ async function ask(e, c, cfg, deps, run, message, firstPrompt) {
   if (c.mode === 'auto') deps.state.autoPatchMissing = false;
   if (r.sessionId) e.sessionId = r.sessionId;
   e.briefed = true;
+  delete e.recoverFrom; // a run went through, so the interrupted one is over
   save(deps); // the session id is stored as soon as it arrives
   if (r.aborted) stop({ status: 'failed', statusDetail: 'aborted' });
   return r.text ?? '';
 }
 
-// Step 4: secret scan, backup, summary, write, log, posted.json. Returns how many of Liran's comments changed.
-async function write(e, c, plan, deps, me, secrets) {
+// Step 4: backup, summary, write, log, posted.json (the secret scan is done). Returns how many of Liran's comments changed.
+// The saved answer is dropped once any of it lands: applied again, its new threads would be duplicated.
+async function write(e, c, plan, deps, me, answerFile) {
   const { io } = deps;
-  const text = [plan.summary, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body)].join('\n');
-  const leaked = L.findSecrets(text, secrets);
-  if (leaked) stop({ status: 'failed', statusDetail: `secret in review (value of ${leaked})` });
   const at = new Date(deps.now());
   const backup = path.join(c.dir, 'backup', `${at.toISOString().replace(/:/g, '-')}.json`);
   io.writeJsonAtomic(backup, c.live);
@@ -388,6 +456,7 @@ async function write(e, c, plan, deps, me, secrets) {
   } catch (err) {
     console.error(`pr-review: ${e.key}: ${err.message}`);
     const done = err.done ?? [];
+    if (done.length) fs.rmSync(answerFile, { force: true });
     if (!done.length) stop({ status: 'failed', statusDetail: `write failed, nothing written (retried on a later poll): ${err.message}`.slice(0, 500) });
     // Log the changes to Liran's text that did land, so the log matches the draft.
     const landed = new Set(done);
@@ -403,6 +472,7 @@ async function write(e, c, plan, deps, me, secrets) {
     stop({ status: 'failed', statusDetail: `partial write — backup at ${backup}; "${err.step ?? '?'}" failed after ${done.length} change(s) landed. `
       + `Check the draft, then re-run: node ${path.join(HERE, 'server.mjs')} --once ${e.key}` });
   }
+  fs.rmSync(answerFile, { force: true });
   logChanges(plan, label);
   const liranChanges = plan.liranChanges.length;
   let final;
@@ -415,8 +485,8 @@ async function write(e, c, plan, deps, me, secrets) {
     const edited = new Map(plan.edits.map((x) => [x.id, x.body]));
     savePosted({ id: reviewId ?? c.live?.id ?? null, body: c.live?.body ?? '',
       comments: (c.live?.comments ?? []).filter((x) => !gone.has(x.id)).map((x) => ({ ...x, body: edited.get(x.id) ?? x.body })) });
-    stop({ status: 'failed', statusDetail: `written, re-read failed — backup at ${backup}`, lastReviewedSha: c.head,
-      lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [] });
+    stop({ status: 'failed', statusDetail: `written, re-read failed — backup at ${backup}`, lastReviewedSha: e.answeredSha,
+      lastEventAt: e.answeredEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [] });
   }
   savePosted(final);
   return liranChanges;

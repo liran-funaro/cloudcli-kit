@@ -88,12 +88,36 @@ export function matchSession(rows, { number, clonePath }) {
   return hits.reduce((a, b) => (!a || ms(b.updated_at) > ms(a.updated_at) ? b : a), null);
 }
 
+// `recoverFrom` has the next run look for the interrupted run's answer in its session's transcript first.
 export function recoverOnStart(state) {
   const prs = {};
   for (const [k, e] of Object.entries(state.prs)) {
-    prs[k] = BUSY.includes(e.status) ? { ...e, status: 'waiting', statusDetail: 'interrupted by restart' } : e;
+    prs[k] = BUSY.includes(e.status)
+      ? { ...e, status: 'waiting', statusDetail: 'interrupted by restart', recoverFrom: e.recoverFrom ?? e.runStartedAt } : e;
   }
   return { ...state, prs };
+}
+
+// The session an interrupted run used: the stored one, or for a first run (whose id never came back)
+// the newest one created in its folder since it asked. created_at has second precision.
+export function runSession(rows, { sessionId, folder, since }) {
+  if (sessionId) return rows.find((r) => r.session_id === sessionId) ?? null;
+  return rows.filter((r) => r.project_path === folder && ms(r.created_at) >= since - 1000)
+    .reduce((a, b) => (!a || ms(b.created_at) > ms(a.created_at) ? b : a), null);
+}
+
+// The newest assistant text in a Claude transcript (JSONL) written after `since` (ms), or null.
+export function lastAssistantText(jsonl, since) {
+  let last = null;
+  for (const line of jsonl.split('\n')) {
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    if (j?.type !== 'assistant' || j.isSidechain || !(Date.parse(j.timestamp) > since)) continue;
+    const content = Array.isArray(j.message?.content) ? j.message.content : [];
+    const text = content.filter((b) => b?.type === 'text').map((b) => b.text).join('');
+    if (text) last = text;
+  }
+  return last;
 }
 
 export function statusFor(entry, now) {
@@ -262,6 +286,14 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
     .filter((x) => x.trim()).join('\n\n');
 
   return errors.length ? { ok: false, errors } : { ok: true, plan, moved };
+}
+
+// A saved answer applied later: the comments it edits or removes must still read as they did when the
+// agent saw them (`seen`: id -> body), or the answer would overwrite what Liran wrote since.
+export function staleEdits(desired, seen, tagged) {
+  const live = new Map(tagged.comments.map((c) => [c.id, c.body]));
+  const ids = [...desired.comments.filter((x) => 'id' in x && x.body !== undefined).map((x) => x.id), ...(desired.removed ?? []).map((x) => x.id)];
+  return ids.filter((id) => live.has(id) && live.get(id) !== seen?.[id]).map((id) => `comment ${id} changed since that answer`);
 }
 
 const quote = (s) => s.split('\n').map((l) => `> ${l}`).join('\n');

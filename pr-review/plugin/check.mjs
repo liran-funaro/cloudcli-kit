@@ -83,11 +83,33 @@ const tests = [
     assert.equal(L.matchSession(rows.slice(2), { number: 933, clonePath: clone }), null);
   }],
   ['recover running on start', () => {
-    const s = L.recoverOnStart({ repos: {}, prs: { k: { status: 'running' }, j: { status: 'slow' }, i: { status: 'done' } } });
+    const s = L.recoverOnStart({ repos: {}, prs: { k: { status: 'running', runStartedAt: 5 }, j: { status: 'slow', runStartedAt: 9, recoverFrom: 3 }, i: { status: 'done' } } });
     assert.equal(s.prs.k.status, 'waiting');
     assert.equal(s.prs.k.statusDetail, 'interrupted by restart');
+    assert.deepEqual([s.prs.k.recoverFrom, s.prs.j.recoverFrom, s.prs.i.recoverFrom], [5, 3, undefined], 'an earlier unsettled recovery is kept');
     assert.equal(s.prs.j.status, 'waiting');
     assert.equal(s.prs.i.status, 'done');
+  }],
+  ['the transcript\'s newest assistant text after a time, and the run\'s session', () => {
+    const at = (t) => new Date(t).toISOString();
+    const jsonl = [
+      { type: 'assistant', timestamp: at(100), message: { content: [{ type: 'text', text: 'old' }] } },
+      { type: 'user', timestamp: at(300), message: { content: 'go' } },
+      { type: 'assistant', timestamp: at(400), message: { content: [{ type: 'text', text: 'mid' }] } },
+      { type: 'assistant', timestamp: at(500), isSidechain: true, message: { content: [{ type: 'text', text: 'sub-agent' }] } },
+      { type: 'assistant', timestamp: at(600), message: { content: [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: 'new' }] } },
+      { type: 'assistant', timestamp: at(700), message: { content: [{ type: 'tool_use' }] } },
+    ].map((x) => JSON.stringify(x)).join('\n') + '\nnot json\n';
+    assert.equal(L.lastAssistantText(jsonl, 200), 'new');
+    assert.equal(L.lastAssistantText(jsonl, 600), null);
+    const rows = [
+      { session_id: 'a', project_path: '/w', created_at: '2026-12-06 11:59:00' },
+      { session_id: 'b', project_path: '/w', created_at: '2026-12-06 12:00:05' },
+      { session_id: 'c', project_path: '/other', created_at: '2026-12-06 12:00:09' },
+    ];
+    assert.equal(L.runSession(rows, { sessionId: 'a', folder: '/w', since: now }).session_id, 'a');
+    assert.equal(L.runSession(rows, { sessionId: null, folder: '/w', since: now }).session_id, 'b');
+    assert.equal(L.runSession(rows, { sessionId: null, folder: '/w', since: now + 60000 }), null);
   }],
   ['slow after an hour', () => {
     assert.equal(L.statusFor({ status: 'running', runStartedAt: now - 80 * min }, now), 'slow (1h20m)');
@@ -687,14 +709,26 @@ for (const [name, fn] of tests) {
       assert.deepEqual([t.pr1().status, t.pr1().statusDetail, t.calls.applyPlan], ['failed', 'secret in review (value of API_TOKEN)', undefined]);
     }],
     ['run: draft changed during run → one retry, then fail', async () => {
+      // The answer edits c1, which Liran changes under it: the second pass can't reuse it, so it asks.
       let i = 0;
-      const w = world({ replies: [block({ comments: [] }), block({ comments: [] })],
+      const edit = block({ comments: [{ id: 'c1', body: 'sharper', reason: 'r' }] });
+      const w = world({ replies: [edit, edit],
         io: { pendingReview: async () => ({ id: 'R', body: '', comments: [{ id: 'c1', threadId: 't1', path: 'a.go', line: 3, body: 'v' + i++ }] }) } });
       await S.runOne(K, w.deps);
       assert.equal(w.calls.applyPlan, undefined);
       assert.equal(w.calls.runAgent.length, 2);
-      assert.match(w.calls.runAgent[1].message, /changed: Liran edited the pending draft during your run/);
+      assert.match(w.calls.runAgent[1].message, /changed: Liran edited the pending draft during your run and your last answer no longer fits the draft \(comment c1 changed since that answer\)\./);
       assert.deepEqual([w.pr1().status, w.pr1().statusDetail], ['failed', 'draft changed during run']);
+    }],
+    ['run: when only Liran\'s draft changed mid-run, the second pass applies the same answer to it', async () => {
+      let i = 0;
+      const his = (body) => ({ id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body });
+      const w = world({ replies: [block({ body: 'sum', comments: [] })],
+        io: { pendingReview: async () => ({ id: 'R', body: '', comments: [his(i++ ? 'his, edited' : 'his')] }) } });
+      await S.runOne(K, w.deps);
+      assert.deepEqual([w.pr1().status, w.calls.runAgent.length, w.calls.applyPlan.length], ['reviewed', 1, 1]);
+      assert.match(w.pr1().statusDetail, /applied the answer the agent gave before/);
+      assert.ok(!fs.existsSync(path.join(w.record, 'answer.json')), 'the answer is dropped once it lands');
     }],
     ['run: a change to the review body alone is not a draft change', async () => {
       let i = 0;
@@ -966,6 +1000,82 @@ for (const [name, fn] of tests) {
       await S.runOne(K, w.deps);
       assert.ok(w.calls.runAgent[1].message.includes('unknown comment id $&x$1'), w.calls.runAgent[1].message);
     }],
+    ...(() => {
+      // A write that fails with nothing written, once; then the next run.
+      const failing = (over = {}) => {
+        let fail = true;
+        const w = world({ ...over, io: { ...over.io, applyPlan: async (a) => {
+          (w.calls.applyPlan ??= []).push(a);
+          if (fail) { fail = false; throw Object.assign(new Error('gh: HTTP 502'), { done: [] }); }
+          return 'R1';
+        } } });
+        return w;
+      };
+      const quiet = async (f) => { const l = console.error; console.error = () => {}; try { await f(); } finally { console.error = l; } };
+      return [
+        ['an answer whose write failed is applied on the next run, without asking the agent', async () => {
+          const w = failing({ replies: [block({ body: 'the review', comments: [] })] });
+          await quiet(() => S.runOne(K, w.deps));
+          assert.match(w.pr1().statusDetail, /^write failed, nothing written/);
+          assert.deepEqual([w.pr1().answeredSha, w.pr1().lastReviewedSha], ['h1', undefined]);
+          const saved = JSON.parse(fs.readFileSync(path.join(w.record, 'answer.json'), 'utf8'));
+          assert.deepEqual([saved.block.body, saved.headSha], ['the review', 'h1']);
+          w.deps.now = () => T + 90 * min;
+          await S.runOne(K, w.deps);
+          assert.equal(w.calls.runAgent.length, 1, 'the agent is not asked again');
+          assert.equal(w.calls.applyPlan.length, 2);
+          assert.deepEqual([w.pr1().status, w.pr1().lastReviewedSha, w.pr1().lastRunAt], ['reviewed', 'h1', T], 'the hourly limit counts agent runs only');
+          assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'the review');
+          assert.ok(!fs.existsSync(path.join(w.record, 'answer.json')));
+        }],
+        ['an answer whose write failed is not reused once the head moved: the agent hears "new commits"', async () => {
+          let head = 'h1';
+          const w = failing({ replies: [block({ comments: [] }), block({ comments: [] })], io: { fetchHead: async () => head } });
+          await quiet(() => S.runOne(K, w.deps));
+          head = 'h2';
+          await S.runOne(K, w.deps);
+          assert.equal(w.calls.runAgent.length, 2);
+          assert.match(w.calls.runAgent[1].message, /^PR O\/r#1 changed: new commits\. /);
+          assert.deepEqual([w.pr1().status, w.pr1().lastReviewedSha], ['reviewed', 'h2']);
+        }],
+        ['a secret is never applied again: the agent is asked, told which key, never the value', async () => {
+          const w = world({ replies: [block({ body: 'see cloudcli-key-123456', comments: [] }), block({ body: 'clean', comments: [] })] });
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.pr1().status, w.pr1().secretHit], ['failed', 'apiKey']);
+          assert.ok(!fs.existsSync(path.join(w.record, 'answer.json')), 'the answer with the secret is not kept');
+          await S.runOne(K, w.deps);
+          const m = w.calls.runAgent[1].message;
+          assert.match(m, /^PR O\/r#1 changed: the last answer contained a secret \(value of apiKey\)\. /);
+          assert.ok(!m.includes('cloudcli-key-123456'));
+          assert.deepEqual([w.pr1().status, w.pr1().secretHit], ['reviewed', undefined]);
+        }],
+        ['after a restart mid-run, the answer in the session\'s transcript is applied without asking again', async () => {
+          const at = (t) => new Date(t).toISOString();
+          const line = (t, text) => JSON.stringify({ type: 'assistant', timestamp: at(t), message: { content: [{ type: 'text', text }] } });
+          const start = T - 10 * min;
+          const mk = (over, transcript) => {
+            const entries = L.recoverOnStart({ prs: entry({ status: 'running', runStartedAt: start, sessionFolder: undefined, ...over }) }).prs;
+            const w = world({ entries, replies: [{ status: 409, error: 'busy' }] });
+            fs.mkdirSync(w.record, { recursive: true });
+            fs.writeFileSync(path.join(w.record, 'asked.json'), JSON.stringify({ headSha: 'h1', lastEventAt: 0, seen: {}, at: start + min }));
+            const jsonl = path.join(w.tmp, 't.jsonl');
+            fs.writeFileSync(jsonl, transcript.join('\n') + '\n');
+            w.io.sessionRows = async () => [{ session_id: 's1', project_path: w.wt, jsonl_path: jsonl, created_at: '2026-12-06 01:51:00' }];
+            return w;
+          };
+          const w = mk({ sessionId: 's1', briefed: true }, [line(start - min, block({ body: 'older', comments: [] })), line(start + 5 * min, block({ body: 'from the transcript', comments: [] }))]);
+          await S.runOne(K, w.deps);
+          assert.equal(w.calls.runAgent, undefined, 'the agent is not asked');
+          assert.deepEqual([w.pr1().status, w.pr1().lastReviewedSha, w.pr1().recoverFrom], ['reviewed', 'h1', undefined]);
+          assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'from the transcript');
+          // A first run (no session id came back) still mid-run: its session is found, and the 409 keeps the PR waiting.
+          const busy = mk({ sessionId: null, briefed: false }, [line(start + 5 * min, 'still working')]);
+          await S.runOne(K, busy.deps);
+          assert.equal(busy.calls.runAgent[0].sessionId, 's1', 'it resumes that session, not a second one');
+          assert.deepEqual([busy.pr1().status, busy.pr1().recoverFrom, busy.pr1().lastRunAt], ['waiting', start, undefined]);
+        }],
+      ];
+    })(),
     ['one process reviews at a time: a live owner keeps the lock, a dead one frees it', () => {
       const lock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prr-lock-')), 'run.lock');
       assert.equal(S.takeLock(lock), true, 'free');
@@ -1037,7 +1147,11 @@ if (process.argv.includes('--live')) {
       }
     }],
     ['live: session rows', async () => {
-      assert.ok((await io.sessionRows()).some((r) => /PR/.test(r.custom_name ?? '')));
+      const rows = await io.sessionRows();
+      assert.ok(rows.some((r) => /PR/.test(r.custom_name ?? '')));
+      assert.ok(rows.every((r) => 'jsonl_path' in r && 'created_at' in r));
+      const withFile = rows.find((r) => r.jsonl_path && fs.existsSync(r.jsonl_path));
+      if (withFile) assert.ok(['string', 'object'].includes(typeof L.lastAssistantText(io.readText(withFile.jsonl_path, ''), 0)), 'a transcript parses');
     }],
     ['live: files', () => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-check-'));

@@ -292,7 +292,7 @@ export async function sessionRows(dbPath = path.join(os.homedir(), '.cloudcli', 
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    return db.prepare('SELECT session_id, custom_name, project_path, updated_at FROM sessions WHERE isArchived = 0 OR isArchived IS NULL').all();
+    return db.prepare('SELECT session_id, custom_name, project_path, jsonl_path, created_at, updated_at FROM sessions WHERE isArchived = 0 OR isArchived IS NULL').all();
   } finally {
     db.close();
   }

@@ -419,7 +419,34 @@ a new session in a new worktree, and import never runs again for that repo.
    - First run in an imported session: a message that says the plugin now
      maintains this PR's draft, followed by the same review prompt.
    - Later runs: a short update message that names what changed (new commits,
-     new comments) and says to merge with `pending-review.json`.
+     new comments) and says to merge with `pending-review.json`. The reasons
+     are worked out against what the agent last answered about
+     (`answeredSha`, `answeredEventAt`), and include "the last answer
+     contained a secret (value of <KEY>)" after a secret hit, and why a saved
+     answer no longer fits.
+
+   **The agent is asked only when something changed.** A valid, secret-free
+   answer is saved in the record dir as `answer.json` (`{block, headSha,
+   lastEventAt, seen, at}`: `seen` is each draft comment's body as the agent
+   saw it), with `answeredSha` and `answeredEventAt` on the entry. It is
+   dropped once any of it lands on GitHub (applied again, its new threads
+   would be duplicated), and on a secret hit. A run whose PR head equals
+   `answeredSha`, with no non-ignored event newer than `answeredEventAt`,
+   applies the saved answer instead of calling the agent: it is re-validated
+   against the fresh draft, and every comment it edits or removes must still
+   read as in `seen`, so it can't overwrite what Liran wrote since. If that
+   fails, the agent is asked, told why.
+
+   **A restart mid-run.** The plugin's process is killed when it is toggled,
+   but the Agent API run goes on inside CloudCLI. Before each call the plugin
+   writes `asked.json` (head, events, `seen`, time) to the record dir. On
+   start, a `running` entry gets `recoverFrom` (its `runStartedAt`). Its next
+   run reads the session's transcript (`jsonl_path` in CloudCLI's sessions
+   table, read-only; for a first run, whose session id never came back, the
+   session created in its folder since it asked): the newest assistant text
+   after `asked.json`'s time that holds a review block becomes the saved
+   answer, applied as above. With none, the run asks; a session still mid-run
+   answers 409, and the PR waits for a later poll.
 
    Handling the response:
    - Store the returned `sessionId` in state as soon as the response arrives.
@@ -467,11 +494,13 @@ a new session in a new worktree, and import never runs again for that repo.
 4. **Write the draft (GraphQL, in place).**
    1. Re-read the live draft. If its comments changed since step 1 (Liran
       edited them during the run; the review body is his and doesn't
-      count), go back to step 1 for this PR once, with the session
-      resumed. If it changes again, mark `failed: draft changed during run`.
-   2. Run the secret scan (Safety rule 4) over the comments and the summary
-      (Liran will paste it), then save the live draft to `backup/` and the
-      summary to `summary.md`.
+      count), go back to step 1 for this PR once. That pass applies the same
+      answer to his new draft when it still fits (re-validating against it
+      is the merge), and resumes the session otherwise. If it changes again,
+      mark `failed: draft changed during run`.
+   2. The secret scan (Safety rule 4) over the comments and the summary
+      (Liran will paste it) has run before the answer was saved. Save the
+      live draft to `backup/` and the summary to `summary.md`.
    3. If there is no pending review and there are new threads or replies,
       create one with `addPullRequestReview` (no `event`, no body), using the
       head commit. Then, additive first and destructive last: add the new
@@ -500,8 +529,9 @@ a new session in a new worktree, and import never runs again for that repo.
       first write) are the agent's.
    5. Append to `your-comments.log.md` (below), re-read the draft, and save it
       as `posted.json`.
-5. **Record.** Set `lastRunAt`, `lastReviewedSha`, `lastEventAt` (the newest
-   event included in `context/`), and status `reviewed`.
+5. **Record.** Set `lastRunAt` (only when the agent was called),
+   `lastReviewedSha` and `lastEventAt` to the answered values (what the
+   agent saw), and status `reviewed`.
 
 If Liran has already **submitted** his previous review, there is no pending
 draft. The update run writes a fresh review of what changed since his
@@ -562,7 +592,8 @@ with `promptFile`. It must:
 worktree, importable (open at first watch), imported (it got an imported
 session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
-updatedAt}`, plus `importedAt` per repo.
+updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
+recoverFrom}`, plus `importedAt` per repo.
 
 Status is one of:
 - `new`;
