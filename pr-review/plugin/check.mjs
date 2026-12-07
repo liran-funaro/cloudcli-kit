@@ -566,7 +566,7 @@ for (const [name, fn] of tests) {
       const posted = JSON.parse(fs.readFileSync(path.join(w.record, 'posted.json'), 'utf8'));
       assert.equal(posted.comments[0].liran, true);
       assert.equal(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8').trim(),
-        '{"permissions":{"deny":["Read(~/.ssh/**)","Read(~/.config/**)","Read(~/.claude/**)","Read(~/.claude-code-ui/**)","Read(~/.cloudcli/**)","AskUserQuestion","ExitPlanMode",'
+        '{"permissions":{"deny":["Read(~/.ssh/**)","Read(~/.config/**)","Read(~/.claude/**)","Read(~/.claude-code-ui/**)","Read(~/.cloudcli/**)","AskUserQuestion","ExitPlanMode","Bash(gh:*)",'
         + '"Read(~/.local/share/cloudcli-pr-review/**)","Edit(~/.local/share/cloudcli-pr-review/**)","Write(~/.local/share/cloudcli-pr-review/**)"]}}');
       assert.deepEqual(w.calls.ensureExclude, [['.pr-review*/', '.claude/settings.local.json']]);
       const prMd = fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8');

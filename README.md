@@ -777,7 +777,9 @@ The PR is untrusted input, so:
   hooks would run in the session. The check reads the commit checked out in the worktree, before
   the plugin writes anything there.
 - **The plugin is the only writer to GitHub, and only to the pending review.** The agent produces
-  text; it is told never to touch GitHub, and nothing is ever submitted.
+  text; it is told never to touch GitHub, the worktree denies it `gh` (the repos' own `pr-review`
+  skills, which the prompt asks it to use, end by posting with `gh`), and nothing is ever
+  submitted.
 - **A secret scan before every write.** The API key and the `gh` token must not appear in the
   draft, nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
   whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8

@@ -21,7 +21,7 @@ const DEFAULTS = {
   secretFiles: ['~/.config/secrets.sh'],
 };
 const SETTINGS_LOCAL = JSON.stringify({ permissions: { deny: [
-  'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode',
+  'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
   'Read(~/.local/share/cloudcli-pr-review/**)', 'Edit(~/.local/share/cloudcli-pr-review/**)', 'Write(~/.local/share/cloudcli-pr-review/**)',
 ] } }) + '\n';
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];

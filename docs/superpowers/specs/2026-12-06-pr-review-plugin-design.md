@@ -261,10 +261,13 @@ PR's files are the session's project files.
 4. **Secrets.** The worktree's `.claude/settings.local.json` denies `Read` on
    `~/.ssh/**`, `~/.config/**`, `~/.claude/**`, `~/.claude-code-ui/**` and
    `~/.cloudcli/**`. It also denies `AskUserQuestion` and `ExitPlanMode`, which
-   would hang a `default`-mode run. It also denies `Read`, `Edit` and `Write`
-   on `~/.local/share/cloudcli-pr-review/**`, the record dir, so the agent
-   can't rewrite the plugin's account of what Liran changed. Before every
-   write, the plugin scans the review text for these values:
+   would hang a `default`-mode run, and `Bash(gh:*)`: the repos' own
+   `pr-review` skills end by posting a review with `gh`, and the agent gets
+   its context from files, so it never needs `gh`. It also denies `Read`,
+   `Edit` and `Write` on `~/.local/share/cloudcli-pr-review/**`, the record
+   dir, so the agent can't rewrite the plugin's account of what Liran
+   changed. Before every write, the plugin scans the review text for these
+   values:
    - the configured API key;
    - the `gh` token;
    - the values in the `env` block of `~/.claude/settings.json`;
