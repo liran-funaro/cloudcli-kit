@@ -125,6 +125,14 @@ export function lastAssistantText(jsonl, since, wanted = () => true) {
   return last;
 }
 
+// GitHub's reviewDecision is null on a repo whose branch rules require no review, however the PR was
+// reviewed. Then each reviewer's latest review decides: approved when one approves and none asks for changes.
+export function decisionOf(reviewDecision, latestStates = []) {
+  if (reviewDecision) return reviewDecision;
+  if (latestStates.includes('CHANGES_REQUESTED')) return 'CHANGES_REQUESTED';
+  return latestStates.includes('APPROVED') ? 'APPROVED' : null;
+}
+
 export function statusFor(entry, now) {
   if (entry.status === 'running' && now - entry.runStartedAt >= 60 * MIN) {
     const m = Math.floor((now - entry.runStartedAt) / MIN);

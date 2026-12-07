@@ -16,6 +16,13 @@ const pr = { repo: 'Chaguar/committer', number: 933, author: 'arner', authorType
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
 
 const tests = [
+  ['approved without required reviews: the latest reviews decide', () => {
+    assert.equal(L.decisionOf('REVIEW_REQUIRED', ['APPROVED']), 'REVIEW_REQUIRED', "GitHub's decision wins when it has one");
+    assert.equal(L.decisionOf(null, ['COMMENTED', 'APPROVED']), 'APPROVED', 'one approval and no change request is approved');
+    assert.equal(L.decisionOf(null, ['APPROVED', 'CHANGES_REQUESTED']), 'CHANGES_REQUESTED');
+    assert.equal(L.decisionOf(null, ['COMMENTED', 'DISMISSED']), null);
+    assert.equal(L.decisionOf(null, []), null);
+  }],
   ['watch skips me, bots, ignored', () => {
     assert.equal(L.shouldWatch({ ...pr, author: 'liran-funaro' }, opts), false);
     assert.equal(L.shouldWatch({ ...pr, author: 'dependabot[bot]', authorType: 'Bot' }, opts), false);
@@ -1592,6 +1599,7 @@ if (process.argv.includes('--live')) {
         assert.ok(v.mySubmittedAt === null || Number.isFinite(v.mySubmittedAt), String(v.mySubmittedAt));
       }
       assert.ok(prs.every((p) => p.approved === (d.get(p.number).decision === 'APPROVED')), 'listOpenPRs joins it as approved');
+      console.log(`  ${prs.filter((p) => p.approved).length} approved`);
       assert.ok(prs.every((p) => p.myPending === d.get(p.number).myPending && p.mySubmittedAt === d.get(p.number).mySubmittedAt),
         'and as myPending and mySubmittedAt');
       // The pending-review lookup agrees with the draft the plugin reads.
