@@ -400,9 +400,9 @@
   // ------------------------------------------------------------- the steer card
   // A steer is read at the next tool-call boundary, so while the turn is blocked
   // in a long call (a foreground wait on a job) it sits on its card saying "reads
-  // it at its next tool call". The card then says which call it waits for, and
-  // offers Interrupt and send: the server stops the turn, and the CLI runs the
-  // steer next, in the same process. Upstream's card is React's, so it is only
+  // it at its next tool call". The card then says which call it waits for. While
+  // the turn runs, blocked or not, it offers Interrupt and send: the server stops
+  // the turn, and the CLI runs the steer next, in the same process. Upstream's card is React's, so it is only
   // annotated: its own status is hidden by an attribute, the kit's line and
   // button sit beside it, and each pass puts back what a re-render took away.
   const steerCards = () => [...document.querySelectorAll('div[class*="rounded-t-none"][class*="border-primary/30"] span[role="status"]')];
@@ -410,32 +410,42 @@
   let interruptFailedAt = 0;
   function decorateSteer() {
     const waiting = state.map?.main?.waitingOn;
-    if (!waiting) interrupting = null;
-    for (const status of steerCards()) {
+    const running = Boolean(state.map?.main?.interruptible);
+    const cards = steerCards();
+    // The steer runs in the interrupted process, so the turn goes on: the
+    // interrupt is over once its card is gone (read) or no turn runs.
+    if (!running || !cards.length) interrupting = null;
+    for (const status of cards) {
       const row = status.parentElement;
       const column = row?.parentElement;
       if (!row || !column) continue;
       let line = row.querySelector('.kit-steer-why');
       let button = column.querySelector(':scope > .kit-steer-int');
       const sending = /…|\.\.\./.test(status.textContent || '');
-      if (!waiting || sending) {
+      if (!running || sending) {
         status.removeAttribute('data-kit-steer-wait');
         line?.remove();
         button?.remove();
         continue;
       }
-      const text = `· waiting for ${waiting.name} to finish · running ${dur(waiting.since, state.map.now)}`;
-      if (!line) { line = el('span', 'kit-steer-why normal-case text-muted-foreground/70'); row.append(line); }
-      if (line.textContent !== text) line.textContent = text;
-      line.title = `${waiting.label || waiting.name}. The message is read when this call returns.`;
-      if (!status.hasAttribute('data-kit-steer-wait')) status.setAttribute('data-kit-steer-wait', '');
+      if (waiting) {
+        const text = `· waiting for ${waiting.name} to finish · running ${dur(waiting.since, state.map.now)}`;
+        if (!line) { line = el('span', 'kit-steer-why normal-case text-muted-foreground/70'); row.append(line); }
+        if (line.textContent !== text) line.textContent = text;
+        line.title = `${waiting.label || waiting.name}. The message is read when this call returns.`;
+        if (!status.hasAttribute('data-kit-steer-wait')) status.setAttribute('data-kit-steer-wait', '');
+      } else {
+        status.removeAttribute('data-kit-steer-wait');
+        line?.remove();
+      }
       if (!button) {
         button = el('button', 'kit-steer-int', 'Interrupt and send');
         button.type = 'button';
-        button.title = `Stops ${waiting.name} and sends the message now. Background jobs keep running.`;
         button.addEventListener('click', () => interrupt());
         column.append(button);
       }
+      button.title = waiting ? `Stops ${waiting.name} and sends the message now. Background jobs keep running.`
+        : 'Stops the turn and sends the message now. Background jobs keep running.';
       const busy = interrupting === state.sessionId;
       button.disabled = busy;
       const label = busy ? 'Interrupting…'
@@ -452,7 +462,7 @@
       await api('/interrupt', { method: 'POST' }, id);
     } catch (error) {
       interrupting = null;
-      // 409: the call returned meanwhile, so the steer is being read anyway.
+      // 409: the turn ended meanwhile, so the steer is being read anyway.
       if (error.status !== 409) interruptFailedAt = Date.now();
     }
     await tick();

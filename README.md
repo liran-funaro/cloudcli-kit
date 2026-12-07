@@ -397,10 +397,11 @@ picked from the send menu, and Enter queues. The kit makes **Enter steer**:
 **A steer waits for the call the turn is in.** Claude reads a steer at its next tool-call
 boundary, so a turn blocked in a long foreground call (a Bash that waits on a job) leaves the
 message on its card until the call returns. The card says so, for example "waiting for Bash
-to finish · running 5m 40s". Its **Interrupt and send** button stops the turn, as Esc does in
-the terminal. The CLI kills that call and runs your message next, in the same process, and
-background jobs keep running. The server refuses the interrupt when nothing blocks (a 409),
-so the button can never stop a turn that would have read the message anyway.
+to finish · running 5m 40s". A turn that is writing or thinking reads it only at its next
+call, or when it ends if it makes none. While the turn runs, the card's **Interrupt and send**
+button stops it, as Esc does in the terminal. The CLI kills any call in flight and runs your
+message next, in the same process, and background jobs keep running. The server refuses the
+interrupt when no turn runs, or the process is only held (a 409).
 
 The better fix is a turn that doesn't block. A line in `~/.claude/CLAUDE.md` asks Claude to run
 a job with `run_in_background` and watch it with Monitor, instead of waiting in the foreground.

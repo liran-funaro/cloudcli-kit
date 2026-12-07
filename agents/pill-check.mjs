@@ -153,7 +153,7 @@ assert.equal(document.querySelector('.kit-ag-pill').textContent, '1 agent', 'a f
 // waits for, and Interrupt and send asks the server to cut the call short.
 const card = (status) => `<div class="settings-content-enter mx-auto mb-2 chat-content-width rounded-xl rounded-t-none border border-primary/30 bg-primary/[0.06] px-3 py-2"><div class="flex items-start gap-2.5"><span></span><div class="min-w-0 flex-1"><div class="flex items-center gap-1.5"><span>Steering</span><span class="normal-case" role="status">· ${status}</span></div><p>do X instead</p></div></div></div>`;
 document.body.insertAdjacentHTML('beforeend', card('Claude reads it at its next tool call') + card('Sending…'));
-const blockedMap = { ...other, now, main: { ...other.main, running: true, waitingOn: { name: 'Bash', label: 'Wait for CI', since: now - (5 * 60 + 40) * 1000 } } };
+const blockedMap = { ...other, now, main: { ...other.main, running: true, interruptible: true, waitingOn: { name: 'Bash', label: 'Wait for CI', since: now - (5 * 60 + 40) * 1000 } } };
 let current = blockedMap;
 const interrupts = [];
 window.fetch = async (url, options = {}) => {
@@ -173,9 +173,20 @@ await settle();
 assert.deepEqual(interrupts, ['/api/kit/agents/s2/interrupt'], 'the button asks the server to interrupt this session');
 current = { ...blockedMap, main: { ...blockedMap.main, waitingOn: null } };
 await window.eval('new Promise((r) => setTimeout(r, 3100))');
-assert.equal(document.querySelector('.kit-steer-int'), null, 'once the call returns, the button goes');
-assert.equal(document.querySelector('.kit-steer-why'), null, 'and so does the line');
-assert.notEqual(window.getComputedStyle(waitCard).display, 'none', "and upstream's own line is back");
+assert.equal(intButton.textContent, 'Interrupting…', 'the steer runs in the same process: its card is not offered twice');
+// The steer is read and its card goes; a new steer to a turn that runs but is in no call.
+for (const c of document.querySelectorAll('[class*="rounded-t-none"]')) c.remove();
+await settle();
+document.body.insertAdjacentHTML('beforeend', card('Claude reads it at its next tool call'));
+await settle();
+const freeCard = document.querySelector('[class*="rounded-t-none"] span[role="status"]');
+assert.equal(document.querySelector('.kit-steer-int')?.textContent, 'Interrupt and send',
+  'a turn in no call still runs: the steer can still be sent now');
+assert.equal(document.querySelector('.kit-steer-why'), null, 'but there is no line about a call');
+assert.notEqual(window.getComputedStyle(freeCard).display, 'none', "and upstream's own line stays");
+current = { ...blockedMap, main: { ...blockedMap.main, running: false, interruptible: false, waitingOn: null } };
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+assert.equal(document.querySelector('.kit-steer-int'), null, 'once the turn ends, the button goes');
 
 // The folder chip: where the next turn runs, and a way to change it.
 let cwdInfo = { folder: '/r-wt', exists: true, pending: false,

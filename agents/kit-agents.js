@@ -318,7 +318,10 @@ export function readAgentMap({ transcript, subagentDir }, live = NOT_LIVE, now =
   return {
     now,
     hold,
-    main: { model: main.model, contextTokens: main.contextTokens, running: live.running, waitingOn },
+    // A running turn reads a steer only at its next tool call, or at its end when
+    // it makes none: Interrupt and send may cut it short at any point of the turn.
+    main: { model: main.model, contextTokens: main.contextTokens, running: live.running, waitingOn,
+      interruptible: Boolean(live.running && !hold) },
     agents: agents.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
     tasks: tasks.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
   };
@@ -462,12 +465,12 @@ export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn,
     const meta = readMeta(path.join(where.subagentDir, `agent-${req.params.agentId}.meta.json`));
     return stop(res, req.params.sessionId, where, (live) => live.byToolUse.get(meta.toolUseId));
   }));
-  // Interrupt and send: cuts short the call the turn is blocked in, so a steer
-  // waiting for it runs now, in the same process. Only while a call blocks: with
-  // nothing to cut short this would just stop the turn.
+  // Interrupt and send: cuts the running turn short (and the call it is blocked
+  // in, if any), so a steer waiting for its next tool call runs now, in the same
+  // process. Refused when no turn runs, or the process is only held.
   router.post('/:sessionId/interrupt', withSession(async (req, res, where) => {
     const live = liveOf(req.params.sessionId, where);
-    if (!readAgentMap(where, live).main.waitingOn) return res.status(409).json({ error: 'nothing is blocking the turn' });
+    if (!readAgentMap(where, live).main.interruptible) return res.status(409).json({ error: 'no turn is running' });
     try {
       return (await interruptTurn(live.keys)) ? res.json({ interrupted: true }) : res.status(409).json({ error: 'no turn is running' });
     } catch (error) {

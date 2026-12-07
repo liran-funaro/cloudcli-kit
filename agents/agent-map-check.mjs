@@ -151,8 +151,11 @@ assert.deepEqual(readAgentMap(bw, { running: true }).main.waitingOn, { name: 'Ba
 assert.equal(readAgentMap(bw, { running: false }).main.waitingOn, null, 'no run, nothing blocks');
 fs.appendFileSync(blocked, result(9, 'tu_wait', 'ci passed'));
 assert.equal(readAgentMap(bw, { running: true }).main.waitingOn, null, 'once it returns, nothing blocks');
+assert.equal(readAgentMap(bw, { running: true }).main.interruptible, true, 'a running turn can still be interrupted for a steer');
+assert.equal(readAgentMap(bw, { running: false }).main.interruptible, false, 'no run, nothing to interrupt');
+assert.equal(map.main.interruptible, false, 'a held process has no turn to interrupt');
 
-// The interrupt route: refused while nothing blocks, sent to the live key when something does.
+// The interrupt route: sent to the live key while a turn runs, refused when none does.
 const { createKitAgentsRoutes } = await import(`${pkg}/dist-server/server/kit-agents.js`);
 const express = (await import(`${pkg}/node_modules/express/index.js`)).default;
 fs.appendFileSync(blocked, assistant(10, 'm', [{ type: 'tool_use', id: 'tu_wait2', name: 'Bash', input: { command: 'sleep-ish' } }]));
@@ -161,7 +164,7 @@ const sent = [];
 const app = express();
 app.use(createKitAgentsRoutes({
   locate: () => bw,
-  liveOf: () => ({ running: true, keys: new Set(['k1']) }),
+  liveOf: () => ({ running: blocking, keys: new Set(['k1']) }),
   stopTask: async () => false,
   interruptTurn: async (keys) => { sent.push([...keys]); return true; },
 }));
@@ -171,8 +174,10 @@ const post = (p) => fetch(`http://127.0.0.1:${port}${p}`, { method: 'POST' }).th
 assert.equal(await post('/s1/interrupt'), 200, 'a blocked turn is interrupted');
 assert.deepEqual(sent, [['k1']], "through the runtime, with the session's live keys");
 fs.appendFileSync(blocked, result(11, 'tu_wait2', 'done'));
-assert.equal(await post('/s1/interrupt'), 409, 'nothing blocks: no interrupt, which would only stop the turn');
-assert.equal(sent.length, 1);
+assert.equal(await post('/s1/interrupt'), 200, 'a running turn in no call is interrupted too: the steer runs now, not at the next call');
+blocking = false;
+assert.equal(await post('/s1/interrupt'), 409, 'no turn runs: nothing to interrupt');
+assert.equal(sent.length, 2);
 server.close();
 
 // The session's folder: kept by the kit, set through the route, refused unless it is a real directory.
