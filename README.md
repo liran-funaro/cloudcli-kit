@@ -223,11 +223,11 @@ agrees, and an edit whose names do not resolve is skipped and reported.
 **The run says what it did.** On 1.37.11:
 
 ```
-frontend: 21/22 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
+frontend: 22/23 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
   steer menu keys, cli commands, cost chip, wait rows, worktree badge, autonomy chip, autonomy
   chip, conversations, conversations by recency, conversation click, session checkout, header
   sync, reply times, worktree picker, worktree picker refresh, clickable paths, token chip dash,
-  bash diffs (upstream draws them)
+  bash diffs (upstream draws them), session tab
   MISSING: compaction rows (upstream draws compaction now; the kit rows would double it)
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
@@ -334,6 +334,11 @@ URL.
   with the cap, the reset date and the team's figure in its tooltip. It reads the json beside
   the Cost report, so no key reaches the browser, and refreshes every minute. With no report on
   disk it reads `today —` and says why.
+- **A session picked in the sidebar is shown, from any tab.** Upstream leaves the Tasks and
+  Browser tabs for the chat when a session is picked, since they show no session, but a
+  plugin's tab (Cost, PR Reviews) shows none either and stayed open: the click changed nothing
+  on screen until Chat was picked. A plugin tab now gives way to the chat too. The session's
+  own views (Shell, Files, Git) stay. Patch 2 (22); `launcher/session-tab-check.mjs` checks it.
 - **The view tabs fit.** From 1024px up, upstream shows every tab's label and scrolls the strip
   sideways when they don't fit, so plugin tabs fall off a small screen. Upstream also grows
   the title beside them to a third of the header, and the tabs get only what is left. Here the
@@ -927,6 +932,7 @@ After an upgrade, run them all.
 | bash diffs | `node launcher/bash-diff-check.mjs <ide-*.js> <package dir>` (stands down: upstream draws them) |
 | counter after compaction | `node launcher/compaction-counter-check.mjs <package dir>` |
 | Conversations click | `node launcher/conversation-click-check.mjs <ide-*.js>` |
+| session tab | `node launcher/session-tab-check.mjs <ide-*.js>` |
 | Conversations recency | `node launcher/conversations-recency-check.mjs <ide-*.js>` |
 | `~/` reads | `node launcher/file-read-check.mjs <package dir>` |
 | header follows updates | `node launcher/header-sync-check.mjs <package dir>` |

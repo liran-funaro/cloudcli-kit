@@ -1445,6 +1445,21 @@ elif counts == (1, 1):
 else:
     missing.append('bash diffs (%s matches)' % '/'.join(str(c) for c in counts))
 
+# (22) A session picked in the sidebar is shown. Upstream's handler leaves the
+# Tasks and Browser tabs for the chat, since they show no session, but a plugin's
+# tab shows none either, and stayed: the click changed the URL and nothing on
+# screen until the Chat tab was picked. The session's own views (shell, files,
+# git) stay as upstream has them.
+SESSION_TAB = re.compile(r'\((\w+)==="tasks"\|\|\1==="browser"\)&&(\w+)\("chat"\)')
+if '/*_kitPluginTab*/' in s:
+    missing.append('session tab (already in place)')
+elif len(SESSION_TAB.findall(s)) == 1:
+    s = SESSION_TAB.sub(lambda m: '(%s==="tasks"||%s==="browser"||%s.startsWith("plugin:")/*_kitPluginTab*/)&&%s("chat")'
+                        % (m.group(1), m.group(1), m.group(1), m.group(2)), s, count=1)
+    applied.append('session tab')
+else:
+    missing.append('session tab (%d matches)' % len(SESSION_TAB.findall(s)))
+
 open(out, 'w').write(s)
 for m in missing:
     print('  MISSING: %s -- upstream moved it' % m, file=sys.stderr)
