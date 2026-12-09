@@ -131,6 +131,8 @@ export async function pollOnce(deps) {
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first, changedAt: now });
       Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
+      // GitHub computes mergeability lazily: UNKNOWN until a query asks, so the last known state stands until then.
+      if (pr.mergeState && pr.mergeState !== 'UNKNOWN') e.mergeState = pr.mergeState;
       if (L.TERMINAL.includes(e.status)) { // reopened (syncEnded below gives back what it put away)
         Object.assign(e, { status: e.lastReviewedSha ? 'reviewed' : 'new', statusDetail: '' });
         delete e.mergeChecked;
@@ -798,7 +800,7 @@ export function statusJson(deps) {
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
-      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mode: e.mode,
+      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
       status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e),
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,

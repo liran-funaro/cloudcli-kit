@@ -807,8 +807,11 @@ button, for you to paste into "Finish your review" when you submit. Comments on 
 longer in the diff go into the summary.
 
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
-merged, closed), the title, its number and author, pills for the priority, `Approved`, the mode,
-`imported` and the run status, and the row's actions on the right. A PR is approved when GitHub's
+merged, closed), the title, its number and author, pills for the priority, `Approved`, the merge
+state, the mode, `imported` and the run status, and the row's actions on the right. The merge state
+is GitHub's: `needs rebase` (conflicts with the base), `behind base`, `checks failing` or `blocked`,
+and nothing when the PR is clean; GitHub works it out lazily, so a new or just-pushed PR shows its
+state from the next poll. A PR is approved when GitHub's
 review decision says so, or, on a repo whose rules require no review (where that decision is always
 empty), when a reviewer's latest review approves and none asks for changes (one read-only GraphQL
 query per repo per poll). The same query tells a reviewed PR's

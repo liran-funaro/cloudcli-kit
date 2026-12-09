@@ -407,7 +407,7 @@ if (domAt >= 0) {
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '', priority: 'P1', priorityWhy: 'a race' },
-      mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve' }),
+      mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve', mergeState: 'DIRTY' }),
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         liranChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
@@ -467,6 +467,11 @@ if (domAt >= 0) {
   assert.equal(rowOf(7).querySelector('.pill.approved').textContent, 'Approved', 'an approved PR has the Approved pill');
   assert.equal(rowOf(933).querySelector('.pill.approved'), null, 'and only an approved one');
   const pills = (n) => [...rowOf(n).querySelectorAll('.head .pill')].map((x) => x.textContent);
+  const merge = rowOf(30).querySelector('.pill.merge');
+  assert.deepEqual([merge.textContent, merge.className, merge.title], ['needs rebase', 'pill merge conflict', 'Conflicts with the base branch: the author needs to rebase'],
+    'a PR with conflicts says it needs a rebase');
+  assert.equal(rowOf(7).querySelector('.pill.merge'), null, 'a PR with no known merge state shows nothing');
+  assert.match(shadow.querySelector('style').textContent, /\.pill\.conflict \{ color: #ff7b72; \}/);
   assert.deepEqual(pills(7), ['P1', 'Approved', 'auto', 'failed'], 'the priority pill comes first, right after the title');
   for (const [n, cls, why] of [[23, 'p0', evil], [7, 'p1', 'a race'], [20, 'p2', 'normal'], [31, 'p3', 'nits only'], [25, 'p0', 'was urgent']]) {
     const pill = rowOf(n).querySelector('.pill.prio');
@@ -798,6 +803,15 @@ for (const [name, fn] of tests) {
       open[0] = mkPr(1);
       await S.pollOnce(w.deps);
       assert.equal(w.pr1().approved, false, 'a dismissed approval clears on the next poll');
+      open[0] = mkPr(1, { mergeState: 'DIRTY' });
+      await S.pollOnce(w.deps);
+      assert.equal((await S.handle(w.deps, 'GET', '/status')).prs.find((p) => p.number === 1).mergeState, 'DIRTY', 'the merge state is stored and shown');
+      open[0] = mkPr(1, { mergeState: 'UNKNOWN' });
+      await S.pollOnce(w.deps);
+      assert.equal(w.pr1().mergeState, 'DIRTY', 'UNKNOWN (not computed yet) keeps the last known state');
+      open[0] = mkPr(1, { mergeState: 'CLEAN' });
+      await S.pollOnce(w.deps);
+      assert.equal(w.pr1().mergeState, 'CLEAN', 'a rebase clears it');
     }],
     ['a reviewed PR is pending-review while his draft is open or he never submitted; the stored status and runs ignore it', async () => {
       const open = [mkPr(1, { headSha: 'h1' })];
@@ -1743,6 +1757,7 @@ if (process.argv.includes('--live')) {
       assert.ok(prs.length > 0 && prs.every((p) => d.has(p.number)), 'every open PR has a reviewDecision entry');
       for (const v of d.values()) {
         assert.ok([null, 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(v.decision), String(v.decision));
+        assert.ok(['BEHIND', 'BLOCKED', 'CLEAN', 'DIRTY', 'DRAFT', 'HAS_HOOKS', 'UNKNOWN', 'UNSTABLE'].includes(v.mergeState), String(v.mergeState));
         assert.equal(typeof v.myPending, 'boolean');
         assert.ok(v.mySubmittedAt === null || Number.isFinite(v.mySubmittedAt), String(v.mySubmittedAt));
       }

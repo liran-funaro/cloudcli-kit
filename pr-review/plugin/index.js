@@ -63,6 +63,7 @@ const CSS = `
   .pill.p0 { background: #da3633; }
   .pill.p1 { background: #bd561d; }
   .pill.p2 { color: #d29922; }
+  .pill.conflict { color: #ff7b72; } /* 5.7:1 on #2a2a2a */
   .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
     color: var(--muted-foreground, #9198a1); cursor: pointer; text-decoration: none; }
   .act:hover:not(:disabled) { border-color: var(--border, #2f2f2f); color: var(--foreground, inherit); }
@@ -98,6 +99,13 @@ function stateIcon(state) {
   i.append(...GLYPH[state].map(([t, a]) => svg(t, a)));
   return i;
 }
+// GitHub's mergeStateStatus, where it needs Liran to know: CLEAN, DRAFT, HAS_HOOKS and UNKNOWN show nothing.
+const MERGE = {
+  DIRTY: ['needs rebase', 'conflict', 'Conflicts with the base branch: the author needs to rebase'],
+  BEHIND: ['behind base', 'pending', 'Behind the base branch, which must be up to date to merge'],
+  UNSTABLE: ['checks failing', 'pending', 'Mergeable, but some status checks are failing'],
+  BLOCKED: ['blocked', '', 'Not mergeable yet: a required review or check is missing'],
+};
 const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|queued)/.test(st) ? 'busy'
   : st === 'pending-review' ? 'pending' : st === 'published-review' ? 'published' : '');
 // The order inside a repo: waiting (anything not reviewed), pending-review, published-review, approved, drafts.
@@ -214,6 +222,8 @@ function build(root, host) {
       line.append(el('span', { class: `pill prio ${p.priority.toLowerCase()}`, text: p.priority, title: p.priorityWhy || '' }));
     }
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
+    const merge = !ended(p) && MERGE[p.mergeState];
+    if (merge) line.append(el('span', { class: `pill merge ${merge[1]}`.trim(), text: merge[0], title: merge[2] }));
     if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));
     if (p.mode === 'default') line.append(el('span', { class: 'pill tag', text: 'read-only' }));
     if (p.mode === 'auto') line.append(el('span', { class: 'pill tag', text: 'auto' }));
