@@ -16,6 +16,8 @@ const pr = { repo: 'Chaguar/committer', number: 933, author: 'arner', authorType
 // The shipped prompt's id: a session briefed with it gets the short UPDATE.
 const PROMPT_ID = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8')).digest('hex').slice(0, 12);
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
+// The priority every agent block must carry.
+const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks' };
 
 const tests = [
   ['an empty pending review is not an open draft', () => {
@@ -182,16 +184,28 @@ const tests = [
     assert.equal(L.extractReviewBlock(text).body, 'fix:\n```suggestion\nfoo\n```\ndone');
   }],
   ['the agent\'s body is the summary, whatever the live body', () => {
-    const r = L.validateDesired({ body: 'hello', comments: [] }, L.tagOrigins(null, null), new Set(), new Map());
+    const r = L.validateDesired({ ...PRIO, body: 'hello', comments: [] }, L.tagOrigins(null, null), new Set(), new Map());
     assert.equal(r.ok, true);
     assert.equal(r.plan.summary, 'hello');
     assert.ok(!('body' in r.plan) && !('bodyChange' in r.plan));
     const his = L.tagOrigins({ id: 'r', body: 'his body', comments: [] }, null);
-    assert.equal(L.validateDesired({ body: 'mine', comments: [] }, his, new Set(), new Map()).plan.summary, 'mine', 'no bodyReason needed');
-    assert.equal(L.validateDesired({ comments: [] }, his, new Set(), new Map()).plan.summary, '', 'his body is never copied in');
-    assert.equal(L.validateDesired({ comments: [] }, his, new Set(), new Map(), 'last run').plan.summary, 'last run',
+    assert.equal(L.validateDesired({ ...PRIO, body: 'mine', comments: [] }, his, new Set(), new Map()).plan.summary, 'mine', 'no bodyReason needed');
+    assert.equal(L.validateDesired({ ...PRIO, comments: [] }, his, new Set(), new Map()).plan.summary, '', 'his body is never copied in');
+    assert.equal(L.validateDesired({ ...PRIO, comments: [] }, his, new Set(), new Map(), 'last run').plan.summary, 'last run',
       'a block with no body keeps the last summary');
-    assert.equal(L.validateDesired({ body: 'new', comments: [] }, his, new Set(), new Map(), 'last run').plan.summary, 'new');
+    assert.equal(L.validateDesired({ ...PRIO, body: 'new', comments: [] }, his, new Set(), new Map(), 'last run').plan.summary, 'new');
+  }],
+  ['the block carries a priority, P0 to P3, and one sentence on why', () => {
+    const v = (d, o) => L.validateDesired({ comments: [], ...d }, L.tagOrigins(null, null), new Set(), new Map(), '', o);
+    for (const priority of ['P0', 'P1', 'P2', 'P3']) assert.equal(v({ priority, priorityWhy: 'why' }).ok, true, priority);
+    const errs = (d, o) => { const r = v(d, o); assert.equal(r.ok, false, JSON.stringify(d)); return r.errors.join('; '); };
+    assert.match(errs({ priorityWhy: 'why' }), /needs "priority": one of "P0", "P1", "P2", "P3"/, 'missing');
+    for (const priority of ['P4', 'p1', 'high', 1, '']) assert.match(errs({ priority, priorityWhy: 'why' }), /"priority"/, String(priority));
+    assert.match(errs({ priority: 'P1' }), /needs "priorityWhy"/, 'no why');
+    assert.match(errs({ priority: 'P1', priorityWhy: '  ' }), /needs "priorityWhy"/, 'a blank why');
+    assert.equal(v({}, { priorityOptional: true }).ok, true, 'an older block may lack both');
+    assert.match(errs({ priority: 'P9', priorityWhy: 'x' }, { priorityOptional: true }), /"priority"/, 'but one it has must be valid');
+    assert.match(errs({ priority: 'P1' }, { priorityOptional: true }), /"priorityWhy"/);
   }],
   ['release of the old "update body" holds', () => {
     const s = L.releaseBodyBug({ repos: {}, prs: {
@@ -240,7 +254,7 @@ const tests = [
     });
     const ids = new Set(['tc1', 'tc2', 'tc3', 'tc5']);
     const anchors = new Map([['x.go', { RIGHT: new Map([[5, 0], [6, 0], [7, 0], [20, 1]]), LEFT: new Map([[5, 0]]) }]]);
-    const v = (desired, t = tagged()) => L.validateDesired(desired, t, ids, anchors);
+    const v = (desired, t = tagged()) => L.validateDesired(desired && typeof desired === 'object' ? { ...PRIO, ...desired } : desired, t, ids, anchors);
     const keepAll = [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c5' }];
     return [
       ['omitted agent comment is deleted; omitted liran comment is kept', () => {
@@ -386,22 +400,23 @@ if (domAt >= 0) {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Chaguar/committer', 'Chaguar/empty'] },
     lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
-      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true }),
+      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only' }),
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
         imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}` },
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
-        earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '' },
-      mini(30, 'pending-review'),
+        earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '', priority: 'P1', priorityWhy: 'a race' },
+      mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve' }),
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         liranChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
-        endedAt: /^(merged|closed)$/.test(st) ? Date.now() - (i + 1) * 3600000 : null, removeAt: /^(merged|closed)$/.test(st) ? Date.now() + 4.5 * 86400000 : null })),
+        endedAt: /^(merged|closed)$/.test(st) ? Date.now() - (i + 1) * 3600000 : null, removeAt: /^(merged|closed)$/.test(st) ? Date.now() + 4.5 * 86400000 : null,
+        ...[{ priority: 'P2', priorityWhy: 'normal' }, { priority: 'P1', priorityWhy: 'a bug' }, {}, { priority: 'P0', priorityWhy: evil }, {}, { priority: 'P0', priorityWhy: 'was urgent' }][i] })),
       { key: 'Chaguar/empty#40', repo: 'Chaguar/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
         statusDetail: 'worktree kept: uncommitted changes', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null, earlierSessionId: null,
         imported: false, prUrl: 'https://github.com/Chaguar/empty/pull/40', summary: '', endedAt: Date.now() - 60000, removeAt: Date.now() - 1000 },
-      mini(35, 'waiting', { draft: true }), mini(32, 'pending-review'),
+      mini(35, 'waiting', { draft: true, priority: 'P2', priorityWhy: 'normal' }), mini(32, 'pending-review', { priority: 'P1', priorityWhy: 'a bug' }),
     ],
   };
   const calls = [];
@@ -426,8 +441,8 @@ if (domAt >= 0) {
     'merged and closed PRs go last, in one section for all repos; each header counts its rows');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
-  assert.deepEqual(nums(tables[0]), ['#933', '#20', '#23', '#24', '#30', '#32', '#31', '#7', '#21', '#34', '#35'],
-    'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts, each in its order');
+  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#24', '#32', '#30', '#31', '#7', '#21', '#35', '#34'],
+    'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts, each by priority, none last, ties in their order');
   assert.equal(tables[1].querySelector('.empty').textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
   assert.deepEqual(nums(tables[2]), ['#40', '#22', '#25'], 'the newest end first');
   const endRows = [...tables[2].querySelectorAll('.row')];
@@ -439,7 +454,7 @@ if (domAt >= 0) {
   assert.ok(text.includes(evil), 'the title is shown as text');
   const hrefs = [...shadow.querySelectorAll('a')].map((a) => a.getAttribute('href'));
   assert.ok(hrefs.includes('https://github.com/Chaguar/committer/pull/933') && hrefs.includes('https://github.com/Chaguar/committer/pull/7'), 'PR links');
-  const open = shadow.querySelector('a[aria-label="Open session"]');
+  const open = [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === '#933').querySelector('a[aria-label="Open session"]');
   assert.equal(open.getAttribute('href'), '/session/sess-1');
   assert.ok(text.includes(`next run after ${hhmm(next)}`), 'next run time');
   assert.ok(text.includes('partial write — backup at /x'), 'failed detail');
@@ -451,6 +466,13 @@ if (domAt >= 0) {
   assert.deepEqual(tagsOf(rowOf(7)), ['auto'], 'mode auto, not imported on the second');
   assert.equal(rowOf(7).querySelector('.pill.approved').textContent, 'Approved', 'an approved PR has the Approved pill');
   assert.equal(rowOf(933).querySelector('.pill.approved'), null, 'and only an approved one');
+  const pills = (n) => [...rowOf(n).querySelectorAll('.head .pill')].map((x) => x.textContent);
+  assert.deepEqual(pills(7), ['P1', 'Approved', 'auto', 'failed'], 'the priority pill comes first, right after the title');
+  for (const [n, cls, why] of [[23, 'p0', evil], [7, 'p1', 'a race'], [20, 'p2', 'normal'], [31, 'p3', 'nits only'], [25, 'p0', 'was urgent']]) {
+    const pill = rowOf(n).querySelector('.pill.prio');
+    assert.deepEqual([pill.className, pill.textContent, pill.getAttribute('title')], [`pill prio ${cls}`, cls.toUpperCase(), why], `#${n} has its priority pill`);
+  }
+  assert.equal(rowOf(933).querySelector('.pill.prio'), null, 'no pill without a priority');
   const icon = (n) => rowOf(n).querySelector('svg.state');
   assert.deepEqual([icon(25).getAttribute('data-state'), icon(25).getAttribute('color')], ['merged', '#ab7df8'], 'a merged row has the merged icon, in purple');
   assert.deepEqual([icon(40).getAttribute('data-state'), icon(933).getAttribute('data-state'), icon(933).getAttribute('color')], ['closed', 'open', '#3fb950']);
@@ -464,6 +486,11 @@ if (domAt >= 0) {
   const css = shadow.querySelector('style').textContent;
   assert.match(css, /\.pill\.pending \{ color: #d29922; \}/, 'pending-review in Primer attention yellow');
   assert.match(css, /\.pill\.published \{ color: #4493f8; \}/, 'published-review in Primer accent blue');
+  assert.match(css, /\.pill\.p0, \.pill\.p1 \{ color: #fff; border-color: transparent; \}/, 'P0 and P1 are filled, in white');
+  assert.match(css, /\.pill\.p0 \{ background: #da3633; \}/, 'P0 in Primer danger red');
+  assert.match(css, /\.pill\.p1 \{ background: #bd561d; \}/, 'P1 in Primer severe orange');
+  assert.match(css, /\.pill\.p2 \{ color: #d29922; \}/, 'P2 outlined, in attention yellow');
+  assert.doesNotMatch(css, /\.pill\.p3/, 'P3 is the plain muted pill');
   assert.equal(rowOf(7).querySelector('.title').getAttribute('href'), 'https://github.com/Chaguar/committer/pull/7', 'the title links to the PR');
   assert.equal(rowOf(7).querySelectorAll('.sub').length, 1, 'the status detail is a second line');
   assert.equal(rowOf(20).querySelectorAll('.sub').length, 0, 'only when there is one');
@@ -658,7 +685,8 @@ for (const [name, fn] of tests) {
   const realIo = await import('./io.mjs');
   const REPO = 'O/r';
   const T = Date.parse('2026-12-06T02:00:00Z');
-  const block = (o) => 'Here is my review.\n```json\n' + JSON.stringify(o) + '\n```';
+  const fence = (o) => 'Here is my review.\n```json\n' + JSON.stringify(o) + '\n```';
+  const block = (o) => fence({ ...PRIO, ...o });
   const mkPr = (number, over = {}) => ({
     repo: REPO, number, nodeId: 'PR_' + number, title: 't' + number, author: 'arner', authorType: 'User', association: 'MEMBER',
     draft: false, headSha: 'h' + number, baseRef: 'main', baseSha: 'b', body: 'Fixes #12', labels: ['perf'], ...over,
@@ -956,6 +984,8 @@ for (const [name, fn] of tests) {
       assert.ok(!('bodyLiran' in posted));
       assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'review', 'the summary is in the record dir');
       assert.equal(S.statusJson(w.deps).prs[0].summary, 'review', '/status carries it');
+      assert.deepEqual([e.priority, e.priorityWhy], [PRIO.priority, PRIO.priorityWhy], 'the priority is on the entry');
+      assert.deepEqual([S.statusJson(w.deps).prs[0].priority, S.statusJson(w.deps).prs[0].priorityWhy], [PRIO.priority, PRIO.priorityWhy], 'and in /status');
       assert.equal(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8').trim(), AUTO_SETTINGS);
       assert.deepEqual(w.calls.ensureExclude, [['.pr-review*/', '.claude/settings.local.json']]);
       const prMd = fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8');
@@ -964,6 +994,13 @@ for (const [name, fn] of tests) {
       const pending = JSON.parse(fs.readFileSync(path.join(w.ctx, 'pending-review.json'), 'utf8'));
       assert.equal(pending.comments[0].origin, 'liran-added');
       for (const f of ['diff.patch', 'discussion.md']) assert.ok(fs.existsSync(path.join(w.ctx, f)), f);
+    }],
+    ['run: a fresh answer without a priority is asked once more, and the corrected one replaces the last', async () => {
+      const w = world({ entries: entry({ priority: 'P3', priorityWhy: 'old' }),
+        replies: [fence({ body: 'x', comments: [] }), block({ priority: 'P0', priorityWhy: 'breaks main', body: 'x', comments: [] })] });
+      await S.runOne(K, w.deps);
+      assert.match(w.calls.runAgent[1].message, /^Your reply had no valid review block \(errors: the review block needs "priority": one of "P0", "P1", "P2", "P3"; the review block needs "priorityWhy"/);
+      assert.deepEqual([w.pr1().status, w.pr1().priority, w.pr1().priorityWhy, w.calls.applyPlan.length], ['reviewed', 'P0', 'breaks main', 1]);
     }],
     ['run: 409 keeps the PR waiting and doesn\'t count a run', async () => {
       const w = world({ entries: entry({ lastRunAt: T - 120 * min, sessionId: 's-old', briefed: true, promptId: PROMPT_ID }), replies: [{ status: 409, error: 'busy' }] });
@@ -1539,18 +1576,18 @@ for (const [name, fn] of tests) {
       const line = (t, text, type = 'assistant') => JSON.stringify({ type, timestamp: at(t), message: { content: [{ type: 'text', text }] } });
       const cm = (id, body) => ({ id, threadId: 't' + id, path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, body });
       const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
-      const oldBlock = { body: 'old sum', comments: [{ id: 'c1' }] };
-      const newBlock = { body: 'new sum', comments: [{ id: 'c1', body: 'mine, sharper' }, { id: 'c2', body: 'his, sharper', reason: 'added the number' },
+      const oldBlock = { ...PRIO, body: 'old sum', comments: [{ id: 'c1' }] };
+      const newBlock = { priority: 'P1', priorityWhy: 'a bug to fix before merge', body: 'new sum', comments: [{ id: 'c1', body: 'mine, sharper' }, { id: 'c2', body: 'his, sharper', reason: 'added the number' },
         { path: 'a.go', line: 2, body: 'n1' }, { path: 'a.go', line: 2, body: 'n2' }] };
       const mk = ({ newest = newBlock, live = { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'his')] }, io = {} } = {}) => {
-        const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID }),
+        const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO }),
           io: { diff: async () => patch, pendingReview: async () => structuredClone(live), ...io } });
         fs.mkdirSync(w.record, { recursive: true });
         fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), { ...cm('c2', 'his'), liran: true }], block: oldBlock }));
         fs.writeFileSync(path.join(w.record, 'summary.md'), 'old sum');
         const jsonl = path.join(w.tmp, 't.jsonl');
-        fs.writeFileSync(jsonl, [line(T - 50 * min, block(oldBlock)), line(T - 40 * min, 'sharpen them', 'user'),
-          line(T - 30 * min, block(newest)), line(T - 20 * min, 'ok?', 'user'), line(T - 10 * min, 'Done, see above.')].join('\n') + '\n');
+        fs.writeFileSync(jsonl, [line(T - 50 * min, fence(oldBlock)), line(T - 40 * min, 'sharpen them', 'user'),
+          line(T - 30 * min, fence(newest)), line(T - 20 * min, 'ok?', 'user'), line(T - 10 * min, 'Done, see above.')].join('\n') + '\n');
         w.io.sessionRows = async () => [{ session_id: 's1', project_path: w.wt, jsonl_path: jsonl, created_at: '2026-12-06 01:00:00' }];
         return w;
       };
@@ -1568,6 +1605,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([e.status, e.statusDetail, e.lastReviewedSha, e.lastEventAt, e.needsRun, e.lastRunAt, e.lastRunLiranChanges],
             ['reviewed', 'applied from session', 'h1', 0, false, undefined, 1]);
           assert.equal(e.published, false, 'Apply from session ends unpublished, like a run');
+          assert.deepEqual([e.priority, e.priorityWhy], ['P1', 'a bug to fix before merge'], 'the block\'s priority replaces the last');
           assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'new sum');
           assert.match(realIo.readText(path.join(w.record, 'your-comments.log.md'), ''), /Reason: added the number/);
           assert.equal(fs.readdirSync(path.join(w.record, 'backup')).length, 1, 'the draft is backed up first');
@@ -1581,6 +1619,14 @@ for (const [name, fn] of tests) {
           w.deps.config.requiredSkills = []; // the skill check is its own test
           await S.runOne(K, w.deps);
           assert.deepEqual([w.calls.runAgent.length, w.calls.applyPlan.length], [1, 2]);
+        }],
+        ['POST /apply: a block from before the priority applies, and the PR keeps its last one', async () => {
+          const w = mk({ newest: { body: 'new sum', comments: [{ id: 'c1', body: 'mine, sharper' }] } });
+          assert.deepEqual(await apply(w), { result: 'applied: 1 edit, summary updated' });
+          assert.deepEqual([w.pr1().status, w.pr1().priority, w.pr1().priorityWhy], ['reviewed', PRIO.priority, PRIO.priorityWhy]);
+          const bad = mk({ newest: { priority: 'urgent', body: 'new sum', comments: [{ id: 'c1' }] } });
+          assert.match((await apply(bad)).error, /"priority"/, 'one it has must be valid');
+          assert.equal(bad.calls.applyPlan, undefined);
         }],
         ['POST /apply: the last applied block, an invalid block and a stale edit write nothing', async () => {
           const same = mk({ newest: oldBlock });

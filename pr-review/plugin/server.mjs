@@ -386,9 +386,10 @@ async function missingSkills(e, cfg, deps) {
 }
 
 // The block checked against the fresh draft; a saved answer (with its `seen`) also against what Liran changed since.
+// A block the agent gave earlier (a saved answer, or one from its session) may predate the priority: it may lack one.
 function check(block, c, io, seen) {
   if (!block) return { ok: false, errors: ['no ```json block at the end of the reply'] };
-  const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''));
+  const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''), { priorityOptional: !!seen });
   const stale = v.ok && seen ? L.staleEdits(block, seen, c.tagged) : [];
   return stale.length ? { ok: false, errors: stale } : { ...v, block };
 }
@@ -582,6 +583,7 @@ async function ask(e, c, cfg, deps, run, message, firstPrompt) {
 }
 
 // Step 4: backup, summary, write, log, posted.json (the secret scan is done). Returns how many of Liran's comments changed.
+// Once the write lands, the block's priority goes on the entry; a block without one keeps the last.
 // The saved answer is dropped once any of it lands: applied again, its new threads would be duplicated.
 // posted.json keeps the block too, so "Apply from session" knows it was applied.
 async function write(e, c, v, deps, me, answerFile) {
@@ -623,6 +625,7 @@ async function write(e, c, v, deps, me, answerFile) {
     stop({ status: 'failed', statusDetail: `partial write — backup at ${backup}; "${err.step ?? '?'}" failed after ${done.length} change(s) landed. `
       + `Check the draft, then re-run: node ${path.join(HERE, 'server.mjs')} --once ${e.key}` });
   }
+  if (block.priority) Object.assign(e, { priority: block.priority, priorityWhy: block.priorityWhy });
   fs.rmSync(answerFile, { force: true });
   logChanges(plan, label);
   const liranChanges = plan.liranChanges.length;
@@ -800,7 +803,7 @@ export function statusJson(deps) {
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
-      endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null,
+      endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null, priority: e.priority ?? null, priorityWhy: e.priorityWhy ?? null,
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''),
     })),
   };

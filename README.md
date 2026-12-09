@@ -793,16 +793,27 @@ button, for you to paste into "Finish your review" when you submit. Comments on 
 longer in the diff go into the summary.
 
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
-merged, closed), the title, its number and author, pills for `Approved`, the mode, `imported` and
-the run status, and the row's actions on the right. A PR is approved when GitHub's review decision
-says so, or, on a repo whose rules require no review (where that decision is always empty), when a
-reviewer's latest review approves and none asks for changes (one read-only GraphQL query per repo
-per poll). The same query tells a reviewed PR's
+merged, closed), the title, its number and author, pills for the priority, `Approved`, the mode,
+`imported` and the run status, and the row's actions on the right. A PR is approved when GitHub's
+review decision says so, or, on a repo whose rules require no review (where that decision is always
+empty), when a reviewer's latest review approves and none asks for changes (one read-only GraphQL
+query per repo per poll). The same query tells a reviewed PR's
 `pending-review` (a draft of yours with something in it is open, or you never submitted a review)
 from `published-review` (no draft is open and you have submitted one); a run that adds comments
 opens a draft, so it is pending again. A re-run that changes only the summary stays published.
 Each repo lists waiting PRs first, then pending-review, published-review, approved, and drafts last.
 Approval and publishing only change the display: new commits or discussion still get reviewed.
+
+Inside each of those groups, the most urgent PR comes first. The agent ranks every PR it reviews
+`P0` (urgent: security, data loss, it breaks `main` or a release, or it blocks other work), `P1` (a
+bug or design problem to fix before merge), `P2` (worthwhile findings, nothing blocking) or `P3`
+(nits only, or ready to approve), with a one-sentence reason, and judges it again on every update. The priority
+pill comes right after the title (P0 red and P1 orange filled, P2 yellow, P3 muted), and hovering
+it shows the reason. A PR not ranked yet goes last in its group. A merged or closed PR keeps its
+last priority, but that section stays ordered by when it ended. A fresh answer without a valid
+priority counts as bad output, so the agent is asked once more. A block from before the priority
+existed (a saved answer, or one that **Apply from session** finds) still applies, and the PR keeps
+the priority it had.
 
 The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
 progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR

@@ -2,8 +2,8 @@
    GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
    Review now (POST run) queues one PR, and Apply from session (POST apply) writes the
    newest review block from its session, shown inline in the row. Open PRs are grouped per repo: waiting,
-   pending-review, published-review, approved, then drafts; merged and closed ones from every repo go
-   last, newest end first. Every string from the server goes in via textContent: PR titles and details
+   pending-review, published-review, approved, then drafts, each group by the agent's priority (P0 first,
+   none last); merged and closed ones from every repo go last, newest end first. Every string from the server goes in via textContent: PR titles and details
    are written by other people.
    The host calls mount(container, host) on activate, unmount(container) on leave. */
 
@@ -57,6 +57,12 @@ const CSS = `
   .pill.pending { color: #d29922; } /* Primer attention, 5.7:1 on #2a2a2a */
   .pill.published { color: #4493f8; } /* Primer accent, 4.6:1 on #2a2a2a */
   .pill.busy { color: var(--primary, #2eaadc); }
+  /* The agent's priority: P0 and P1 filled (white on each is 4.6:1), P2 in attention yellow, P3 muted. */
+  .pill.prio { font-weight: 600; }
+  .pill.p0, .pill.p1 { color: #fff; border-color: transparent; }
+  .pill.p0 { background: #da3633; }
+  .pill.p1 { background: #bd561d; }
+  .pill.p2 { color: #d29922; }
   .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
     color: var(--muted-foreground, #9198a1); cursor: pointer; text-decoration: none; }
   .act:hover:not(:disabled) { border-color: var(--border, #2f2f2f); color: var(--foreground, inherit); }
@@ -96,6 +102,9 @@ const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 
   : st === 'pending-review' ? 'pending' : st === 'published-review' ? 'published' : '');
 // The order inside a repo: waiting (anything not reviewed), pending-review, published-review, approved, drafts.
 const rank = (p) => (p.draft ? 4 : p.approved ? 3 : p.status === 'published-review' ? 2 : p.status === 'pending-review' ? 1 : 0);
+// Inside a group: P0 first, a PR with no priority yet last.
+const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+const prio = (p) => (PRIORITIES.includes(p.priority) ? PRIORITIES.indexOf(p.priority) : PRIORITIES.length);
 
 const pad = (n) => String(n).padStart(2, '0');
 // HH:MM local; "Dec 7 HH:MM" when not today.
@@ -201,6 +210,9 @@ function build(root, host) {
     if (p.lastRunAt) info.append(` · last run ${fmt(p.lastRunAt)}`);
     if (p.nextRunAt) info.append(` · next run after ${fmt(p.nextRunAt)}`);
     if (ended(p) && p.removeAt) info.append(` · ${removal(p.removeAt)}`);
+    if (PRIORITIES.includes(p.priority)) {
+      line.append(el('span', { class: `pill prio ${p.priority.toLowerCase()}`, text: p.priority, title: p.priorityWhy || '' }));
+    }
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
     if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));
     if (p.mode === 'default') line.append(el('span', { class: 'pill tag', text: 'read-only' }));
@@ -278,7 +290,7 @@ function build(root, host) {
       const n = (what, f) => { const k = prs.filter(f).length; return k ? [`${k} ${what}`] : []; };
       const counts = [`${prs.length} open`, ...n('pending', (p) => p.status === 'pending-review'),
         ...n('published', (p) => p.status === 'published-review'), ...n('approved', (p) => p.approved)];
-      kids.push(group(repo, counts, prs.sort((a, b) => rank(a) - rank(b)).map(row))); // stable: each group in its order
+      kids.push(group(repo, counts, prs.sort((a, b) => rank(a) - rank(b) || prio(a) - prio(b)).map(row))); // stable: ties keep their order
     }
     const done = s.prs.filter(ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
     if (done.length) kids.push(group('Merged and closed', [done.length], done.map(row)));

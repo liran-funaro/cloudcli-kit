@@ -461,7 +461,8 @@ a new session in a new worktree, and import never runs again for that repo.
 3. **Parse.** The agent's last assistant message must end with one fenced
    `json` block describing the **whole desired draft**:
    ```json
-   {"body": "...",
+   {"priority": "P1", "priorityWhy": "...",
+    "body": "...",
     "comments": [
       {"id": "<existing comment id>", "body": "...", "reason": "..."},
       {"path": "...", "line": 42, "side": "RIGHT",
@@ -486,6 +487,17 @@ a new session in a new worktree, and import never runs again for that repo.
      when he submits, written as his submit text. It is saved as
      `summary.md` in the record dir, never written to GitHub, and replaced on
      each run.
+   - `priority` (required) is how soon Liran should look at the PR, judged
+     from the findings and how much the PR blocks: `P0` urgent (security,
+     data loss, breaks `main` or a release, blocks other work), `P1` high (a
+     correctness bug or design problem that must change before merge), `P2`
+     normal (worthwhile findings, nothing blocking), `P3` low (nits only, or
+     ready to approve). `priorityWhy` (required) is one short sentence. The
+     agent judges both again on every update. A fresh answer without a valid
+     pair fails validation, so the one bad-output retry asks again. A block
+     given earlier (a saved `answer.json`, or one Apply from session finds)
+     may lack both; one it has must be valid. When the write lands, `write`
+     puts the pair on the entry; a block without one keeps the entry's last.
 
    If the block doesn't parse or validate: write nothing, leave the draft as
    it is, and mark `failed: bad output`. Validation means ids must exist in
@@ -624,7 +636,9 @@ worktree, importable (open at first watch), imported (it got an imported
 session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
-recoverFrom, manual, published, approved}`, plus `importedAt` per repo.
+recoverFrom, manual, published, approved, priority, priorityWhy}`, plus
+`importedAt` per repo. `priority` and `priorityWhy` come from the last block
+written, survive a merge or close, and are in `/status`.
 
 Status is one of:
 - `new`;
@@ -643,7 +657,14 @@ Status is one of:
 ### The tab
 
 A table grouped by repo: waiting PRs first, then `pending-review`,
-`published-review`, approved, and drafts last. Each row shows:
+`published-review`, approved, and drafts last. Inside each group, rows go by
+priority, `P0` first, with unranked PRs last (a stable sort, so ties keep
+their order). The merged and closed section keeps its own order, newest end
+first. Each row shows:
+- a priority pill right after the title, before the other pills, with
+  `priorityWhy` as its tooltip: `P0` filled `#da3633` and `P1` filled
+  `#bd561d`, both with white text (4.6:1), `P2` outlined in `#d29922`, `P3`
+  outlined and muted;
 - the PR number and title, linked to the PR;
 - the author, a "draft" marker for draft PRs, and the mode (`auto`, or
   `read-only` for outside contributors);

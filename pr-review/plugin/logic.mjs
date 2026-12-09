@@ -231,12 +231,19 @@ export function diffAnchors(patch) {
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const nonEmpty = (s) => typeof s === 'string' && s.trim() !== '';
 
+// How soon Liran should look at the PR, most urgent first.
+export const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+
 // Shape problems in the agent's block, worded so the agent can fix it on retry.
-function shapeErrors(d) {
+function shapeErrors(d, priorityOptional) {
   if (!isObj(d)) return ['the review block must be a JSON object'];
   if (!Array.isArray(d.comments)) return ['the review block needs a "comments" array (an empty one deletes all your comments)'];
   const errs = [];
   if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
+  if (!(priorityOptional && d.priority === undefined)) {
+    if (!PRIORITIES.includes(d.priority)) errs.push('the review block needs "priority": one of "P0", "P1", "P2", "P3"');
+    if (!nonEmpty(d.priorityWhy)) errs.push('the review block needs "priorityWhy": one short sentence on why that priority');
+  }
   d.comments.forEach((e, i) => {
     const at = `comments[${i}]`;
     if (!isObj(e)) return errs.push(`${at} must be an object`);
@@ -266,12 +273,13 @@ const MOVED_HEADING = '### Comments on lines no longer in the diff\n';
 
 /**
  * Checks the agent's block against the draft and turns it into a plan of mutations.
- * `desired` is `{body?, comments:[{id,body?,reason?} | {path,line,side?,start_line?,start_side?,body}
+ * `desired` is `{priority, priorityWhy, body?, comments:[{id,body?,reason?} | {path,line,side?,start_line?,start_side?,body}
  * | {replyTo,body}], removed?:[{id,reason}]}`.
  * Its `body` is the summary Liran pastes when he submits: `plan.summary`, never written to GitHub.
+ * `priorityOptional` lets a block given before the priority existed through without one.
  */
-export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '') {
-  const shape = shapeErrors(desired);
+export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { priorityOptional = false } = {}) {
+  const shape = shapeErrors(desired, priorityOptional);
   if (shape.length) return { ok: false, errors: shape };
   const errors = [];
   const seen = new Set();
