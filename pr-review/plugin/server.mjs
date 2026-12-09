@@ -35,6 +35,15 @@ const IMPORT = 'The PR review plugin now maintains your pending draft for this P
 const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
 const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Its `body` is the whole summary Liran pastes when he submits; include it every time. Keep the pr-review skill\'s comment format and the summary\'s sections. If the four skills are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
+// The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
+const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
+const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>"}\n```';
+const RANK = 'A short question about PR {{REPO}}#{{PR}}, not a new review. The PR Reviews tab now orders PRs by how soon Liran should look at each, and this one has no priority yet. '
+  + 'Judge it from the review you already did and the PR as it stands, on this scale:\n\n' + SCALE + '\n\n'
+  + 'Change nothing and use no tools. End your reply with exactly one fenced json block, with nothing after it, where `priority` is one of "P0", "P1", "P2", "P3" '
+  + 'and `priorityWhy` is one short sentence saying why:\n\n' + PAIR;
+const RANK_RETRY = 'Your reply had no valid priority block (errors: {{ERRORS}}). Reply with only the block:\n\n' + PAIR;
+const SESSION_BUSY = 'the session has a run in progress (Liran may be in it); retrying on a later poll';
 const SKILLS = 'You did not invoke these skills: {{SKILLS}}. Invoke them now with the Skill tool, apply them to this review, and reply with the revised block.';
 const REASONS = {
   new: 'new PR', commits: 'new commits', discussion: 'new discussion', draft: 'Liran edited the pending draft during your run',
@@ -563,12 +572,12 @@ async function ask(e, c, cfg, deps, run, message, firstPrompt) {
     url: `${cfg.cloudcliUrl}/api/agent`, apiKey: cfg.apiKey, projectPath: e.sessionFolder, sessionId: e.sessionId ?? undefined,
     message, mode: c.mode, model: cfg.model,
   });
-  if (r.status === 409) stop({ status: 'waiting', statusDetail: 'the session has a run in progress (Liran may be in it); retrying on a later poll' });
+  if (r.status === 409) stop({ status: 'waiting', statusDetail: SESSION_BUSY });
   if (r.status === 400 && /permissionMode/.test(r.error ?? '')) {
     deps.state.autoPatchMissing = true;
     stop({ status: 'waiting', statusDetail: 'the Agent API refused auto mode: launcher patch 28 is not applied' });
   }
-  if (r.status === 404 && e.sessionId) {
+  if (r.status === 404 && e.sessionId && firstPrompt) { // a rank turn (no firstPrompt) does not start a session
     run.details.push(`the old session ${e.sessionId} was gone, so a new one was started`);
     Object.assign(e, { sessionId: null, briefed: false });
     return ask(e, c, cfg, deps, run, firstPrompt, firstPrompt);
@@ -582,6 +591,39 @@ async function ask(e, c, cfg, deps, run, message, firstPrompt) {
   save(deps); // the session id is stored as soon as it arrives
   if (r.aborted) stop({ status: 'failed', statusDetail: 'aborted' });
   return r.text ?? '';
+}
+
+// A rank turn: one short question to the entry's own session for its priority, after the review it already did.
+// No prepare, no write and no skill check: only the entry's priority, priorityWhy or rankFailedAt change,
+// and nothing goes to GitHub. A busy session (409) is asked again on a later poll; any other failure waits an hour.
+export async function rankOne(key, deps) {
+  const e = stateOf(deps).prs[key];
+  const cfg = normalizeConfig(deps.config);
+  const failed = (why) => {
+    console.error(`pr-review: ${key}: rank turn failed: ${why}`);
+    e.rankFailedAt = deps.now();
+  };
+  const turn = (message) => ask(e, { mode: e.mode }, cfg, deps, { details: [] }, message, null);
+  try {
+    const rows = await deps.io.sessionRows().catch(() => []);
+    if (!L.runSession(rows, { sessionId: e.sessionId })) return failed(`session ${e.sessionId} is not found`);
+    let text = await turn(fillIn(RANK, { REPO: e.repo, PR: e.number }));
+    for (let retried = false; ; retried = true) {
+      const b = L.extractReviewBlock(text);
+      const errors = b ? L.priorityErrors(b) : ['no ```json block at the end of the reply'];
+      if (!errors.length) {
+        Object.assign(e, { priority: b.priority, priorityWhy: b.priorityWhy });
+        delete e.rankFailedAt;
+        return;
+      }
+      if (retried) return failed(`bad output: ${errors.join('; ')}`);
+      text = await turn(fillIn(RANK_RETRY, { ERRORS: errors.join('; ') }));
+    }
+  } catch (err) {
+    if (!(err instanceof Outcome && err.fields.statusDetail === SESSION_BUSY)) failed(err instanceof Outcome ? err.fields.statusDetail : err.message);
+  } finally {
+    save(deps);
+  }
 }
 
 // Step 4: backup, summary, write, log, posted.json (the secret scan is done). Returns how many of Liran's comments changed.
@@ -650,7 +692,7 @@ async function write(e, c, v, deps, me, answerFile) {
 
 // ---- The process: poll loop, queue, RPC
 
-const sched = { running: null, runP: null, polling: null, skip: new Set(), problems: [], repos: [], pollErrors: [], lastPollAt: null, nextPollAt: null };
+const sched = { running: null, ranking: false, runP: null, polling: null, skip: new Set(), problems: [], repos: [], pollErrors: [], lastPollAt: null, nextPollAt: null };
 const ONCE_RUNNING = 'a --once run is reviewing; polling resumes when it ends';
 // A partial write is the one state Liran must look at, so it is never retried on its own ("Review now" retries it).
 const held = (e) => !e.manual && e.status === 'failed' && e.statusDetail?.startsWith('partial write');
@@ -658,11 +700,12 @@ const held = (e) => !e.manual && e.status === 'failed' && e.statusDetail?.starts
 function startNext(deps) {
   if (sched.running || sched.problems.length || !deps.config) return;
   const entries = Object.values(stateOf(deps).prs).filter((e) => !sched.skip.has(e.key) && !held(e));
-  const key = L.pickNext(entries, deps.now(), normalizeConfig(deps.config).perPrMinMinutes);
+  const review = L.pickNext(entries, deps.now(), normalizeConfig(deps.config).perPrMinMinutes);
+  const key = review ?? L.pickRank(entries, deps.now()); // a review always goes first
   if (!key) return;
-  sched.running = key;
-  sched.runP = runOne(key, deps).catch((err) => console.error('pr-review:', err)).finally(() => {
-    Object.assign(sched, { running: null, runP: null });
+  Object.assign(sched, { running: key, ranking: !review });
+  sched.runP = (review ? runOne(key, deps) : rankOne(key, deps)).catch((err) => console.error('pr-review:', err)).finally(() => {
+    Object.assign(sched, { running: null, ranking: false, runP: null });
     sched.skip.add(key); // a PR runs at most once between polls (409s and early failures retry on the next one)
     startNext(deps);
   });
@@ -726,6 +769,7 @@ async function applyFromSession(deps, key) {
   const e = stateOf(deps).prs[key];
   if (!e) return { error: `${key} is not a watched PR` };
   if (e.manual) return { error: `${key} is queued` };
+  if (sched.running === key) return { error: `${key} is running` }; // a rank turn leaves the stored status as it was
   if ([...BUSY, ...L.TERMINAL, 'skipped'].includes(e.status) || e.ended) return { error: `${key} is ${e.status}` };
   if (!e.sessionId) return { error: `${key} has no session` };
   if (!deps.config) return { error: 'the config is not loaded yet' };
@@ -801,11 +845,14 @@ export function statusJson(deps) {
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
-      status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e),
+      // A rank turn shows as running; the stored status stays as it was.
+      ...(sched.ranking && sched.running === e.key ? { status: 'running', statusDetail: 'ranking' }
+        : { status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e) }),
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
       endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null, priority: e.priority ?? null, priorityWhy: e.priorityWhy ?? null,
+      rankSoon: L.needsRank(e, now), // unranked, and a rank turn will ask for it
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''),
     })),
   };

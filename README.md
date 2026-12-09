@@ -826,8 +826,21 @@ Inside each of those groups, the most urgent PR comes first. The agent ranks eve
 bug or design problem to fix before merge), `P2` (worthwhile findings, nothing blocking) or `P3`
 (nits only, or ready to approve), with a one-sentence reason, and judges it again on every update. The priority
 pill comes right after the title (P0 red and P1 orange filled, P2 yellow, P3 muted), and hovering
-it shows the reason. A PR not ranked yet goes last in its group. A merged or closed PR keeps its
-last priority, but that section stays ordered by when it ended. A fresh answer without a valid
+it shows the reason (it is the pill's accessible label too, as `P1: <reason>`). An open PR not
+ranked yet shows a dashed `P?`, whose tooltip says whether the agent ranks it shortly or on its next
+review, and goes last in its group. Ties go newest PR first, as GitHub lists them. A merged or
+closed PR keeps its last priority, but that section stays ordered by when it ended.
+
+A PR reviewed before the priority existed would wait for new commits or discussion to get one, so
+the plugin asks for it in a **rank turn**: one short message to the PR's existing session, which
+gives the scale from the review prompt and asks for just the `priority` and `priorityWhy` pair,
+judged from the review it already did. It costs one short turn per unranked PR, once. A rank turn
+goes only to a reviewed PR with a session CloudCLI still has and no review due. It runs in the
+PR's own mode, through the same one-at-a-time queue, only when no review is ready to run, and
+the per-PR interval doesn't apply to it. The row shows `running` with `ranking` under it. It prepares nothing,
+writes nothing to GitHub and skips the skill check: only the priority lands on the PR's entry. A bad
+reply is asked once more. A busy session (409) is asked on the next poll, and any other failure
+waits an hour (`rankFailedAt`). A fresh answer without a valid
 priority counts as bad output, so the agent is asked once more. A block from before the priority
 existed (a saved answer, or one that **Apply from session** finds) still applies, and the PR keeps
 the priority it had.

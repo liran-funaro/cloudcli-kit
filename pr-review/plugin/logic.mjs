@@ -57,6 +57,17 @@ export function pickNext(entries, now, perPrMinMinutes) {
   return ok.reduce((a, b) => ((b.changedAt ?? 0) < (a.changedAt ?? 0) ? b : a)).key;
 }
 
+// A rank turn: a reviewed PR with no priority (reviewed before the priority existed) asks its own session
+// for one. Never one that waits for a review (that review ranks it), nor within an hour of a failed turn.
+export const needsRank = (e, now) => e.status === 'reviewed' && !e.needsRun && !e.ended && !!e.sessionId
+  && !PRIORITIES.includes(e.priority) && !(now - e.rankFailedAt < 60 * MIN);
+
+// The scheduler asks this only when pickNext has no review to run.
+export function pickRank(entries, now) {
+  if (entries.some((e) => BUSY.includes(e.status))) return null;
+  return entries.find((e) => needsRank(e, now))?.key ?? null;
+}
+
 export const chooseMode = (association, trusted) => (trusted.includes(association) ? 'auto' : 'default');
 
 // `.claude` itself matches too: a symlink by that name could point the session at any settings.
@@ -234,16 +245,22 @@ const nonEmpty = (s) => typeof s === 'string' && s.trim() !== '';
 // How soon Liran should look at the PR, most urgent first.
 export const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
 
+// The priority pair, in a review block or a rank turn's reply.
+export function priorityErrors(d) {
+  if (!isObj(d)) return ['the block must be a JSON object'];
+  const errs = [];
+  if (!PRIORITIES.includes(d.priority)) errs.push('the review block needs "priority": one of "P0", "P1", "P2", "P3"');
+  if (!nonEmpty(d.priorityWhy)) errs.push('the review block needs "priorityWhy": one short sentence on why that priority');
+  return errs;
+}
+
 // Shape problems in the agent's block, worded so the agent can fix it on retry.
 function shapeErrors(d, priorityOptional) {
   if (!isObj(d)) return ['the review block must be a JSON object'];
   if (!Array.isArray(d.comments)) return ['the review block needs a "comments" array (an empty one deletes all your comments)'];
   const errs = [];
   if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
-  if (!(priorityOptional && d.priority === undefined)) {
-    if (!PRIORITIES.includes(d.priority)) errs.push('the review block needs "priority": one of "P0", "P1", "P2", "P3"');
-    if (!nonEmpty(d.priorityWhy)) errs.push('the review block needs "priorityWhy": one short sentence on why that priority');
-  }
+  if (!(priorityOptional && d.priority === undefined)) errs.push(...priorityErrors(d));
   d.comments.forEach((e, i) => {
     const at = `comments[${i}]`;
     if (!isObj(e)) return errs.push(`${at} must be an object`);

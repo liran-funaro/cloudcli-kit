@@ -345,6 +345,24 @@ queue, oldest change first). That's my call: benchmarks on one machine must
 not overlap, and overnight is long enough. Closed or merged PRs drop out of
 the list; their state entry is kept but marked `closed`.
 
+When no review is ready to run, the same queue may give one **rank turn**
+instead (`pickRank`): an entry that is `reviewed`, has no `needsRun`, isn't
+`ended`, has a `sessionId`, has no valid `priority` (it was reviewed before
+the priority existed), and has no `rankFailedAt` in the last hour. The
+per-PR interval doesn't apply to it, and it doesn't set `lastRunAt`. The
+turn (`rankOne`) checks that CloudCLI still has the session, then sends it
+one short message through `ask`, in the entry's own mode: the scale, taken
+verbatim from `review-prompt.md`, and a request to end with one `json` block
+`{"priority", "priorityWhy"}`, judged from the review it already did and the
+PR as it stands. The reply is checked with `priorityErrors`, the same check
+a review block's pair gets, with one retry. On success only `priority` and
+`priorityWhy` go on the entry: no prepare, no write, no skill check, nothing
+to GitHub. A 409 leaves it for the next poll; any other failure (a missing
+session, a 404, a second bad reply) sets `rankFailedAt`. The stored status is
+never changed: `/status` shows the entry as `running` with the detail
+`ranking` while the turn runs, and `rankSoon` when one will ask. The cost is
+one short turn per unranked PR, once; a later review ranks it anyway.
+
 Liran's own comments, submitted reviews and pending draft are passed to the
 agent as context, but never trigger a run. Neither do his chats in the
 session.
@@ -636,7 +654,8 @@ worktree, importable (open at first watch), imported (it got an imported
 session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
-recoverFrom, manual, published, approved, priority, priorityWhy}`, plus
+recoverFrom, manual, published, approved, priority, priorityWhy,
+rankFailedAt}`, plus
 `importedAt` per repo. `priority` and `priorityWhy` come from the last block
 written, survive a merge or close, and are in `/status`.
 
@@ -658,13 +677,16 @@ Status is one of:
 
 A table grouped by repo: waiting PRs first, then `pending-review`,
 `published-review`, approved, and drafts last. Inside each group, rows go by
-priority, `P0` first, with unranked PRs last (a stable sort, so ties keep
-their order). The merged and closed section keeps its own order, newest end
-first. Each row shows:
+priority, `P0` first, with unranked PRs last, then by PR number, newest
+first, as GitHub lists them. The merged and closed section keeps its own
+order, newest end first. Each row shows:
 - a priority pill right after the title, before the other pills, with
-  `priorityWhy` as its tooltip: `P0` filled `#da3633` and `P1` filled
-  `#bd561d`, both with white text (4.6:1), `P2` outlined in `#d29922`, `P3`
-  outlined and muted;
+  `priorityWhy` as its tooltip (`title`) and its label (`aria-label`, as
+  `P1: <why>`): `P0` filled `#da3633` and `P1` filled `#bd561d`, both with
+  white text (4.6:1), `P2` outlined in `#d29922`, `P3` outlined and muted.
+  An open PR with no priority shows a muted, dashed `P?`, titled "Not ranked
+  yet: the agent ranks it shortly" when `rankSoon`, else "… on its next
+  review"; an ended one without a priority shows none;
 - the PR number and title, linked to the PR;
 - the author, a "draft" marker for draft PRs, and the mode (`auto`, or
   `read-only` for outside contributors);

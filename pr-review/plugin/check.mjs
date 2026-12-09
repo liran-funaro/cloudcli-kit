@@ -119,6 +119,22 @@ const tests = [
     assert.equal(L.pickNext([a, m], now, 60), 'm');
     assert.equal(L.pickNext([a, { ...m, manual: false }], now, 60), 'a');
   }],
+  ['rank turn: a reviewed PR with no priority, its session, no review due, and no failure in the last hour', () => {
+    const r = { key: 'r', status: 'reviewed', needsRun: false, sessionId: 's' };
+    assert.equal(L.pickRank([r], now), 'r');
+    for (const [over, why] of [[{ priority: 'P2' }, 'ranked'], [{ status: 'merged' }, 'merged'], [{ status: 'closed' }, 'closed'],
+      [{ ended: { moved: {} } }, 'reopened, not put back yet'], [{ sessionId: null }, 'no session'], [{ needsRun: true }, 'a review is due, and ranks it'],
+      [{ status: 'waiting' }, 'waiting'], [{ status: 'failed' }, 'failed'], [{ rankFailedAt: now - 59 * min }, 'a rank turn failed in the last hour']]) {
+      assert.equal(L.needsRank({ ...r, ...over }, now), false, why);
+    }
+    assert.equal(L.needsRank({ ...r, rankFailedAt: now - 60 * min }, now), true, 'an hour after a failure');
+    assert.equal(L.needsRank({ ...r, priority: 'P9' }, now), true, 'an invalid priority is none');
+    assert.equal(L.pickRank([{ ...r, priority: 'P1' }, { ...r, key: 'q' }], now), 'q');
+    assert.equal(L.pickRank([r, { ...entry, key: 'b', status: 'running' }], now), null, 'one at a time');
+    assert.deepEqual(L.priorityErrors({ priority: 'P1', priorityWhy: 'a race' }), []);
+    assert.deepEqual(L.priorityErrors([]), ['the block must be a JSON object']);
+    assert.equal(L.priorityErrors({ priority: 'P4' }).length, 2);
+  }],
   ['the transcript\'s newest assistant text after a time, and the run\'s session', () => {
     const at = (t) => new Date(t).toISOString();
     const jsonl = [
@@ -417,6 +433,7 @@ if (domAt >= 0) {
         statusDetail: 'worktree kept: uncommitted changes', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null, earlierSessionId: null,
         imported: false, prUrl: 'https://github.com/Chaguar/empty/pull/40', summary: '', endedAt: Date.now() - 60000, removeAt: Date.now() - 1000 },
       mini(35, 'waiting', { draft: true, priority: 'P2', priorityWhy: 'normal' }), mini(32, 'pending-review', { priority: 'P1', priorityWhy: 'a bug' }),
+      mini(36, 'waiting', { rankSoon: true }),
     ],
   };
   const calls = [];
@@ -437,12 +454,12 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Chaguar/committer · 11 open · 3 pending · 1 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
+  assert.deepEqual(heads, ['Chaguar/committer · 12 open · 3 pending · 1 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
     'merged and closed PRs go last, in one section for all repos; each header counts its rows');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
-  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#24', '#32', '#30', '#31', '#7', '#21', '#35', '#34'],
-    'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts, each by priority, none last, ties in their order');
+  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#36', '#24', '#32', '#30', '#31', '#21', '#7', '#35', '#34'],
+    'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts, each by priority, none last, then the newest first');
   assert.equal(tables[1].querySelector('.empty').textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
   assert.deepEqual(nums(tables[2]), ['#40', '#22', '#25'], 'the newest end first');
   const endRows = [...tables[2].querySelectorAll('.row')];
@@ -467,6 +484,7 @@ if (domAt >= 0) {
   assert.equal(rowOf(7).querySelector('.pill.approved').textContent, 'Approved', 'an approved PR has the Approved pill');
   assert.equal(rowOf(933).querySelector('.pill.approved'), null, 'and only an approved one');
   const pills = (n) => [...rowOf(n).querySelectorAll('.head .pill')].map((x) => x.textContent);
+  const css0 = () => shadow.querySelector('style').textContent;
   const merge = rowOf(30).querySelector('.pill.merge');
   assert.deepEqual([merge.textContent, merge.className, merge.title], ['needs rebase', 'pill merge conflict', 'Conflicts with the base branch: the author needs to rebase'],
     'a PR with conflicts says it needs a rebase');
@@ -475,9 +493,18 @@ if (domAt >= 0) {
   assert.deepEqual(pills(7), ['P1', 'Approved', 'auto', 'failed'], 'the priority pill comes first, right after the title');
   for (const [n, cls, why] of [[23, 'p0', evil], [7, 'p1', 'a race'], [20, 'p2', 'normal'], [31, 'p3', 'nits only'], [25, 'p0', 'was urgent']]) {
     const pill = rowOf(n).querySelector('.pill.prio');
-    assert.deepEqual([pill.className, pill.textContent, pill.getAttribute('title')], [`pill prio ${cls}`, cls.toUpperCase(), why], `#${n} has its priority pill`);
+    assert.deepEqual([pill.className, pill.textContent, pill.getAttribute('title'), pill.getAttribute('aria-label')],
+      [`pill prio ${cls}`, cls.toUpperCase(), why, `${cls.toUpperCase()}: ${why}`], `#${n} has its priority pill, its reason as tooltip and label`);
   }
-  assert.equal(rowOf(933).querySelector('.pill.prio'), null, 'no pill without a priority');
+  for (const [n, when] of [[933, 'on its next review'], [36, 'shortly'], [24, 'on its next review']]) {
+    const pill = rowOf(n).querySelector('.pill.prio');
+    const why = `Not ranked yet: the agent ranks it ${when}`;
+    assert.deepEqual([pill.className, pill.textContent, pill.getAttribute('title'), pill.getAttribute('aria-label')],
+      ['pill prio unranked', 'P?', why, `P?: ${why}`], `#${n}, not ranked yet, shows P?`);
+  }
+  assert.deepEqual(pills(933)[0], 'P?', 'in the priority pill\'s place');
+  assert.equal(rowOf(22).querySelector('.pill.prio'), null, 'an ended PR without a priority shows none');
+  assert.match(css0(), /\.pill\.unranked \{ font-weight: 500; border-style: dashed; \}/, 'P? is muted and dashed');
   const icon = (n) => rowOf(n).querySelector('svg.state');
   assert.deepEqual([icon(25).getAttribute('data-state'), icon(25).getAttribute('color')], ['merged', '#ab7df8'], 'a merged row has the merged icon, in purple');
   assert.deepEqual([icon(40).getAttribute('data-state'), icon(933).getAttribute('data-state'), icon(933).getAttribute('color')], ['closed', 'open', '#3fb950']);
@@ -1559,7 +1586,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([busy.pr1().status, busy.pr1().recoverFrom, busy.pr1().lastRunAt], ['waiting', start, undefined]);
         }],
         ['POST /poll and POST /run, and the --once lock', async () => {
-          const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1', briefed: true, promptId: PROMPT_ID }) });
+          const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO }) });
           fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
           let lists = 0;
           const list = w.io.listOpenPRs;
@@ -1678,6 +1705,85 @@ for (const [name, fn] of tests) {
           w.io.changedFiles = async () => ['.mcp.json'];
           assert.match((await apply(w)).error, /^PR changes Claude settings: \.mcp\.json/);
           assert.deepEqual([w.pr1().status, w.calls.applyPlan, w.calls.runAgent], ['skipped', undefined, undefined]);
+        }],
+      ];
+    })(),
+    ...(() => {
+      // Rank turns: #1 was reviewed before the priority existed. A prepare or a write would throw, and so fail the turn.
+      const PROMPT = fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8');
+      const SCALE = ['- `P0` urgent: a security hole, data loss, it breaks `main` or a release, or it blocks other work;', '- `P1` high: a correctness bug or a design problem that must change before merge;',
+        '- `P2` normal: findings worth making, nothing blocking;', '- `P3` low: only nits, or ready to approve.'];
+      const rank = (o) => 'It blocks the release.\n```json\n' + JSON.stringify(o) + '\n```';
+      const never = (what) => async () => { throw new Error(`a rank turn must not ${what}`); };
+      const mk = (replies, over = {}, io = {}) => {
+        const w = world({ prs: { [REPO]: [mkPr(1, { association: 'CONTRIBUTOR' })] }, replies,
+          entries: entry({ status: 'reviewed', needsRun: false, reasons: [], lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1',
+            sessionFolder: '/x/s1', briefed: true, promptId: PROMPT_ID, statusDetail: 'applied from session', ...over }),
+          io: { fetchHead: never('prepare'), ensureWorktree: never('prepare'), applyPlan: never('write'), pendingReview: never('read the draft'),
+            sessionRows: async () => [{ session_id: 's1', project_path: '/x/s1', jsonl_path: null, created_at: '2026-12-06 01:00:00' }], ...io } });
+        fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+        return w;
+      };
+      const poll = async (w) => { await S.handle(w.deps, 'POST', '/poll'); await S.settled(); };
+      return [
+        ['rank turn: a reviewed PR with no priority is asked in its own session, and only its priority changes', async () => {
+          const w = mk([rank({ priority: 'P0', priorityWhy: 'it blocks the release' })]);
+          assert.equal(S.statusJson(w.deps).prs[0].rankSoon, true, '/status says a rank turn will ask');
+          const during = [];
+          const agent = w.io.runAgent;
+          w.io.runAgent = async (a) => { during.push(S.statusJson(w.deps).prs[0]); return agent(a); };
+          await poll(w);
+          assert.equal(w.calls.runAgent.length, 1);
+          const a = w.calls.runAgent[0];
+          assert.deepEqual([a.sessionId, a.projectPath, a.mode], ['s1', '/x/s1', 'default'], 'its own session, in its own mode');
+          assert.match(a.message, /^A short question about PR O\/r#1, not a new review\. /);
+          for (const l of SCALE) assert.ok(a.message.includes(l) && PROMPT.includes('  ' + l), `the prompt's scale: ${l.slice(0, 12)}`);
+          assert.match(a.message, /```json\n\{"priority": "P<0-3>", "priorityWhy": "<one short sentence>"\}\n```$/, 'it ends asking for the pair');
+          assert.deepEqual([during[0].status, during[0].statusDetail], ['running', 'ranking'], 'the tab shows the turn as running, ranking');
+          const e = w.pr1();
+          assert.deepEqual([e.priority, e.priorityWhy, e.rankFailedAt], ['P0', 'it blocks the release', undefined]);
+          assert.deepEqual([e.status, e.statusDetail, e.lastRunAt, e.lastReviewedSha], ['reviewed', 'applied from session', T - 10 * min, 'h1'], 'nothing else changes');
+          assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].rankSoon], ['pending-review', false]);
+          assert.ok(!fs.existsSync(w.record) && !fs.existsSync(w.wt), 'no record, no worktree: nothing is prepared or written');
+          await poll(w);
+          assert.equal(w.calls.runAgent.length, 1, 'a ranked PR is not asked again');
+        }],
+        ['rank turn: a review that is due goes first', async () => {
+          const w = world({ prs: { [REPO]: [mkPr(1), mkPr(2)] }, replies: [block({ body: 'r', comments: [] }), rank({ priority: 'P3', priorityWhy: 'nits only' })],
+            entries: { ...entry(), [`${REPO}#2`]: { key: `${REPO}#2`, repo: REPO, number: 2, status: 'reviewed', needsRun: false, lastReviewedSha: 'h2', lastEventAt: 0, sessionId: 's2', sessionFolder: '/x/s2' } },
+            io: { sessionRows: async () => [{ session_id: 's2', project_path: '/x/s2', created_at: '2026-12-06 01:00:00' }] } });
+          w.deps.config.requiredSkills = [];
+          fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+          await poll(w);
+          assert.deepEqual(w.calls.runAgent.map((a) => a.message.slice(0, 33)), ['You are reviewing pull request O/', 'A short question about PR O/r#2, '], 'the review, then the rank turn');
+          assert.deepEqual([w.pr1().status, w.pr1().priority, w.state().prs[`${REPO}#2`].priority], ['reviewed', PRIO.priority, 'P3']);
+        }],
+        ['rank turn: a bad reply is asked once more, then it waits an hour', async () => {
+          const w = mk(['no block here', rank({ priority: 'P9', priorityWhy: 'x' }), rank({ priority: 'P2', priorityWhy: 'normal' })]);
+          await poll(w);
+          assert.equal(w.calls.runAgent.length, 2);
+          assert.equal(w.calls.runAgent[1].message, 'Your reply had no valid priority block (errors: no ```json block at the end of the reply). Reply with only the block:\n\n'
+            + '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>"}\n```');
+          assert.deepEqual([w.pr1().priority, w.pr1().rankFailedAt, w.pr1().status], [undefined, T, 'reviewed']);
+          w.deps.now = () => T + 59 * min;
+          await poll(w);
+          assert.equal(w.calls.runAgent.length, 2, 'not within the hour');
+          w.deps.now = () => T + 60 * min;
+          await poll(w);
+          assert.deepEqual([w.calls.runAgent.length, w.pr1().priority, w.pr1().rankFailedAt], [3, 'P2', undefined], 'an hour later it is asked again');
+        }],
+        ['rank turn: a busy session is asked on the next poll; a missing or gone session waits an hour', async () => {
+          const w = mk([{ status: 409, error: 'busy' }, rank({ priority: 'P1', priorityWhy: 'a race' })]);
+          await poll(w);
+          assert.deepEqual([w.calls.runAgent.length, w.pr1().priority, w.pr1().rankFailedAt, w.pr1().status], [1, undefined, undefined, 'reviewed'], 'a 409 records nothing');
+          await poll(w);
+          assert.deepEqual([w.calls.runAgent.length, w.pr1().priority], [2, 'P1'], 'and the next poll asks again');
+          const lost = mk([], {}, { sessionRows: async () => [] });
+          await poll(lost);
+          assert.deepEqual([lost.calls.runAgent, lost.pr1().rankFailedAt], [undefined, T], 'a session CloudCLI does not have is not asked');
+          const gone = mk([{ status: 404, error: 'Session "s1" was not found' }]);
+          await poll(gone);
+          assert.deepEqual([gone.calls.runAgent.length, gone.pr1().sessionId, gone.pr1().rankFailedAt], [1, 's1', T], 'a 404 starts no new session');
         }],
       ];
     })(),

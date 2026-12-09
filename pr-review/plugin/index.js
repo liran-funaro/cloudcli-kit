@@ -3,7 +3,7 @@
    Review now (POST run) queues one PR, and Apply from session (POST apply) writes the
    newest review block from its session, shown inline in the row. Open PRs are grouped per repo: waiting,
    pending-review, published-review, approved, then drafts, each group by the agent's priority (P0 first,
-   none last); merged and closed ones from every repo go last, newest end first. Every string from the server goes in via textContent: PR titles and details
+   none last), then the newest PR first; merged and closed ones from every repo go last, newest end first. Every string from the server goes in via textContent: PR titles and details
    are written by other people.
    The host calls mount(container, host) on activate, unmount(container) on leave. */
 
@@ -58,7 +58,8 @@ const CSS = `
   .pill.published { color: #4493f8; } /* Primer accent, 4.6:1 on #2a2a2a */
   .pill.busy { color: var(--primary, #2eaadc); }
   /* The agent's priority: P0 and P1 filled (white on each is 4.6:1), P2 in attention yellow, P3 muted. */
-  .pill.prio { font-weight: 600; }
+  .pill.prio { font-weight: 600; cursor: help; }
+  .pill.unranked { font-weight: 500; border-style: dashed; }
   .pill.p0, .pill.p1 { color: #fff; border-color: transparent; }
   .pill.p0 { background: #da3633; }
   .pill.p1 { background: #bd561d; }
@@ -218,8 +219,12 @@ function build(root, host) {
     if (p.lastRunAt) info.append(` · last run ${fmt(p.lastRunAt)}`);
     if (p.nextRunAt) info.append(` · next run after ${fmt(p.nextRunAt)}`);
     if (ended(p) && p.removeAt) info.append(` · ${removal(p.removeAt)}`);
-    if (PRIORITIES.includes(p.priority)) {
-      line.append(el('span', { class: `pill prio ${p.priority.toLowerCase()}`, text: p.priority, title: p.priorityWhy || '' }));
+    // Every open PR shows its priority, or P? until it has one; the reason is its tooltip and label.
+    const ranked = PRIORITIES.includes(p.priority);
+    const why = ranked ? p.priorityWhy || '' : `Not ranked yet: the agent ranks it ${p.rankSoon ? 'shortly' : 'on its next review'}`;
+    if (ranked || !ended(p)) {
+      const text = ranked ? p.priority : 'P?';
+      line.append(el('span', { class: `pill prio ${ranked ? p.priority.toLowerCase() : 'unranked'}`, text, title: why, 'aria-label': why ? `${text}: ${why}` : text }));
     }
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
     const merge = !ended(p) && MERGE[p.mergeState];
@@ -300,7 +305,7 @@ function build(root, host) {
       const n = (what, f) => { const k = prs.filter(f).length; return k ? [`${k} ${what}`] : []; };
       const counts = [`${prs.length} open`, ...n('pending', (p) => p.status === 'pending-review'),
         ...n('published', (p) => p.status === 'published-review'), ...n('approved', (p) => p.approved)];
-      kids.push(group(repo, counts, prs.sort((a, b) => rank(a) - rank(b) || prio(a) - prio(b)).map(row))); // stable: ties keep their order
+      kids.push(group(repo, counts, prs.sort((a, b) => rank(a) - rank(b) || prio(a) - prio(b) || b.number - a.number).map(row))); // newest first, as GitHub lists
     }
     const done = s.prs.filter(ended).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
     if (done.length) kids.push(group('Merged and closed', [done.length], done.map(row)));
