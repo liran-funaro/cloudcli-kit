@@ -821,10 +821,14 @@ opens a draft, so it is pending again. A re-run that changes only the summary st
 Each repo lists waiting PRs first, then pending-review, published-review, approved, and drafts last.
 Approval and publishing only change the display: new commits or discussion still get reviewed.
 
-Inside each of those groups, the most urgent PR comes first. The agent ranks every PR it reviews
-`P0` (urgent: security, data loss, it breaks `main` or a release, or it blocks other work), `P1` (a
-bug or design problem to fix before merge), `P2` (worthwhile findings, nothing blocking) or `P3`
-(nits only, or ready to approve), with a one-sentence reason, and judges it again on every update. The priority
+Inside each of those groups, the most important PR comes first. The agent ranks every PR it
+reviews by how important its change is, never by the state of the review: `P0` (critical: it fixes
+a security hole, data loss or an outage, unbreaks `main` or a release, or unblocks waiting work),
+`P1` (a core feature or fix on the critical path, or a change much else depends on), `P2` (an
+ordinary feature, fix or improvement) or `P3` (docs, tests only, tooling, cosmetics, or a refactor
+that changes no behaviour), with a one-sentence reason saying what the PR does that makes it that
+important. It judges again when the PR's scope changes. A priority given on an older scale is asked
+for again by a rank turn (below). The priority
 pill comes right after the title (P0 red and P1 orange filled, P2 yellow, P3 muted), and hovering
 it shows the reason (it is the pill's accessible label too, as `P1: <reason>`). An open PR not
 ranked yet shows a dashed `P?`, whose tooltip says whether the agent ranks it shortly or on its next

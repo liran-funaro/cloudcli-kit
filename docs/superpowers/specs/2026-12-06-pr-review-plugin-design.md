@@ -505,13 +505,17 @@ a new session in a new worktree, and import never runs again for that repo.
      when he submits, written as his submit text. It is saved as
      `summary.md` in the record dir, never written to GitHub, and replaced on
      each run.
-   - `priority` (required) is how soon Liran should look at the PR, judged
-     from the findings and how much the PR blocks: `P0` urgent (security,
-     data loss, breaks `main` or a release, blocks other work), `P1` high (a
-     correctness bug or design problem that must change before merge), `P2`
-     normal (worthwhile findings, nothing blocking), `P3` low (nits only, or
-     ready to approve). `priorityWhy` (required) is one short sentence. The
-     agent judges both again on every update. A fresh answer without a valid
+   - `priority` (required) is how important the PR is, from its content and
+     what depends on it, never from the review's state: `P0` critical (fixes
+     a security hole, data loss or an outage, unbreaks `main` or a release,
+     unblocks waiting work), `P1` high (a core feature or fix on the critical
+     path, or a change much else depends on), `P2` normal (an ordinary
+     feature, fix or improvement), `P3` low (docs, tests only, tooling,
+     cosmetics, a behaviour-free refactor). `priorityWhy` (required) is one
+     short sentence on what the PR does that makes it that important. The
+     agent judges both again when the PR's scope changes. The entry keeps
+     `priorityScale`, an id of the scale's text; a priority on another scale
+     gets a rank turn. A fresh answer without a valid
      pair fails validation, so the one bad-output retry asks again. A block
      given earlier (a saved `answer.json`, or one Apply from session finds)
      may lack both; one it has must be valid. When the write lands, `write`

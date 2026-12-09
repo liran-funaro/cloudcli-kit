@@ -59,13 +59,14 @@ export function pickNext(entries, now, perPrMinMinutes) {
 
 // A rank turn: a reviewed PR with no priority (reviewed before the priority existed) asks its own session
 // for one. Never one that waits for a review (that review ranks it), nor within an hour of a failed turn.
-export const needsRank = (e, now) => e.status === 'reviewed' && !e.needsRun && !e.ended && !!e.sessionId
-  && !PRIORITIES.includes(e.priority) && !(now - e.rankFailedAt < 60 * MIN);
+// Unranked, or ranked on another scale than `scale` (the current one's id); none given, any priority counts.
+export const needsRank = (e, now, scale) => e.status === 'reviewed' && !e.needsRun && !e.ended && !!e.sessionId
+  && (!PRIORITIES.includes(e.priority) || (!!scale && e.priorityScale !== scale)) && !(now - e.rankFailedAt < 60 * MIN);
 
 // The scheduler asks this only when pickNext has no review to run.
-export function pickRank(entries, now) {
+export function pickRank(entries, now, scale) {
   if (entries.some((e) => BUSY.includes(e.status))) return null;
-  return entries.find((e) => needsRank(e, now))?.key ?? null;
+  return entries.find((e) => needsRank(e, now, scale))?.key ?? null;
 }
 
 export const chooseMode = (association, trusted) => (trusted.includes(association) ? 'auto' : 'default');

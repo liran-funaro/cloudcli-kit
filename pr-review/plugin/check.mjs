@@ -129,6 +129,9 @@ const tests = [
     }
     assert.equal(L.needsRank({ ...r, rankFailedAt: now - 60 * min }, now), true, 'an hour after a failure');
     assert.equal(L.needsRank({ ...r, priority: 'P9' }, now), true, 'an invalid priority is none');
+    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'old' }, now, 'new'), true, 'ranked on an older scale: asked again');
+    assert.equal(L.needsRank({ ...r, priority: 'P2' }, now, 'new'), true, 'ranked before scales had an id: asked again');
+    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new' }, now, 'new'), false, 'ranked on this scale');
     assert.equal(L.pickRank([{ ...r, priority: 'P1' }, { ...r, key: 'q' }], now), 'q');
     assert.equal(L.pickRank([r, { ...entry, key: 'b', status: 'running' }], now), null, 'one at a time');
     assert.deepEqual(L.priorityErrors({ priority: 'P1', priorityWhy: 'a race' }), []);
@@ -1586,7 +1589,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([busy.pr1().status, busy.pr1().recoverFrom, busy.pr1().lastRunAt], ['waiting', start, undefined]);
         }],
         ['POST /poll and POST /run, and the --once lock', async () => {
-          const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO }) });
+          const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min, sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO, priorityScale: S.SCALE_ID }) });
           fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
           let lists = 0;
           const list = w.io.listOpenPRs;
@@ -1625,7 +1628,7 @@ for (const [name, fn] of tests) {
       const newBlock = { priority: 'P1', priorityWhy: 'a bug to fix before merge', body: 'new sum', comments: [{ id: 'c1', body: 'mine, sharper' }, { id: 'c2', body: 'his, sharper', reason: 'added the number' },
         { path: 'a.go', line: 2, body: 'n1' }, { path: 'a.go', line: 2, body: 'n2' }] };
       const mk = ({ newest = newBlock, live = { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'his')] }, io = {} } = {}) => {
-        const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO }),
+        const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO, priorityScale: S.SCALE_ID }),
           io: { diff: async () => patch, pendingReview: async () => structuredClone(live), ...io } });
         fs.mkdirSync(w.record, { recursive: true });
         fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), { ...cm('c2', 'his'), liran: true }], block: oldBlock }));
@@ -1711,8 +1714,7 @@ for (const [name, fn] of tests) {
     ...(() => {
       // Rank turns: #1 was reviewed before the priority existed. A prepare or a write would throw, and so fail the turn.
       const PROMPT = fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8');
-      const SCALE = ['- `P0` urgent: a security hole, data loss, it breaks `main` or a release, or it blocks other work;', '- `P1` high: a correctness bug or a design problem that must change before merge;',
-        '- `P2` normal: findings worth making, nothing blocking;', '- `P3` low: only nits, or ready to approve.'];
+      const SCALE = PROMPT.match(/^ *- `P[0-3]`.*$/gm).map((l) => l.trim()); // the shipped prompt's scale lines
       const rank = (o) => 'It blocks the release.\n```json\n' + JSON.stringify(o) + '\n```';
       const never = (what) => async () => { throw new Error(`a rank turn must not ${what}`); };
       const mk = (replies, over = {}, io = {}) => {

@@ -96,13 +96,13 @@ End your reply with exactly one fenced `json` block that describes the **whole d
 ```
 
 The rules:
-- `priority` is how soon Liran should look at this PR, judged from your findings and how much the PR blocks:
-  - `P0` urgent: a security hole, data loss, it breaks `main` or a release, or it blocks other work;
-  - `P1` high: a correctness bug or a design problem that must change before merge;
-  - `P2` normal: findings worth making, nothing blocking;
-  - `P3` low: only nits, or ready to approve.
+- `priority` is how important this PR is: what it changes and what depends on it, judged from the PR's content, never from the state of the review (your findings, approvals, CI, whether it is ready to merge):
+  - `P0` critical: it fixes a security hole, data loss or an outage, unbreaks `main` or a release, or unblocks work that is waiting on it;
+  - `P1` high: a core feature or fix on the critical path, or a change much else depends on (a protocol, a storage format, a public API, the concurrency core);
+  - `P2` normal: an ordinary feature, fix or improvement;
+  - `P3` low: docs, tests only, tooling, cosmetics, or a refactor that changes no behaviour.
 
-  `priorityWhy` is one short sentence saying why. Both are required. Judge them again on every update, from the review as it now stands.
+  `priorityWhy` is one short sentence on what the PR does that makes it this important, for example "Fixes a signature-verification bypass in the verifier". It never describes the review: not findings, approvals, CI or readiness. Both are required. Judge them again when the PR's scope changes.
 - `body` is your summary: the text Liran pastes into "Finish your review" when he submits. Write it as his submit text, covering the whole review as it now stands, not only this run's changes. It is not written to GitHub, and each run replaces it, so always include it.
 - An entry with an `id` and an unchanged body (or no `body`) keeps that comment. With a different body, it edits it. Editing a `liran-*` comment requires a `reason`.
 - An entry with `path` and `line` is a new comment thread. `line` is a line number in the file: on the `RIGHT` side (the default) the new file, on the `LEFT` side the old one. It must be a line that appears in `diff.patch`. For a range, add `start_line` (and `start_side`). A comment whose line is not in the diff is moved into the summary under "Comments on lines no longer in the diff".

@@ -38,10 +38,12 @@ const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply 
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
 const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>"}\n```';
-const RANK = 'A short question about PR {{REPO}}#{{PR}}, not a new review. The PR Reviews tab now orders PRs by how soon Liran should look at each, and this one has no priority yet. '
-  + 'Judge it from the review you already did and the PR as it stands, on this scale:\n\n' + SCALE + '\n\n'
+const RANK = 'A short question about PR {{REPO}}#{{PR}}, not a new review. The PR Reviews tab orders PRs by how important each is, and this one has no priority on the current scale. '
+  + 'Judge how important the PR is from what it changes and what depends on it, never from the state of the review (findings, approvals, CI, readiness), on this scale:\n\n' + SCALE + '\n\n'
   + 'Change nothing and use no tools. End your reply with exactly one fenced json block, with nothing after it, where `priority` is one of "P0", "P1", "P2", "P3" '
-  + 'and `priorityWhy` is one short sentence saying why:\n\n' + PAIR;
+  + 'and `priorityWhy` is one short sentence on what the PR does that makes it this important (not the review state):\n\n' + PAIR;
+// A priority judged on an older scale is asked again: the scale's text is its version.
+export const SCALE_ID = createHash('sha256').update(SCALE).digest('hex').slice(0, 12);
 const RANK_RETRY = 'Your reply had no valid priority block (errors: {{ERRORS}}). Reply with only the block:\n\n' + PAIR;
 const SESSION_BUSY = 'the session has a run in progress (Liran may be in it); retrying on a later poll';
 const SKILLS = 'You did not invoke these skills: {{SKILLS}}. Invoke them now with the Skill tool, apply them to this review, and reply with the revised block.';
@@ -612,7 +614,7 @@ export async function rankOne(key, deps) {
       const b = L.extractReviewBlock(text);
       const errors = b ? L.priorityErrors(b) : ['no ```json block at the end of the reply'];
       if (!errors.length) {
-        Object.assign(e, { priority: b.priority, priorityWhy: b.priorityWhy });
+        Object.assign(e, { priority: b.priority, priorityWhy: b.priorityWhy, priorityScale: SCALE_ID });
         delete e.rankFailedAt;
         return;
       }
@@ -669,7 +671,7 @@ async function write(e, c, v, deps, me, answerFile) {
     stop({ status: 'failed', statusDetail: `partial write — backup at ${backup}; "${err.step ?? '?'}" failed after ${done.length} change(s) landed. `
       + `Check the draft, then re-run: node ${path.join(HERE, 'server.mjs')} --once ${e.key}` });
   }
-  if (block.priority) Object.assign(e, { priority: block.priority, priorityWhy: block.priorityWhy });
+  if (block.priority) Object.assign(e, { priority: block.priority, priorityWhy: block.priorityWhy, priorityScale: SCALE_ID });
   fs.rmSync(answerFile, { force: true });
   logChanges(plan, label);
   const liranChanges = plan.liranChanges.length;
@@ -701,7 +703,7 @@ function startNext(deps) {
   if (sched.running || sched.problems.length || !deps.config) return;
   const entries = Object.values(stateOf(deps).prs).filter((e) => !sched.skip.has(e.key) && !held(e));
   const review = L.pickNext(entries, deps.now(), normalizeConfig(deps.config).perPrMinMinutes);
-  const key = review ?? L.pickRank(entries, deps.now()); // a review always goes first
+  const key = review ?? L.pickRank(entries, deps.now(), SCALE_ID); // a review always goes first
   if (!key) return;
   Object.assign(sched, { running: key, ranking: !review });
   sched.runP = (review ? runOne(key, deps) : rankOne(key, deps)).catch((err) => console.error('pr-review:', err)).finally(() => {
@@ -852,7 +854,7 @@ export function statusJson(deps) {
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
       endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null, priority: e.priority ?? null, priorityWhy: e.priorityWhy ?? null,
-      rankSoon: L.needsRank(e, now), // unranked, and a rank turn will ask for it
+      rankSoon: L.needsRank(e, now, SCALE_ID), // unranked, and a rank turn will ask for it
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''),
     })),
   };
