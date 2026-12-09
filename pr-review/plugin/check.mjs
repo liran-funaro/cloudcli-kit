@@ -811,8 +811,12 @@ for (const [name, fn] of tests) {
         return [w.pr1().status, w.pr1().needsRun, w.pr1().published, p.status, p.published];
       };
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: null }), ['reviewed', false, false, 'pending-review', false], 'summary only: nothing submitted yet');
+      assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 1 }, 'the tab badge counts it');
+      await see({ myPending: false, mySubmittedAt: null, draft: true });
+      assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 0 }, 'but not a draft PR');
       assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'an open draft keeps it pending');
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, true, 'published-review', true], 'submitted, no draft open');
+      assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 0 }, 'nor a published one');
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 90 * min }), ['reviewed', false, true, 'published-review', true],
         'a re-run after his submit that added no comments (as #933 after its approval) is still published');
       assert.equal(L.needsRun(w.pr1(), open[0], mine, { me: 'liran-funaro' }).needed, false, 'needsRun ignores his own review');
