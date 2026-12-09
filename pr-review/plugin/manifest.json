@@ -9,5 +9,6 @@
   "slot": "tab",
   "entry": "index.js",
   "server": "server.mjs",
+  "badge": "badge",
   "permissions": []
 }

@@ -14,7 +14,7 @@ reason it went, is in [history.md](history.md).
 | | What you get | Off switch |
 |---|---|---|
 | [Appearance](#appearance) | surfaces, accent, typography, inline code, a chat that uses the whole pane | delete the stylesheet |
-| [Sidebar and composer](#the-sidebar-and-composer) | Conversations as the default tab, model descriptions, the CLI's own commands, ⌘/Ctrl+Enter to send, today's spend in the footer, view tabs that fit a small screen | `CLOUDCLI_FRONTEND=0` |
+| [Sidebar and composer](#the-sidebar-and-composer) | Conversations as the default tab, model descriptions, the CLI's own commands, ⌘/Ctrl+Enter to send, today's spend in the footer, view tabs that fit a small screen, a count on a plugin's tab | `CLOUDCLI_FRONTEND=0` |
 | [The model menu and the pinned alias](#the-model-menu-and-the-pinned-alias) | every option described, unservable ones dropped, `opus` pinned to the version the gateway serves | `CLOUDCLI_MODEL_PIN=none`, `CLOUDCLI_DROP_MODELS=` |
 | [A Stop that always stops](#a-stop-that-always-stops) | an interrupt that cannot wedge | — |
 | [Steering](#steering) | Enter steers a running turn; a message during a hold goes into the held process | `CLOUDCLI_STEER=0` |
@@ -223,11 +223,11 @@ agrees, and an edit whose names do not resolve is skipped and reported.
 **The run says what it did.** On 1.37.12:
 
 ```
-frontend: 22/23 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
+frontend: 23/24 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
   steer menu keys, cli commands, cost chip, wait rows, worktree badge, autonomy chip, autonomy
   chip, conversations, conversations by recency, conversation click, session checkout, header
   sync, reply times, worktree picker, worktree picker refresh, clickable paths, token chip dash,
-  bash diffs (upstream draws them), session tab
+  bash diffs (upstream draws them), session tab, plugin badge
   MISSING: compaction rows (upstream draws compaction now; the kit rows would double it)
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
@@ -238,6 +238,7 @@ worktrees: applied / broadcast: applied / sessions feed: applied
 session cwd: applied / session titles: applied / autonomy: applied / autonomy route: applied
 agent api auto: applied
 agent api sessions: applied
+plugin badge: applied
 anchors: 5/5 ok
 ```
 
@@ -339,6 +340,19 @@ URL.
   plugin's tab (Cost, PR Reviews) shows none either and stayed open: the click changed nothing
   on screen until Chat was picked. A plugin tab now gives way to the chat too. The session's
   own views (Shell, Files, Git) stay. Patch 2 (22); `launcher/session-tab-check.mjs` checks it.
+- **A plugin's tab shows its count**, as a phone shows unread messages on an app's icon: a red dot
+  with a bold white number on the icon's top-right corner, `99+` above 99, nothing at 0. PR
+  Reviews counts the open, non-draft PRs waiting on your review. Upstream's plugin API gives a tab
+  no way to say anything until it is opened. Any plugin can opt in with `"badge": "<rpc path>"` in
+  its `manifest.json`: the tab bar asks `GET /api/plugins/<name>/rpc/<path>`, the route the
+  plugin's own `host.rpc` uses, with the app's login, on load and every minute, and draws the
+  `count` of a `{"count": <integer>}` answer. Anything else, or a failed request, draws nothing.
+  The tab's accessible name carries the count ("PR Reviews, 3 pending"). The tab bar is the only
+  place the app draws a plugin's tab icon (Settings draws the other), and a narrow screen gets the
+  same strip. The plugins list drops manifest fields it doesn't know, so patch 30 passes `badge`
+  through, as long as it is a plain path. The browser half is live on a reload, and the plugins
+  list carries the field from the next server start. `node launcher/plugin-badge-check.mjs
+  <package dir>` checks both halves.
 - **The view tabs fit.** From 1024px up, upstream shows every tab's label and scrolls the strip
   sideways when they don't fit, so plugin tabs fall off a small screen. Upstream also grows
   the title beside them to a third of the header, and the tabs get only what is left. Here the
@@ -946,6 +960,7 @@ After an upgrade, run them all.
 | Conversations click | `node launcher/conversation-click-check.mjs <ide-*.js>` |
 | session tab | `node launcher/session-tab-check.mjs <ide-*.js>` |
 | Conversations recency | `node launcher/conversations-recency-check.mjs <ide-*.js>` |
+| plugin tab badge | `node launcher/plugin-badge-check.mjs <package dir>` |
 | `~/` reads | `node launcher/file-read-check.mjs <package dir>` |
 | header follows updates | `node launcher/header-sync-check.mjs <package dir>` |
 | message into a held run | `node launcher/held-resume-check.mjs <package dir>` |

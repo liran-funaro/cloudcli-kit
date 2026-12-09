@@ -1462,6 +1462,64 @@ elif len(SESSION_TAB.findall(s)) == 1:
 else:
     missing.append('session tab (%d matches)' % len(SESSION_TAB.findall(s)))
 
+# (30) A plugin's tab shows its count, as a phone shows unread messages on an
+# app's icon -- the browser half of patch 30. Upstream's plugin API gives a tab
+# no way to say "3 waiting" until it is opened, and its module is only loaded
+# then. A plugin opts in with `"badge": "<rpc path>"` in its manifest (patch 30's
+# server half passes the field through the plugins list); the tab bar asks that
+# path through the plugin's own RPC route, on load and every minute, and draws
+# `{count}` as a red dot on the icon's top-right corner, 99+ above 99, nothing at
+# 0 or on any failure. The dot overlaps the icon by a few pixels and takes the
+# rest of its width in the row, so it never covers the tab's label. The tab bar
+# is the only place the app draws a plugin's tab icon: a narrow screen gets the
+# same strip, scrolled. The names (React, the API client, the jsx runtime, the
+# icon component) are read off the icon component and the tab bar themselves.
+# A plugin with nothing to count is never asked. Upstream has no such API
+# (no issue filed); drop this once its plugin API can badge a tab.
+KIT_PLUGIN_BADGE = r"""function kitPluginBadgeCounts(R,api,tabs){/*_kitPluginBadge*/
+const key=JSON.stringify(tabs.filter(t=>typeof t.badge==="string"&&t.badge).map(t=>[t.pluginName,t.badge]));
+const[counts,setCounts]=R.useState({});
+R.useEffect(()=>{const want=JSON.parse(key);if(!want.length)return;let live=!0;
+const poll=()=>Promise.all(want.map(([name,path])=>api.plugins.rpc(name,"GET",path).then(r=>r.ok?r.json():null)
+.then(j=>j&&Number.isInteger(j.count)&&j.count>0?[name,j.count]:null,()=>null)))
+.then(got=>{if(live)setCounts(Object.fromEntries(got.filter(Boolean)))});
+poll();const timer=setInterval(poll,6e4);return()=>{live=!1;clearInterval(timer)}},[key]);
+return counts}
+function kitPluginBadge(J,n){if(!n)return null;
+return J.jsx("span",{"aria-hidden":"true","data-kit-badge":String(n),style:{position:"relative",alignSelf:"flex-start",marginTop:-9,marginLeft:-6,minWidth:15,height:15,
+padding:"0 4px",boxSizing:"border-box",borderRadius:8,background:"#da3633",color:"#fff",fontSize:10,fontWeight:700,lineHeight:"15px",
+textAlign:"center",fontVariantNumeric:"tabular-nums",boxShadow:"0 0 0 1.5px hsl(var(--background))",pointerEvents:"none"},
+children:n>99?"99+":String(n)})}
+"""
+BADGE_ICON = re.compile(r'function ([\w$]+)\(\{pluginName:\w+,iconFile:\w+,className:\w+\}\)\{const \w+=\w+\?'
+                        r'(\w+)\.plugins\.assetUrl\(\w+,\w+\):"",\[\w+,\w+\]=(\w+)\.useState\(')
+BADGE_TABS = re.compile(r'(\w+)=(\w+\.filter\((\w+)=>\3\.enabled\)\.map\(\3=>\(\{kind:"plugin",id:`plugin:\$\{\3\.name\}`,'
+                        r'label:[\w$]+\(\3,\w+\)\.name,pluginName:\3\.name,iconFile:\3\.icon)\}\)\),'
+                        r'(\w+=\[\.\.\.\w+,\.\.\.\1\])')
+BADGE_TAB = re.compile(r'role:"tab","aria-label":(\w+),(.{0,300}?(\w+)\.kind==="builtin"\?(\w+)\.jsx\(\3\.icon,\{[^}]*\}\):)'
+                       r'(\4\.jsx\(([\w$]+),\{pluginName:\3\.pluginName,iconFile:\3\.iconFile,className:"[^"]*"\}\))')
+counts = tuple(len(p.findall(s)) for p in (BADGE_ICON, BADGE_TABS, BADGE_TAB))
+if '/*_kitPluginBadge*/' in s:
+    missing.append('plugin badge (already in place)')
+elif counts == (1, 1, 1):
+    icon, api, react = BADGE_ICON.search(s).groups()
+    tabs, tab = BADGE_TABS.search(s), BADGE_TAB.search(s)
+    if tab.group(6) != icon or not 0 < tab.start() - tabs.end() < 3000:
+        missing.append('plugin badge (the tab bar no longer draws the icon component)')
+    else:
+        s = BADGE_TABS.sub(lambda m: '%s=%s,badge:%s.badge})),%s,_kitBadges=kitPluginBadgeCounts(%s,%s,%s)'
+                           % (m.group(1), m.group(2), m.group(3), m.group(4), react, api, m.group(1)), s, count=1)
+        def badged(m):
+            n, J = '_kitBadges[%s.pluginName]' % m.group(3), m.group(4)
+            return ('role:"tab","aria-label":%s+(%s?", "+%s+" pending":""),%s'
+                    '%s.jsxs("span",{className:"flex shrink-0",children:[%s,kitPluginBadge(%s,%s)]})'
+                    % (m.group(1), n, n, m.group(2), J, m.group(5), J, n))
+        s = BADGE_TAB.sub(badged, s, count=1)
+        s = s.replace('function %s({pluginName:' % icon, KIT_PLUGIN_BADGE + 'function %s({pluginName:' % icon, 1)
+        applied.append('plugin badge')
+else:
+    missing.append('plugin badge (%s matches)' % '/'.join(str(c) for c in counts))
+
 open(out, 'w').write(s)
 for m in missing:
     print('  MISSING: %s -- upstream moved it' % m, file=sys.stderr)
@@ -4630,6 +4688,53 @@ ARCPY
   else
     mv "$AGR.prepatch" "$AGR"
     echo "WARNING: agent.routes.js session routes NOT applied -- an anchor moved; the PR review plugin cannot archive, move or remove a merged or closed PR's sessions" >&2
+  fi
+fi
+
+# --- patch 30: a plugin's tab badge, through the plugins list ------------------
+# The plugins list (/api/plugins) rebuilds each manifest from a fixed set of
+# fields, so a field upstream does not know never reaches the browser. The tab
+# badge (patch 2 (30)) needs one: `"badge": "<rpc path>"`, the path on the
+# plugin's own server that answers {count}. Passed through as-is when it is a
+# plain path (segments of letters, digits, _ and -), null otherwise, so a
+# manifest cannot point the browser's authenticated fetch outside its own RPC
+# route. No switch: a plugin without the field gets null and no badge.
+PRG="$PKG/dist-server/server/modules/plugins/plugin-registry.service.js"
+if [[ -f $PRG ]]; then
+  if ! grep -q KIT "$PRG"; then
+    cp "$PRG" "$PRG.kitorig"
+  elif [[ -f $PRG.kitorig ]]; then
+    cp "$PRG.kitorig" "$PRG"
+  fi
+  cp "$PRG" "$PRG.prepatch"
+  if python3 - "$PRG" <<'PRGPY'
+import sys
+
+path = sys.argv[1]
+s = open(path).read()
+if 'KIT: a plugin\'s tab badge' in s:
+    print('plugin badge: already in place')
+    sys.exit(0)
+
+OLD = "                toolRenderers: manifest.toolRenderers || [],\n"
+NEW = (OLD +
+       "                // KIT: a plugin's tab badge, the RPC path its count is read from (patch 30).\n"
+       "                badge: typeof manifest.badge === 'string' && /^[A-Za-z0-9_-]+(\\/[A-Za-z0-9_-]+)*$/.test(manifest.badge)\n"
+       "                    ? manifest.badge : null,\n")
+assert s.count(OLD) == 1, 'plugin list anchor'
+open(path, 'w').write(s.replace(OLD, NEW, 1))
+print('plugin badge: applied')
+PRGPY
+  then
+    if node --check "$PRG" >/dev/null 2>&1; then
+      rm -f "$PRG.prepatch"
+    else
+      mv "$PRG.prepatch" "$PRG"
+      echo "WARNING: the plugin badge patch broke syntax, reverted" >&2
+    fi
+  else
+    mv "$PRG.prepatch" "$PRG"
+    echo "WARNING: plugin-registry.service.js NOT patched -- an anchor moved; no plugin tab shows a badge" >&2
   fi
 fi
 
