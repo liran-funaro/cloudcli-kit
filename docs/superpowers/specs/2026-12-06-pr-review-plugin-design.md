@@ -847,6 +847,12 @@ order, newest end first. Each row shows:
 - "Publish", on a row whose draft is open (`publishable`: stored status
   `reviewed`, not published), off while it runs or is queued.
 
+A poll reads each repo whole before it changes any entry, so one failed read
+skips that repo until the next poll, and the tab lists the error. A read that
+got a GitHub 5xx (a timeout or bad gateway) is tried once more after 3 s
+(`io.retry5xx`) first; a write never is, since one that got a 5xx may have
+landed.
+
 The tab also shows the times of the last and next poll, and a banner when
 there is a config problem or when the launcher patch isn't applied (the
 plugin detects that from a 400 on `auto`). While open, it reads `/rpc/status`

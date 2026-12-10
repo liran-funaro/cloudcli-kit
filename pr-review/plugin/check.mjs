@@ -2130,6 +2130,18 @@ for (const [name, fn] of tests) {
           assert.deepEqual(await publishRpc(w), { result: 'published' });
           assert.deepEqual([w.calls.labelPR.length, w.pr1().statusDetail], [1, 'published'], 'only the first');
         }],
+        ['retry5xx: a GitHub 5xx is tried once more, anything else and a second 5xx are not', async () => {
+          const f = (...outs) => { const calls = []; return { calls, fn: async () => { calls.push(1); const o = outs.shift(); if (o instanceof Error) throw o; return o; } }; };
+          const e504 = new Error('gh api x failed: gh: We couldn\'t respond to your request in time. (HTTP 504)');
+          let g = f(e504, 'ok');
+          assert.deepEqual([await realIo.retry5xx(g.fn, 0), g.calls.length], ['ok', 2]);
+          g = f(e504, e504);
+          await assert.rejects(realIo.retry5xx(g.fn, 0), /HTTP 504/);
+          assert.equal(g.calls.length, 2, 'once only');
+          g = f(new Error('gh api x failed: Not Found (HTTP 404)'), 'ok');
+          await assert.rejects(realIo.retry5xx(g.fn, 0), /HTTP 404/);
+          assert.equal(g.calls.length, 1, 'a 4xx is not retried');
+        }],
         ['labelPR: keeps a priority label the PR has, adds the missing ones in one call, creates a missing priority label, and never removes one', async () => {
           const fake = (labels, failCreate) => {
             const calls = [];

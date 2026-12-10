@@ -44,11 +44,24 @@ export const ghJson = async (args) => JSON.parse(await run('gh', args));
 export const me = async () => (await run('gh', ['api', 'user', '--jq', '.login'])).trim();
 export const ghToken = async () => (await run('gh', ['auth', 'token'])).trim();
 
+// A read that hit a GitHub 5xx (a timeout, a bad gateway) is tried once more after a pause, so one slow
+// reply doesn't cost a repo its poll. A write is never retried: a write that got a 5xx may have landed.
+export async function retry5xx(f, waitMs = 3000) {
+  try {
+    return await f();
+  } catch (e) {
+    if (!/\(HTTP 5\d\d\)/.test(e.message)) throw e;
+    await new Promise((r) => setTimeout(r, waitMs));
+    return f();
+  }
+}
+
 // Paginated REST list as one flat array.
-const rest = async (endpoint) => (await ghJson(['api', endpoint, '--paginate', '--slurp'])).flat();
+const rest = (endpoint) => retry5xx(async () => (await ghJson(['api', endpoint, '--paginate', '--slurp'])).flat());
 
 async function gql(query, variables = {}) {
-  const out = JSON.parse(await run('gh', ['api', 'graphql', '--input', '-'], { input: JSON.stringify({ query, variables }) }));
+  const call = () => run('gh', ['api', 'graphql', '--input', '-'], { input: JSON.stringify({ query, variables }) });
+  const out = JSON.parse(await (/^\s*mutation/.test(query) ? call() : retry5xx(call)));
   if (out.errors?.length) throw new Error(`graphql failed: ${out.errors.map((e) => e.message).join('; ')}`);
   return out.data;
 }
