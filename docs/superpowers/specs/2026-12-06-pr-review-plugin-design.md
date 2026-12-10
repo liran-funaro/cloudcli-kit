@@ -849,6 +849,10 @@ order, newest end first. Each row shows:
   with no Copy;
 - "Open session", plus "imported" or "Earlier session" where they apply.
 
+A blue dot before the title ("Needs you") marks a row whose `needsYou` is
+set: open, not a draft, at `pending-review`. `/badge` counts the same
+field, so the dots and the tab's badge always agree.
+
 The actions sit in a `<details>` **⋯** menu at the row's right ("Actions
 for #N"): Open session, Earlier session, the log, Apply from session,
 Publish, and Review now or Review anyway. One menu is open at a time; it

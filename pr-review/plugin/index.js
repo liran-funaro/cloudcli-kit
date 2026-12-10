@@ -57,6 +57,8 @@ const CSS = `
   .items .act:hover:not(:disabled) { background: var(--muted, rgba(127,127,127,.12)); border-color: transparent; }
   .row > .sub, .row > .summary, .row > pre { grid-column: 3 / -1; }
   @container (max-width: 560px) { .row > .sub, .row > .summary, .row > pre { grid-column: 2 / -1; } }
+  /* A PR the tab badge counts: an unread dot before its title, in Primer accent blue. */
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #4493f8; margin: 0 6px 1px 0; vertical-align: middle; }
   a.title { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; margin-right: 4px; }
   a.title:hover { text-decoration: underline; color: var(--primary, #2eaadc); }
   .head .pill { display: inline-block; vertical-align: 1px; margin: 1px 4px 1px 0; }
@@ -243,7 +245,9 @@ function build(root, host) {
   // The status detail, a result and any open panel go below it.
   function row(p) {
     const tr = el('div', { class: 'row' });
-    const line = el('div', { class: 'head' }, el('a', { class: 'title', href: p.prUrl, target: '_blank', rel: 'noopener', text: p.title }));
+    const line = el('div', { class: 'head' });
+    if (p.needsYou) line.append(el('span', { class: 'dot', role: 'img', title: 'Needs you: counted in the tab badge', 'aria-label': 'Needs you' }));
+    line.append(el('a', { class: 'title', href: p.prUrl, target: '_blank', rel: 'noopener', text: p.title }));
     const info = el('span', { class: 'info' }, el('span', { class: 'num', text: `#${p.number}` }),
       ` · ${ended(p) ? `${p.repo} · ` : ''}by ${p.author}`);
     if (p.lastRunAt) info.append(` · last run ${fmt(p.lastRunAt)}`);

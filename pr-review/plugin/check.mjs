@@ -499,7 +499,7 @@ if (domAt >= 0) {
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '', priority: 'P1', priorityWhy: 'a race' },
-      mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve', mergeState: 'DIRTY', publishable: true, mode: 'default',
+      mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve', mergeState: 'DIRTY', publishable: true, mode: 'default', needsYou: true,
         statusDetail: 'held: read-only review, press Publish' }),
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
@@ -603,6 +603,8 @@ if (domAt >= 0) {
   assert.equal(rowOf(7).querySelector('.title').getAttribute('href'), 'https://github.com/Chaguar/committer/pull/7', 'the title links to the PR');
   assert.equal(rowOf(7).querySelectorAll('.sub').length, 1, 'the status detail is a second line');
   assert.equal(rowOf(20).querySelectorAll('.sub').length, 0, 'only when there is one');
+  assert.deepEqual([...shadow.querySelectorAll('.dot')].map((d) => d.closest('.row').querySelector('.num').textContent), ['#30'], 'the dot marks what the badge counts, and only that');
+  assert.deepEqual([rowOf(30).querySelector('.head').firstChild.className, rowOf(30).querySelector('.dot').getAttribute('aria-label')], ['dot', 'Needs you'], 'before the title, with a label');
   for (const b of shadow.querySelectorAll('.act')) assert.ok(b.getAttribute('title') && b.getAttribute('title') === b.getAttribute('aria-label'), 'each action has a tooltip and a label');
   const earlier = shadow.querySelector('a[aria-label="Earlier session"]');
   assert.equal(earlier.getAttribute('href'), '/session/sess-0', 'Earlier session link');
@@ -1014,8 +1016,10 @@ for (const [name, fn] of tests) {
       };
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: null }), ['reviewed', false, false, 'pending-review', false], 'summary only: nothing submitted yet');
       assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 1 }, 'the tab badge counts it');
+      assert.equal((await S.handle(w.deps, 'GET', '/status')).prs[0].needsYou, true, 'and its row says so, for the dot');
       await see({ myPending: false, mySubmittedAt: null, draft: true });
       assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 0 }, 'but not a draft PR');
+      assert.equal((await S.handle(w.deps, 'GET', '/status')).prs[0].needsYou, false);
       assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'an open draft keeps it pending');
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, true, 'published-review', true], 'submitted, no draft open');
       assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 0 }, 'nor a published one');

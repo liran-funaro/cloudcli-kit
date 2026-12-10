@@ -978,7 +978,7 @@ export function statusJson(deps) {
       rankSoon: L.needsRank(e, now, SCALE_ID), // unranked, and a rank turn will ask for it
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''), // the PR summary, for the author
       brief: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'brief.md'), ''), // for Liran alone
-    })),
+    })).map((p) => ({ ...p, needsYou: p.status === 'pending-review' && !p.draft && !p.endedAt })), // what the tab badge counts
   };
 }
 
@@ -993,10 +993,8 @@ const waitingFor = (e) => {
 export async function handle(deps, method, target, body) {
   const url = new URL(target, 'http://x');
   if (method === 'GET' && url.pathname === '/status') return statusJson(deps);
-  // The host's tab badge (the kit's plugin-badge patch): open, non-draft PRs whose review waits for Liran to publish it.
-  if (method === 'GET' && url.pathname === '/badge') {
-    return { count: statusJson(deps).prs.filter((p) => p.status === 'pending-review' && !p.draft && !p.endedAt).length };
-  }
+  // The host's tab badge (the kit's plugin-badge patch): open, non-draft PRs whose review waits for Liran (`needsYou`).
+  if (method === 'GET' && url.pathname === '/badge') return { count: statusJson(deps).prs.filter((p) => p.needsYou).length };
   if (method === 'GET' && url.pathname === '/log') {
     const e = stateOf(deps).prs[url.searchParams.get('key')];
     return { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' };
