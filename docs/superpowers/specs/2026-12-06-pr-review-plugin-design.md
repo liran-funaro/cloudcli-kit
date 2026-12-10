@@ -501,8 +501,9 @@ a new session in a new worktree, and import never runs again for that repo.
    **A restart mid-run.** The plugin's process is killed when it is toggled,
    but the Agent API run goes on inside CloudCLI. Before each call the plugin
    writes `asked.json` (head, events, `seen`, time) to the record dir. On
-   start, a `running` entry gets `recoverFrom` (its `runStartedAt`). Its next
-   run reads the session's transcript (`jsonl_path` in CloudCLI's sessions
+   start, a `running` entry gets `recoverFrom` (its `runStartedAt`) and is
+   queued again (`needsRun` and `manual`, as Review now queues it, so the
+   hourly limit doesn't hold it; the tab shows `queued`). Its next run reads the session's transcript (`jsonl_path` in CloudCLI's sessions
    table, read-only; for a first run, whose session id never came back, the
    session created in its folder since it asked): the newest assistant text
    after `asked.json`'s time that holds a review block becomes the saved

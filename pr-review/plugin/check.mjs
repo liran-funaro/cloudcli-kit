@@ -107,7 +107,8 @@ const tests = [
   ['recover running on start', () => {
     const s = L.recoverOnStart({ repos: {}, prs: { k: { status: 'running', runStartedAt: 5 }, j: { status: 'slow', runStartedAt: 9, recoverFrom: 3 }, i: { status: 'done' } } });
     assert.equal(s.prs.k.status, 'waiting');
-    assert.equal(s.prs.k.statusDetail, 'interrupted by restart');
+    assert.deepEqual([s.prs.k.statusDetail, s.prs.k.needsRun, s.prs.k.manual], ['', true, 'restart'], 're-queued, past the hourly limit');
+    assert.equal(L.pickNext(Object.values(s.prs).map((e, i) => ({ key: 'x' + i, lastRunAt: 1e12, ...e })), 1e12 + 1, 60), 'x0', 'and runs next, though it ran a moment ago');
     assert.deepEqual([s.prs.k.recoverFrom, s.prs.j.recoverFrom, s.prs.i.recoverFrom], [5, 3, undefined], 'an earlier unsettled recovery is kept');
     assert.equal(s.prs.j.status, 'waiting');
     assert.equal(s.prs.i.status, 'done');

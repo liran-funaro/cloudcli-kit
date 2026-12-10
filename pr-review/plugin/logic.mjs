@@ -37,7 +37,7 @@ export function needsRun(entry, pr, events, opts) {
   return { needed: reasons.length > 0, reasons };
 }
 
-// `manual` ("Review now" in the tab) skips the hourly limit once. A reopened PR whose sessions and
+// `manual` ("Review now" in the tab, or 'restart' for a run a restart cut off) skips the hourly limit once. A reopened PR whose sessions and
 // worktree are not back yet (`ended`) waits for them.
 export function isEligible(entry, now, perPrMinMinutes) {
   if (!entry.needsRun || entry.ended || BUSY.includes(entry.status) || TERMINAL.includes(entry.status)) return false;
@@ -111,7 +111,9 @@ export function recoverOnStart(state) {
   const prs = {};
   for (const [k, e] of Object.entries(state.prs)) {
     prs[k] = BUSY.includes(e.status)
-      ? { ...e, status: 'waiting', statusDetail: 'interrupted by restart', recoverFrom: e.recoverFrom ?? e.runStartedAt } : e;
+      // Queued again past the hourly limit, as "Review now" queues it, but not as a fresh review (`manual: true`):
+      // its run picks up the answer it was waiting for.
+      ? { ...e, status: 'waiting', statusDetail: '', needsRun: true, manual: 'restart', recoverFrom: e.recoverFrom ?? e.runStartedAt } : e;
   }
   return { ...state, prs };
 }

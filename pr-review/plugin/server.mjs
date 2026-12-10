@@ -289,7 +289,7 @@ export async function runOne(key, deps) {
   const state = stateOf(deps);
   const e = state.prs[key];
   if (!e) return { status: 'unknown', statusDetail: `${key} is not a watched PR` };
-  const run = { ran: false, details: [], manual: !!e.manual };
+  const run = { ran: false, details: [], manual: e.manual === true }; // 'restart' only queues it
   delete e.manual; // "Review now" skips the hourly limit for this one run
   Object.assign(e, { status: 'running', statusDetail: '', runStartedAt: deps.now() });
   save(deps);
