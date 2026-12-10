@@ -883,6 +883,7 @@ for (const [name, fn] of tests) {
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
       applyPlan: async (a) => { log('applyPlan', a); return 'R1'; },
       publishReview: async (a) => { log('publishReview', a); return a.reviewId; },
+      labelPriority: async (repo, num, p) => { log('labelPriority', [num, p]); return { label: p, added: true }; },
       prMerged: async (repo, num) => { log('prMerged', num); return false; },
       archiveSession: async (a) => { log('archiveSession', [a.sessionId, a.archived]); log('order', 'archive'); return { status: 200 }; },
       moveSession: async (a) => { log('moveSession', [a.sessionId, a.folder]); log('order', 'move'); return { status: 200 }; },
@@ -2030,7 +2031,7 @@ for (const [name, fn] of tests) {
           assert.ok(!g.sent.some(([n, i]) => n === 'SubmitPullRequestReview' && i.event !== 'COMMENT'), 'never APPROVE or REQUEST_CHANGES');
           assert.deepEqual(g.sent.slice(-4).map(([n]) => n), ['UpdatePullRequestReviewComment', 'UpdatePullRequestReviewComment', 'UpdatePullRequestReviewComment', 'SubmitPullRequestReview'], 'the marks, then the submit');
           const e = w.pr1();
-          assert.deepEqual([e.status, e.statusDetail, e.published, e.publishedAt, e.publishedReviewId], ['reviewed', 'published', true, T, 'R']);
+          assert.deepEqual([e.status, e.statusDetail, e.published, e.publishedAt, e.publishedReviewId], ['reviewed', 'published, labelled P2', true, T, 'R']);
           assert.ok(!fs.existsSync(posted(w)), 'posted.json is reset: the draft is gone from GitHub');
           assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), '', 'and the summary, now the review body, is not posted again');
           const row = S.statusJson(w.deps).prs[0];
@@ -2064,7 +2065,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual(await publishRpc(w), { result: 'published' });
           assert.equal(g.submits.length, 1);
           assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`]);
-          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.pr1().published, w.pr1().publishedReviewId], ['reviewed', 'published', true, 'R']);
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.pr1().published, w.pr1().publishedReviewId], ['reviewed', 'published, labelled P2', true, 'R']);
           assert.ok(!fs.existsSync(posted(w)));
           assert.equal(w.calls.runAgent.length, 1, 'Publish never calls the agent');
         }],
@@ -2107,7 +2108,49 @@ for (const [name, fn] of tests) {
           assert.deepEqual(await publishRpc(w), { result: 'published' });
           assert.deepEqual(g.sent.slice(before).map(([n]) => n), ['SubmitPullRequestReview'], 'the marks are there already: only the submit');
           assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`], 'each marked once');
-          assert.deepEqual([w.pr1().status, w.pr1().published, w.pr1().statusDetail], ['reviewed', true, 'published']);
+          assert.deepEqual([w.pr1().status, w.pr1().published, w.pr1().statusDetail], ['reviewed', true, 'published, labelled P2']);
+        }],
+        ['publish: the first published review labels the PR with its priority; a failed label retries on the next publish, then never again', async () => {
+          const { w, g } = mk();
+          const draft = structuredClone(g.live);
+          const real = w.io.labelPriority;
+          w.io.labelPriority = async () => { throw new Error('gh: HTTP 403'); };
+          await quiet(() => S.runOne(K, w.deps));
+          assert.deepEqual([g.submits.length, w.pr1().published, w.pr1().priorityLabel, w.pr1().statusDetail],
+            [1, true, undefined, 'published, label failed: gh: HTTP 403'], 'the review stands without its label');
+          w.io.labelPriority = real;
+          g.live = structuredClone(draft);
+          assert.deepEqual(await publishRpc(w), { result: 'published' });
+          assert.deepEqual([w.calls.labelPriority, w.pr1().priorityLabel, w.pr1().statusDetail], [[[1, 'P2']], 'P2', 'published, labelled P2']);
+          g.live = structuredClone(draft);
+          assert.deepEqual(await publishRpc(w), { result: 'published' });
+          assert.deepEqual([w.calls.labelPriority.length, w.pr1().statusDetail], [1, 'published'], 'only the first');
+        }],
+        ['labelPriority: keeps a priority label the PR has, creates a missing label with its colour and description, and tolerates one that exists', async () => {
+          const fake = (labels, failCreate) => {
+            const calls = [];
+            const gh = async (args) => {
+              calls.push(args);
+              if (args[1] === 'repos/O/r/issues/7/labels') return JSON.stringify(labels);
+              if (args.includes('repos/O/r/labels') && failCreate) throw new Error(`gh api failed: ${failCreate}`);
+              return '{}';
+            };
+            return { calls, gh };
+          };
+          let f = fake(['bug', 'p1']);
+          assert.deepEqual(await realIo.labelPriority('O/r', 7, 'P3', f.gh), { label: 'p1', added: false });
+          assert.equal(f.calls.length, 1, 'no write when a priority label is there');
+          f = fake(['bug']);
+          assert.deepEqual(await realIo.labelPriority('O/r', 7, 'P0', f.gh), { label: 'P0', added: true });
+          assert.deepEqual(f.calls.slice(1), [
+            ['api', '-X', 'POST', 'repos/O/r/labels', '-f', 'name=P0', '-f', 'color=da3633', '-f', `description=${L.PRIORITY_LABELS.P0.description}`],
+            ['api', '-X', 'POST', 'repos/O/r/issues/7/labels', '-f', 'labels[]=P0']]);
+          f = fake([], '{"errors":[{"code":"already_exists"}]} (HTTP 422)');
+          assert.deepEqual(await realIo.labelPriority('O/r', 7, 'P2', f.gh), { label: 'P2', added: true }, 'the label exists: it is just added');
+          f = fake([], 'HTTP 403');
+          await assert.rejects(realIo.labelPriority('O/r', 7, 'P2', f.gh), /403/);
+          assert.equal(f.calls.length, 2, 'and nothing after a real failure');
+          for (const [p, d] of Object.entries(L.PRIORITY_LABELS)) assert.ok(d.description.length <= 100 && /^[0-9a-f]{6}$/.test(d.color), `${p} fits GitHub's limits`);
         }],
         ['publish: the secret scan covers the review body and the comments as they are now', async () => {
           const { w, g } = mk({ body: 'his note: cloudcli-key-123456' });

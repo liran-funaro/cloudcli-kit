@@ -22,7 +22,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { decisionOf, draftOpen } from './logic.mjs';
+import { decisionOf, draftOpen, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
 
 // Hide only the node:sqlite ExperimentalWarning.
 const emit = process.emitWarning;
@@ -246,6 +246,22 @@ export async function publishReview({ reviewId, marks, body, send = gql }) {
   const d = await send('mutation($input:SubmitPullRequestReviewInput!){submitPullRequestReview(input:$input){pullRequestReview{id}}}',
     { input: { pullRequestReviewId: reviewId, event: 'COMMENT', body } });
   return d?.submitPullRequestReview?.pullRequestReview?.id ?? reviewId;
+}
+
+// Gives the PR its priority label unless it has one (Liran's or anyone's choice stands), creating the label
+// in the repo when it is missing. Returns `{ label, added }`. `gh` runs a gh command (check.mjs passes a fake).
+export async function labelPriority(repo, number, priority, gh = (args) => run('gh', args)) {
+  const have = JSON.parse(await gh(['api', `repos/${repo}/issues/${number}/labels`, '--jq', '[.[].name]']));
+  const kept = have.find((n) => PRIORITIES.includes(n.toUpperCase()));
+  if (kept) return { label: kept, added: false };
+  const { color, description } = PRIORITY_LABELS[priority];
+  try {
+    await gh(['api', '-X', 'POST', `repos/${repo}/labels`, '-f', `name=${priority}`, '-f', `color=${color}`, '-f', `description=${description}`]);
+  } catch (err) {
+    if (!/already_exists/.test(err.message)) throw err;
+  }
+  await gh(['api', '-X', 'POST', `repos/${repo}/issues/${number}/labels`, '-f', `labels[]=${priority}`]);
+  return { label: priority, added: true };
 }
 
 // ---- git

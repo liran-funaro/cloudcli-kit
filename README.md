@@ -32,7 +32,7 @@ reason it went, is in [history.md](history.md).
 | Agent API sessions | API-key callers can archive, restore, move and remove a session; PR Reviews puts a merged or closed PR's sessions away | — |
 | [The Cost tab](#the-cost-tab) | what the proxy has billed, against the budget cycle | `CLOUDCLI_COST=0`, `--no-cost` |
 | [Reporting to Slack](#reporting-to-slack) | a finished run reported to your phone | `--no-slack` |
-| [PR Reviews](#pr-reviews) | pending reviews of other people's PRs, drafted overnight and never submitted | `--no-pr-review` |
+| [PR Reviews](#pr-reviews) | reviews of other people's PRs, published as comment reviews with the AI text marked | `--no-pr-review` |
 
 ## Why a launcher and not a plugin
 
@@ -996,12 +996,12 @@ The PR is untrusted input, so:
   the plugin writes anything there. The row's **Review anyway** overrules it after a confirmation
   that names the files: the PR is reviewed with its own Claude files, at the commit it was skipped
   at only. A new push is skipped again, and so is a worktree held behind by uncommitted changes.
-- **The plugin is the only writer to GitHub, and only to its own pending review.** The agent produces
+- **The plugin is the only writer to GitHub, and only to its own pending review and the PR's priority label.** The agent produces
   text; it is told never to touch GitHub, and the worktree denies it `gh` (the repos' own
   `pr-review` skills, which the prompt asks it to use, end by posting with `gh`). The plugin
   writes the draft's comments, then submits that review as a `COMMENT`, with the agent's text
-  marked (see [Publishing](#publishing)). It never approves, requests changes or posts anything
-  else.
+  marked (see [Publishing](#publishing)). On a PR's first published review it adds the priority
+  label, unless the PR has one. It never approves, requests changes or posts anything else.
 - **A secret scan before every write.** The API key and the `gh` token must not appear in the
   draft or either summary, nor in the review body and comments a publish posts, nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
   whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8
@@ -1055,6 +1055,12 @@ at once, as the next poll does. The next run starts a fresh draft: the prompt te
 earlier reviews may be published, that their comments are now in the discussion under your account
 with the 🤖 mark, not to repeat them, and that the PR summary covers only what is new since the last
 published review.
+
+The first published review also labels the PR with its priority: `P0` (red), `P1` (orange), `P2`
+(yellow) or `P3` (grey), the tab's pill colours, each with the scale's meaning as its description.
+The plugin creates a missing label in the repo. A PR that already has a priority label keeps it, so
+yours or anyone's choice stands, and the plugin never relabels a PR after that. A failed label leaves
+the review published (the detail says `label failed: …`), and the next publish tries again.
 
 ## Checks
 

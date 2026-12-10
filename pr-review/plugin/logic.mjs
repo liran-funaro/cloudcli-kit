@@ -263,6 +263,13 @@ const nonEmpty = (s) => typeof s === 'string' && s.trim() !== '';
 
 // How soon Liran should look at the PR, most urgent first.
 export const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+// The PR label each priority gets on its first published review: the tab's pill colours, the prompt's scale.
+export const PRIORITY_LABELS = {
+  P0: { color: 'da3633', description: 'Critical: fixes a security hole, data loss or an outage, unbreaks main, or unblocks waiting work' },
+  P1: { color: 'bd561d', description: 'High: core or critical-path work, or a change much depends on (protocol, storage, public API)' },
+  P2: { color: 'd29922', description: 'Normal: an ordinary feature, fix or improvement' },
+  P3: { color: '9198a1', description: 'Low: docs, tests only, tooling, cosmetics, or a refactor with no behaviour change' },
+};
 
 // The priority pair, in a review block or a rank turn's reply.
 export function priorityErrors(d) {

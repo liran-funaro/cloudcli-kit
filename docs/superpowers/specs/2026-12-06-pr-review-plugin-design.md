@@ -299,7 +299,9 @@ PR's files are the session's project files.
    writes only its own pending review, and submits that review as a
    `COMMENT` (never `APPROVE` or `REQUEST_CHANGES`), with every comment of
    the agent's marked and the body opening with the AI disclosure (see
-   Publishing). A hijacked agent can at worst publish bad text, marked as
+   Publishing). Its one other write is the PR's priority label, on the
+   first published review, chosen from four fixed labels and never over a
+   label the PR has. A hijacked agent can at worst publish bad text, marked as
    AI-generated, in a comment review that approves nothing; a read-only
    PR's review, the one whose author is untrusted, is never published
    without Liran's **Publish**.
@@ -709,6 +711,14 @@ AI-written message clearly marked as from a bot.
   one, so the status stays `published-review`.
 - **Existing drafts** are not published when this loads: only a run that
   writes, or Liran's Publish, publishes.
+- **The priority label.** After the first publish that succeeds, the
+  plugin labels the PR with `e.priority` (`io.labelPriority`): a PR that
+  has any `P0`–`P3` label keeps it (the plugin never relabels); a missing
+  label is created in the repo from `PRIORITY_LABELS` (logic.mjs: the
+  tab's pill colours, descriptions from the scale), and `already_exists`
+  is ignored. The entry records `priorityLabel`, and no later publish
+  labels again. A failed label leaves the review published, says `label
+  failed: …` in the detail, and the next publish retries.
 
 
 > Builder: verify what happens to an existing pending comment after the PR

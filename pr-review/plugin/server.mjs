@@ -735,7 +735,21 @@ async function publish(e, deps, p, secrets) {
   }
   fs.rmSync(path.join(dir, 'posted.json'), { force: true });
   fs.writeFileSync(path.join(dir, 'summary.md'), '');
-  return { fields: { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId } };
+  const fields = { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId };
+  // The first published review labels the PR with its priority. A failure leaves the review published,
+  // and the next publish tries again.
+  let note = 'published';
+  if (!e.priorityLabel && L.PRIORITIES.includes(e.priority)) {
+    try {
+      const r = await deps.io.labelPriority(e.repo, e.number, e.priority);
+      fields.priorityLabel = r.label;
+      note += r.added ? `, labelled ${r.label}` : `, kept its label ${r.label}`;
+    } catch (err) {
+      console.error(`pr-review: ${e.key}: label failed: ${err.message}`);
+      note += `, label failed: ${err.message}`.slice(0, 300);
+    }
+  }
+  return { fields, note };
 }
 
 // After a run that wrote the draft. A read-only run is always held for Liran's Publish, and so is every
@@ -754,7 +768,7 @@ async function publishAfterRun(e, cfg, deps, me, secrets, run) {
     return {};
   }
   const r = await publish(e, deps, p, secrets);
-  run.details.push(r.error ?? 'published');
+  run.details.push(r.error ?? r.note);
   return r.fields ?? {};
 }
 
@@ -917,7 +931,7 @@ async function publishNow(deps, key) {
   } catch (err) {
     r = { error: `publish failed: ${err.message}`.slice(0, 500) };
   }
-  Object.assign(e, before, r.fields ?? {}, r.fields ? { statusDetail: 'published' } : /^publish failed/.test(r.error) ? { statusDetail: r.error } : {});
+  Object.assign(e, before, r.fields ?? {}, r.fields ? { statusDetail: r.note } : /^publish failed/.test(r.error) ? { statusDetail: r.error } : {});
   e.updatedAt = deps.now();
   save(deps);
   startNext(deps); // a run held back while this one published
