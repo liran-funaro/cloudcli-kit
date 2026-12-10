@@ -984,6 +984,10 @@ elif len(RECENCY.findall(s)) == 1:
         '_out.push({sessionId:_id,provider:_l._x.__provider||_l._x.provider||"claude",'
         # Named after its own checkout, as the feed names it (patch 23).
         'projectId:_l._p.projectId,projectDisplayName:(_l._p.displayName||"")+(_l._x.worktree||""),'
+        # What the Reviews tab (31) sorts it by. Not always the folder itself (a
+        # label that is not a suffix of the repository's name is the whole base
+        # name), but it always ends as the folder does, which is all (31) reads.
+        'kitFolder:String(_l._p.path||"")+(_l._x.worktree||""),'
         'sessionTitle:(_l._x.summary||"").trim()||_id,lastActivity:_l._x.lastActivity});'
         'const _t=_r=>Date.parse(_r.lastActivity||"")||0;'
         '_out.sort((_a,_b)=>_t(_b)-_t(_a));'
@@ -1519,6 +1523,83 @@ elif counts == (1, 1, 1):
         applied.append('plugin badge')
 else:
     missing.append('plugin badge (%s matches)' % '/'.join(str(c) for c in counts))
+
+# (31) PR review sessions get a tab of their own, Reviews, right after
+# Conversations -- the browser half of patch 31. The PR Reviews plugin runs one
+# session per PR, so upstream's Conversations tab, which lists every session,
+# was half reviews. A review session is one whose folder ends `.pr-review.<N>`,
+# the worktree the plugin makes for it; kitIsReviewFolder below is the one place
+# the browser says so (the server's twin is in patch 31). The Reviews tab IS the
+# Conversations tab -- the same list, rows, click, rename and archive -- fed the
+# other half: the feed fetch and the search name the tab's `kind`, and the
+# server pages and searches that set alone, so a page is never short. The list
+# also drops any row of the other kind, which is what keeps a live update (19)
+# in its own tab and hides the old tab's rows while the new tab's page loads.
+# A row with no folder (a server without patch 31) counts as a conversation.
+# Pinned sessions stay in Conversations' pinned section, and a pinned review is
+# listed in Reviews too, which has no pinned section of its own. Projects,
+# Running and Archived are untouched. The icon is lucide's git-compare, the
+# bundle's nearest to a pull request. No upstream issue: the split is this
+# deployment's, so it stays a kit patch.
+KIT_REVIEWS = r"""function kitIsReviewFolder(folder){/*_kitReviewsTab*/
+return /\.pr-review\.\d+$/.test(folder||"")}
+function kitConversationsOfTab(rows,mode){const want=mode==="reviews",out=rows.filter(r=>kitIsReviewFolder(r.kitFolder)===want);
+return out.length===rows.length?rows:out}
+"""
+RV = {  # label: pattern, each of which has to match exactly once
+    'tabs': r'\{mode:"conversations",label:([\w$]+)\("search\.modeConversations"\),icon:[\w$]+,showLabel:!0\}',
+    'icon': r'[,;]([\w$]+)=[\w$]+\("git-compare",',
+    'switcher': r'function ([\w$]+)\(\{searchMode:[\w$]+,onSearchModeChange:',
+    'fetch on open': r'([\w$]+)!=="conversations"\|\|([\w$]+)\.length>=2\|\|([\w$]+)\(\)\},\[\2,\3,\1\]\)',
+    'fetch': r'([\w$]+)=([\w$]+)\.useCallback\(async\(([\w$]+),[\w$]+\)=>\{[^{}]{0,160}?try\{const [\w$]+=await [\w$]+\.recentConversations\(\{limit:40,offset:\3\}\)',
+    'api feed': r'recentConversations:\(\{limit:([\w$]+)=40,offset:([\w$]+)=0\}=\{\}\)=>([\w$]+)\(`/api/providers/sessions/recent\$\{([\w$]+)\(\{limit:\1,offset:\2\}\)\}`\)',
+    'api search': r'searchConversationsUrl:\(([\w$]+),([\w$]+)=50\)=>`/api/providers/search/sessions\$\{([\w$]+)\(\{q:\1,limit:\2,',
+    'list': r':([\w$]+)==="conversations"\?([\w$]+)\.jsx\(([\w$]+),\{excludePinned:!([\w$]+)\.trim\(\),conversations:([\w$]+),',
+    'list search': r'([\w$]+)=([\w$]+)==="conversations"&&([\w$]+)\.trim\(\)\.length>=2,',
+    'placeholder': r'([\w$]+)=([\w$]+)==="conversations"\?([\w$]+)\("search\.conversationsPlaceholder"\):',
+}
+found = {k: len(re.findall(p, s)) for k, p in RV.items()}
+mode = re.search(RV['fetch on open'], s).group(1) if found['fetch on open'] == 1 else None
+fetch = re.search(RV['fetch'], s).group(1) if found['fetch'] == 1 else None
+# The sites inside the sidebar's controller, which need its mode variable.
+if mode and fetch:
+    RV['fetch deps'] = r'\},\[\]\),([\w$]+)=[\w$]+\.useCallback\(\(\)=>\{%s\(0,!1\)\},\[%s\]\)' % (re.escape(fetch), re.escape(fetch))
+    RV['search'] = (r'if\(%s!=="conversations"(\|\|([\w$]+)\.length<2\)\{.{0,200}?const [\w$]+=[\w$]+\.searchConversationsUrl\(\2)\)'
+                    % re.escape(mode))
+    RV['refresh'] = r'%s==="conversations"\?%s\(0,!1\):Promise\.resolve\(\)' % (re.escape(mode), re.escape(fetch))
+    for k in ('fetch deps', 'search', 'refresh'):
+        found[k] = len(re.findall(RV[k], s))
+if '/*_kitReviewsTab*/' in s:
+    missing.append('reviews tab (already in place)')
+elif '_kitByRecency' not in s:
+    missing.append('reviews tab (needs conversations by recency, which did not apply)')
+elif set(found.values()) != {1}:
+    missing.append('reviews tab (%s)' % ', '.join('%s: %d' % kv for kv in found.items() if kv[1] != 1))
+else:
+    kind = '%s==="reviews"?"reviews":"conversations"' % mode
+    icon = re.search(RV['icon'], s).group(1)
+    sub = lambda k, fn: re.sub(RV[k], fn, s, count=1)
+    s = sub('tabs', lambda m: m.group(0) + ',{mode:"reviews",label:%s("search.modeReviews","Reviews"),icon:%s,showLabel:!0}'
+            % (m.group(1), icon))
+    s = sub('fetch on open', lambda m: m.group(0).replace('%s!=="conversations"' % mode,
+                                                         '%s!=="conversations"&&%s!=="reviews"' % (mode, mode), 1))
+    s = sub('fetch', lambda m: m.group(0)[:-len('})')] + ',kind:%s})' % kind)
+    s = sub('fetch deps', lambda m: '},[%s])' % mode + m.group(0)[len('},[])'):])
+    s = sub('api feed', lambda m: 'recentConversations:({limit:%s=40,offset:%s=0,kind:_kitKind}={})=>%s(`/api/providers/sessions/recent${%s({limit:%s,offset:%s,kind:_kitKind})}`)'
+            % (m.group(1), m.group(2), m.group(3), m.group(4), m.group(1), m.group(2)))
+    s = sub('api search', lambda m: 'searchConversationsUrl:(%s,%s=50,_kitKind)=>`/api/providers/search/sessions${%s({q:%s,limit:%s,kind:_kitKind,'
+            % (m.group(1), m.group(2), m.group(3), m.group(1), m.group(2)))
+    s = sub('search', lambda m: 'if(%s!=="conversations"&&%s!=="reviews"%s,void 0,%s)' % (mode, mode, m.group(1), kind))
+    s = sub('refresh', lambda m: '%s==="conversations"||%s==="reviews"?%s(0,!1):Promise.resolve()' % (mode, mode, fetch))
+    s = sub('list', lambda m: ':%s==="conversations"||%s==="reviews"?%s.jsx(%s,{excludePinned:%s!=="reviews"&&!%s.trim(),conversations:kitConversationsOfTab(%s,%s),'
+            % (m.group(1), m.group(1), m.group(2), m.group(3), m.group(1), m.group(4), m.group(5), m.group(1)))
+    s = sub('list search', lambda m: '%s=(%s==="conversations"||%s==="reviews")&&%s.trim().length>=2,'
+            % (m.group(1), m.group(2), m.group(2), m.group(3)))
+    s = sub('placeholder', lambda m: '%s=%s==="reviews"?%s("search.reviewsPlaceholder","Search reviews..."):%s==="conversations"?%s("search.conversationsPlaceholder"):'
+            % (m.group(1), m.group(2), m.group(3), m.group(2), m.group(3)))
+    switcher = re.search(RV['switcher'], s).group(1)
+    s = s.replace('function %s({searchMode:' % switcher, KIT_REVIEWS + 'function %s({searchMode:' % switcher, 1)
+    applied.append('reviews tab')
 
 open(out, 'w').write(s)
 for m in missing:
@@ -4736,6 +4817,117 @@ PRGPY
     mv "$PRG.prepatch" "$PRG"
     echo "WARNING: plugin-registry.service.js NOT patched -- an anchor moved; no plugin tab shows a badge" >&2
   fi
+fi
+
+# --- patch 31: PR review sessions, a feed and a search of their own ------------
+# The sidebar's Reviews tab (patch 2 (31)) lists the PR review sessions and
+# Conversations the rest. Upstream's conversations feed is paged in SQL and its
+# search reads every session, so a split made in the browser would leave a page
+# short by however many reviews it held, and search both sets from both tabs.
+# Both routes now take `kind=reviews|conversations`: the feed pages that set
+# alone and the search reads only it. No kind, or another value, is upstream's
+# whole list (the other caller of the search, and an older browser). Each feed
+# row carries its session folder as `kitFolder`, which the browser sorts on.
+# The rule -- the folder ends `.pr-review.<N>`, the worktree the PR Reviews
+# plugin makes for each PR -- is kitIsReviewFolder in the search service, the
+# one place the server says it. sessions.service.js is restored from its
+# original by patch 23 above, so only the other two files keep a .kitorig here.
+# Upstream has no notion of a review session (no issue filed): this stays a kit
+# patch for as long as the plugin does.
+SCS="$PKG/dist-server/server/modules/providers/services/session-conversations-search.service.js"
+PRT="$PKG/dist-server/server/modules/providers/provider.routes.js"
+if [[ -f $SCS && -f $PRT && -f $SSV ]]; then
+  for f in "$SCS" "$PRT"; do
+    if ! grep -q KIT "$f"; then
+      cp "$f" "$f.kitorig"
+    elif [[ -f $f.kitorig ]]; then
+      cp "$f.kitorig" "$f"
+    fi
+  done
+  TD31="$(mktemp -d)"
+  cp "$SCS" "$TD31/scs"; cp "$PRT" "$TD31/prt"; cp "$SSV" "$TD31/ssv"
+  if python3 - "$SCS" "$PRT" "$SSV" <<'RVPY'
+import sys
+
+scs_path, prt_path, ssv_path = sys.argv[1:4]
+scs, prt, ssv = (open(p).read() for p in (scs_path, prt_path, ssv_path))
+if 'KIT: a PR review session' in scs:
+    print('reviews feed: already in place')
+    sys.exit(0)
+
+def put(text, old, new, label):
+    assert text.count(old) == 1, '%s (%d anchors)' % (label, text.count(old))
+    return text.replace(old, new, 1)
+
+# The rule, once, and the split both routes use.
+scs = put(scs, "import { projectsDb, sessionsDb } from '../../../modules/database/index.js';\n",
+          "import { projectsDb, sessionsDb } from '../../../modules/database/index.js';\n"
+          "// KIT: a PR review session is listed in the sidebar's Reviews tab, not in\n"
+          "// Conversations (patch 31). The PR Reviews plugin runs each PR's session in a\n"
+          "// worktree named `<clone>.pr-review.<N>`, so the session's folder says which it is.\n"
+          "const KIT_REVIEW_FOLDER = /\\.pr-review\\.\\d+$/;\n"
+          "export function kitIsReviewFolder(folder) {\n"
+          "    return KIT_REVIEW_FOLDER.test(folder ?? '');\n"
+          "}\n"
+          "/** One tab's sessions: kind 'reviews' or 'conversations'; anything else is all of them. */\n"
+          "export function kitSessionsOfKind(sessions, kind) {\n"
+          "    if (kind !== 'reviews' && kind !== 'conversations') {\n"
+          "        return sessions;\n"
+          "    }\n"
+          "    return sessions.filter((session) => kitIsReviewFolder(session.project_path) === (kind === 'reviews'));\n"
+          "}\n"
+          "// KIT: end of the review split.\n", 'search import')
+scs = put(scs, "signal = null, onTitleResults = null) {\n",
+          "signal = null, onTitleResults = null, kind = null) {\n", 'search signature')
+scs = put(scs, "    const activeSessions = sessionsDb.getAllSessions();\n",
+          "    // KIT: the tab's own sessions, titles and transcripts alike (patch 31).\n"
+          "    const activeSessions = kitSessionsOfKind(sessionsDb.getAllSessions(), kind);\n", 'search sessions')
+scs = put(scs, "input.onTitleResults ?? null);\n",
+          "input.onTitleResults ?? null, input.kind ?? null);\n", 'search service')
+
+KIND = "typeof req.query.kind === 'string' ? req.query.kind : null"
+prt = put(prt, "    const page = sessionsService.listRecentSessions(limit, offset);\n",
+          "    // KIT: one sidebar tab's conversations, reviews or the rest (patch 31).\n"
+          "    const page = sessionsService.listRecentSessions(limit, offset, %s);\n" % KIND, 'feed route')
+prt = put(prt, "        await sessionConversationsSearchService.search({\n            query,\n            limit,\n",
+          "        await sessionConversationsSearchService.search({\n            query,\n            limit,\n"
+          "            // KIT: the tab's own sessions (patch 31).\n"
+          "            kind: %s,\n" % KIND, 'search route')
+
+ssv = ("// KIT: the review split for the conversations feed (patch 31).\n"
+       "import { kitSessionsOfKind } from './session-conversations-search.service.js';\n") + ssv
+ssv = put(ssv, "    listRecentSessions(limit, offset) {\n"
+               "        const page = sessionsDb.getRecentSessionsPage(limit, offset);\n",
+          "    listRecentSessions(limit, offset, kind = null) {\n"
+          "        // KIT: one tab's set, paged after the split so a page is never short (patch 31).\n"
+          "        // ponytail: reads every visible row for each page; a SQL filter if the feed reaches thousands.\n"
+          "        const kitRows = kind ? kitSessionsOfKind(sessionsDb.getRecentSessionsPage(-1, 0).sessions, kind) : null;\n"
+          "        const page = kitRows\n"
+          "            ? { sessions: kitRows.slice(offset, offset + limit), total: kitRows.length }\n"
+          "            : sessionsDb.getRecentSessionsPage(limit, offset);\n", 'feed page')
+ssv = put(ssv, "                lastActivity: session.updated_at ?? session.created_at ?? null,\n"
+               "            };\n        });\n        return {\n            conversations,\n",
+          "                lastActivity: session.updated_at ?? session.created_at ?? null,\n"
+          "                // KIT: the session's folder, which tells the browser which tab it is in.\n"
+          "                kitFolder: projectPath,\n"
+          "            };\n        });\n        return {\n            conversations,\n", 'feed row')
+
+for p, text in ((scs_path, scs), (prt_path, prt), (ssv_path, ssv)):
+    open(p, 'w').write(text)
+print('reviews feed: applied')
+RVPY
+  then
+    if node --check "$SCS" >/dev/null 2>&1 && node --check "$PRT" >/dev/null 2>&1 && node --check "$SSV" >/dev/null 2>&1; then
+      :
+    else
+      cp "$TD31/scs" "$SCS"; cp "$TD31/prt" "$PRT"; cp "$TD31/ssv" "$SSV"
+      echo "WARNING: the reviews feed patch broke syntax, reverted" >&2
+    fi
+  else
+    cp "$TD31/scs" "$SCS"; cp "$TD31/prt" "$PRT"; cp "$TD31/ssv" "$SSV"
+    echo "WARNING: the reviews feed NOT patched -- an anchor moved (error above); Conversations still lists the review sessions" >&2
+  fi
+  rm -rf "$TD31"
 fi
 
 # --- anchor self-check ------------------------------------------------------

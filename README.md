@@ -25,6 +25,7 @@ reason it went, is in [history.md](history.md).
 | [Worktrees](#worktrees) | every checkout folded under its repository, badged, with a picker for new sessions | `CLOUDCLI_WORKTREES=0` |
 | [Sessions](#sessions) | the right project, the CLI's own title, resumed where they live, never twice at once | `CLOUDCLI_SESSION_CWD=0`, `CLOUDCLI_TERMINAL_GUARD=0` |
 | [Conversations in recency order](#conversations-in-recency-order) | the Conversations tab stays current without a reload | `CLOUDCLI_FRONTEND=0` |
+| [The Reviews tab](#the-reviews-tab) | PR review sessions in a sidebar tab of their own, out of Conversations | `CLOUDCLI_FRONTEND=0` |
 | [A time on every reply](#a-time-on-every-reply) | a time on every reply, with the date when it is not today's | `CLOUDCLI_FRONTEND=0` |
 | [Autonomous sessions](#autonomous-sessions) | a session that keeps working while you are away, and survives a server restart | `CLOUDCLI_AUTONOMY=0` |
 | Agent API auto mode | API-key callers can ask for permissionMode "auto" | — |
@@ -223,11 +224,11 @@ agrees, and an edit whose names do not resolve is skipped and reported.
 **The run says what it did.** On 1.37.12:
 
 ```
-frontend: 23/24 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
+frontend: 24/25 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
   steer menu keys, cli commands, cost chip, wait rows, worktree badge, autonomy chip, autonomy
   chip, conversations, conversations by recency, conversation click, session checkout, header
   sync, reply times, worktree picker, worktree picker refresh, clickable paths, token chip dash,
-  bash diffs (upstream draws them), session tab, plugin badge
+  bash diffs (upstream draws them), session tab, plugin badge, reviews tab
   MISSING: compaction rows (upstream draws compaction now; the kit rows would double it)
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
@@ -239,6 +240,7 @@ session cwd: applied / session titles: applied / autonomy: applied / autonomy ro
 agent api auto: applied
 agent api sessions: applied
 plugin badge: applied
+reviews feed: applied
 anchors: 5/5 ok
 ```
 
@@ -673,6 +675,37 @@ updates the projects list already receives, adds new sessions, and sorts newest 
 session the projects list happens to carry is not added, and when nothing moved the list does not
 re-render.
 
+## The Reviews tab
+
+The PR Reviews plugin runs one session per PR, and upstream's Conversations tab lists every
+session, so about half of it was reviews. A **Reviews** tab now sits right after Conversations,
+with the git-compare icon. It lists the review sessions, newest first, with the same rows, click,
+rename and archive as Conversations, and Conversations lists everything else. A review session is
+one whose folder ends `.pr-review.<N>`, the worktree the plugin makes for each PR. The rule is
+`/\.pr-review\.\d+$/`, once in the browser and once in the server. It reads the session's own
+folder, so a review session folded under its repository (see [Worktrees](#worktrees)) still counts.
+
+- **Paged and searched on the server.** The feed and the search take `kind=reviews|conversations`.
+  The feed pages that set alone, so a page of either tab is full. The search reads only that set,
+  for titles and transcripts alike. With no `kind`, both routes return everything, as upstream
+  does.
+- **Live updates stay in their own tab.** Each feed row carries its session folder. The live
+  update ([Conversations in recency order](#conversations-in-recency-order)) derives the folder
+  for a session it adds, and each tab drops rows of the other kind. A review never pops into
+  Conversations, and a conversation never pops into Reviews.
+- **Unchanged.** Projects still lists review sessions under their repository, badged
+  `.pr-review.<N>`. Running and Archived are as upstream has them. A merged or closed PR's
+  session is archived, so it shows only in Archived. Pinned sessions stay in Conversations'
+  pinned section, and a pinned review is also listed in Reviews, which has no pinned section.
+- **On a narrow sidebar**, five tabs don't fit. Running and Archived move into the tab strip's own
+  "…" menu, and the Conversations label is cut short.
+
+It is patch 2 (31) in the browser and patch 31 in the server (the search service, the sessions
+service and the providers routes). The browser half is live on a reload, and the server half on
+the next server start. Until then, Conversations still lists the reviews, and Reviews shows only a
+review that becomes the newest session after the reload. `node launcher/reviews-tab-check.mjs <package dir>` checks both
+halves.
+
 ## A time on every reply
 
 Upstream shows a message's time only when it is not grouped with the row before it, so a reply
@@ -797,7 +830,7 @@ makes a worktree at the PR head, opens a CloudCLI session in it, and has the age
 The plugin then puts that draft's comments on GitHub as a **pending** review, visible only to you.
 It never submits one. Open the session from the tab to talk to the agent, edit the draft in GitHub
 as you like, and submit it yourself. Your edits are kept: the plugin tells yours from the agent's and
-merges on the next run.
+merges on the next run. The review sessions are listed in the sidebar's [Reviews tab](#the-reviews-tab), not in Conversations.
 
 The review summary stays out of GitHub. GitHub won't set the body of a pending review that has none,
 and drops an API-set body on submit (community discussions #188646, #213043, #213044), so the
@@ -981,6 +1014,7 @@ After an upgrade, run them all.
 | session tab | `node launcher/session-tab-check.mjs <ide-*.js>` |
 | Conversations recency | `node launcher/conversations-recency-check.mjs <ide-*.js>` |
 | plugin tab badge | `node launcher/plugin-badge-check.mjs <package dir>` |
+| Reviews tab | `node launcher/reviews-tab-check.mjs <package dir>` |
 | `~/` reads | `node launcher/file-read-check.mjs <package dir>` |
 | header follows updates | `node launcher/header-sync-check.mjs <package dir>` |
 | message into a held run | `node launcher/held-resume-check.mjs <package dir>` |
