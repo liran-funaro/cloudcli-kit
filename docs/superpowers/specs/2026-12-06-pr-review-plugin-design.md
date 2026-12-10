@@ -114,8 +114,15 @@ keep working in it.
   edit a review with a missing body"), and a body set through the API isn't
   shown in the "Finish your review" box and is erased on submit (GitHub
   community discussions #188646, #213043, #213044). So the plugin never writes
-  the review body (Liran's call, option B): the agent's summary stays in the
-  plugin's record, and the tab offers it for Liran to paste when he submits.
+  the review body (Liran's call, option B): the agent's summaries stay in the
+  plugin's record, and the tab offers the PR summary for Liran to paste when he
+  submits.
+- **A review thread can be on a whole file.** `AddPullRequestReviewThreadInput`
+  has `subjectType` (`PullRequestReviewThreadSubjectType`: `LINE` or `FILE`),
+  and `line` is "required for line-level threads". A `FILE` comment reads back
+  with `line`, `originalLine` and `startLine` null and `subjectType: FILE`; its
+  thread says `subjectType: FILE`, `line: 1` and `diffSide: RIGHT` (checked by
+  introspection and on public repos' file-level threads).
 - **Who writes the PRs.** Each PR's `author_association` says who wrote it.
   Today 17 open PRs are by `MEMBER`s and 2 by `FIRST_TIME_CONTRIBUTOR`s.
 - **Existing sessions.** CloudCLI's database at `~/.cloudcli/auth.db`
@@ -214,8 +221,11 @@ is missing, the tab says how to fix it and nothing runs.
     the agent's.
   - `your-comments.log.md`: the log of every change the agent made to one of
     Liran's comments (below). The tab's `/log` reads it from here.
-  - `summary.md`: the agent's summary from the last run (its `body`),
-    replaced each run. `/status` carries it to the tab.
+  - `summary.md`: the PR summary from the last run (its `body`, for the
+    author; empty when the author needs none), replaced each run.
+  - `brief.md`: the brief from the last run (its `brief`, for Liran alone),
+    replaced each run. A block without `brief` keeps the previous one.
+    `/status` carries both to the tab, as `summary` and `brief`.
   - `backup/`: the live draft as it was just before each write, named by
     timestamp.
 - **`.claude/settings.local.json` in each worktree,** written by the plugin
@@ -423,7 +433,8 @@ a new session in a new worktree, and import never runs again for that repo.
      after `lastEventAt` are marked **new**.
    - `pending-review.json`: the current pending draft, read fresh from GitHub,
      with the review body (Liran's: shown for information, never changed) and
-     each comment's id, path, line, side, start line, body and thread id. Each comment is tagged with its origin by
+     each comment's id, path, line, side, start line, subject type (`LINE`,
+     or `FILE` on a whole file, with no line), body and thread id. Each comment is tagged with its origin by
      comparing against `posted.json`:
      - `agent`: unchanged since the plugin posted it;
      - `liran-edited`: the plugin posted it and he changed the body;
@@ -443,9 +454,13 @@ a new session in a new worktree, and import never runs again for that repo.
    - First run in an imported session: a message that says the plugin now
      maintains this PR's draft, followed by the same review prompt.
    - Later runs: a short update message that names what changed (new commits,
-     new comments) and says to merge with `pending-review.json`, to keep the
-     `pr-review` skill's format and the summary's sections, and to invoke the
-     skills again if they are no longer in context. The reasons
+     new comments) and says to merge with `pending-review.json`, that every
+     finding is a comment, to include both `brief` and `body` (`""` when it
+     would change nothing the author does), to keep the `pr-review` skill's
+     format, and to invoke the skills again if they are no longer in context.
+     A session briefed with an older prompt (its `promptId` differs) gets the
+     whole new prompt instead, which says a point an earlier run put only in
+     its summary becomes a comment now. The reasons
      are worked out against what the agent last answered about
      (`answeredSha`, `answeredEventAt`), and include "Liran asked for a fresh
      review" for a "Review now", "the last answer contained a secret (value of
@@ -484,11 +499,13 @@ a new session in a new worktree, and import never runs again for that repo.
    `json` block describing the **whole desired draft**:
    ```json
    {"priority": "P1", "priorityWhy": "...",
+    "brief": "...",
     "body": "...",
     "comments": [
       {"id": "<existing comment id>", "body": "...", "reason": "..."},
       {"path": "...", "line": 42, "side": "RIGHT",
        "start_line": 40, "start_side": "RIGHT", "body": "..."},
+      {"path": "...", "body": "..."},
       {"replyTo": "<thread id from discussion.md>", "body": "..."}
     ],
     "removed": [{"id": "<one of Liran's comment ids>", "reason": "..."}]}
@@ -500,15 +517,37 @@ a new session in a new worktree, and import never runs again for that repo.
      kept only if `start_line < line` and both lines anchor on the same side
      in the same diff hunk; otherwise the range is dropped and it becomes a
      one-line comment on `line` (not an error).
+   - An entry with a `path` and no `line` is a new file-level thread
+     (`addPullRequestReviewThread` with `subjectType: FILE` and no line or
+     side): where a general point goes, at the top of the most relevant file.
+   - The `path` of a new thread must be a file in `diff.patch` (one with a
+     hunk); any other is a validation error, so the retry asks the agent to
+     move it to the most relevant file in the diff.
    - An entry with `replyTo` is a new pending reply.
    - **An `agent` comment left out of the list is deleted.**
    - **A `liran-*` comment is deleted only if `removed` lists it with a
      reason.** If one is left out without that, it is kept unchanged. That's
      the safe default.
-   - `body` is the summary: the text Liran pastes into "Finish your review"
-     when he submits, written as his submit text. It is saved as
-     `summary.md` in the record dir, never written to GitHub, and replaced on
-     each run.
+   - **Every finding is a comment**, ponytail-review, development, tests and
+     general points included: nothing meaningful lives only in a summary.
+   - `brief` (required) is the summary for Liran alone, in the `pr-review`
+     skill's format, as `### What it does` (what and why), `### How it is
+     built` (and where to start reading), `### Look closely at` (what to
+     check when he reviews it himself) and `### What I checked` (against the
+     `development` and `tests` skills, the exact commands and their results,
+     or that the run was read-only). It may sum up the findings, but each one
+     is also a comment. Saved as `brief.md`.
+   - `body` is the PR summary, for the author: the text Liran pastes into
+     "Finish your review" when he submits. It is concise, holds only what the
+     author can act on (what to change, or a decision to make), with no praise
+     padding, no restating the comments and no process notes, and is `""`
+     when it would change nothing the author does. Saved as `summary.md`;
+     an empty one is stored empty.
+   - Neither summary is ever written to GitHub, and each run replaces both.
+     A block given earlier (a saved `answer.json`, a recovered one, or one
+     Apply from session finds) may lack `brief`, as it may lack the
+     priority; then the previous `brief.md` stays, as a block without `body`
+     keeps `summary.md`.
    - `priority` (required) is how important the PR is, from its content and
      what depends on it, never from the review's state: `P0` critical (fixes
      a security hole, data loss or an outage, unbreaks `main` or a release,
@@ -530,9 +569,11 @@ a new session in a new worktree, and import never runs again for that repo.
    the live draft, thread ids in the discussion, positions must anchor on the
    current diff, and every required `reason` must be present. Once per run,
    the plugin may resume the session with "your reply had no valid review
-   block; reply with only the block", and then it gives up. Positions that
-   don't anchor are not a failure: those comments move into the summary under
-   "Comments on lines no longer in the diff", with path:line.
+   block; reply with only the block", and then it gives up. A line that
+   doesn't anchor, on a file that is in the diff, is not a failure: the
+   comment becomes a file-level thread on that file, its body starting
+   `(line N)` (`(lines S-N)` for a range, `(old line N)` on the `LEFT` side).
+   Nothing is moved into a summary.
 
    **The skill check.** After a valid block, the plugin reads the session's
    transcript (`jsonl_path`, read-only) for the `requiredSkills` the agent
@@ -557,9 +598,10 @@ a new session in a new worktree, and import never runs again for that repo.
       answer to his new draft when it still fits (re-validating against it
       is the merge), and resumes the session otherwise. If it changes again,
       mark `failed: draft changed during run`.
-   2. The secret scan (Safety rule 4) over the comments and the summary
-      (Liran will paste it) has run before the answer was saved. Save the
-      live draft to `backup/` and the summary to `summary.md`.
+   2. The secret scan (Safety rule 4) over the comments and both summaries
+      (Liran will paste one) has run before the answer was saved. Save the
+      live draft to `backup/`, the PR summary to `summary.md` and the brief
+      to `brief.md`.
    3. If there is no pending review and there are new threads or replies,
       create one with `addPullRequestReview` (no `event`, no body), using the
       head commit. Then, additive first and destructive last: add the new
@@ -646,10 +688,11 @@ with `promptFile`. It must:
   `context/PR_<N>_REVIEW.md` (not in a read-only run).
 - Ask for the `pr-review` skill's comment format (labels, ✅/⚠️/❌ with
   **Why:** and **Recommendation:**, `suggestion` blocks, `<details>`, "we"
-  language), as a draft Liran will edit, and for a summary with the skill's
-  review summary and `### Development conventions`, `### Tests` and
-  `### Simplification (ponytail-review)` sections. A comment that comes from
-  a convention names it.
+  language), as a draft Liran will edit. Every finding is a comment, on its
+  line or at the top of the most relevant file; a comment that comes from a
+  convention names it. Ask for the two summaries: the `brief` for Liran, in
+  its four sections, and the `body` for the author, empty when it would
+  change nothing they do.
 - Carry the rules on his comments and his existing reviews above.
 - Ask it to answer new discussion with replies (`replyTo`) where a reply in
   the review is useful.
@@ -702,9 +745,13 @@ order, newest end first. Each row shows:
   or `skipped`, the elapsed time for `slow`;
 - the last run time;
 - "N of your comments changed", which opens the log;
-- "Summary", when the last run left one: a panel with the text and a "Copy"
-  button (it selects the text instead when the clipboard isn't available),
-  saying to paste it into "Finish your review" when he submits;
+- "Summary", when the last run left a brief or a PR summary: a panel in two
+  parts, rendered as text only. "For you" shows the brief read-only ("No
+  brief yet" for a review from before it). "For the PR" shows the PR summary
+  with a "Copy" button (it selects the text instead when the clipboard isn't
+  available) that copies the PR summary only, saying to paste it into
+  "Finish your review" when he submits, or, when it is empty, "No PR summary
+  needed: the comments say it all", with no Copy;
 - "Open session", plus "imported" or "Earlier session" where they apply.
 - "Apply from session", for an open PR with a session, with its last result
   or error shown in the row.
@@ -734,9 +781,9 @@ every 30 s. Three buttons act:
   `block` that `posted.json` keeps, or `answer.json`'s) is "nothing new in
   the session" and writes nothing. Otherwise it takes a run's own steps 1, 3
   and 4: a fresh prepare (rule 2 included), `validateDesired` against the
-  fresh draft with the previous summary, the stale-edits guard, the secret
+  fresh draft with the previous summaries, the stale-edits guard, the secret
   scan, then the same write (backup, `applyPlan`, log, `posted.json`,
-  `summary.md`). The stale-edits guard compares the comments the block edits
+  `summary.md`, `brief.md`). The stale-edits guard compares the comments the block edits
   or removes with the agent's last view of the draft: an unapplied
   `answer.json`'s `seen`, else `posted.json`. Comments carry no edit time,
   and a time check would let through an edit Liran made before the chat,
@@ -745,7 +792,7 @@ every 30 s. Three buttons act:
   current head and events, `answer.json` is saved marked `applied` (so a run
   never reapplies it), and the status detail is "applied from session". The
   reply says what was applied, for example "applied: 2 new comments, 1 edit,
-  summary updated".
+  summary updated, brief updated".
 
 The routes hold the run lock already (they are in the poller); while a
 `--once` holds it they refuse. A refusal is a 200 `{error}`, since the host's

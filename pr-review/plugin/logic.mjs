@@ -182,7 +182,8 @@ export function statusFor(entry, now) {
 
 /**
  * @typedef {{id:string, threadId:string, path:string, line:number|null, side:string,
- *   startLine:number|null, startSide:string|null, originalLine:number|null, body:string}} Comment
+ *   startLine:number|null, startSide:string|null, originalLine:number|null, subjectType?:'LINE'|'FILE', body:string}} Comment
+ *   A `FILE` comment is on the whole file: `line` and `originalLine` are null.
  * @typedef {{id:string, body:string, comments:Comment[]}} Draft
  */
 
@@ -256,12 +257,14 @@ export function priorityErrors(d) {
 }
 
 // Shape problems in the agent's block, worded so the agent can fix it on retry.
-function shapeErrors(d, priorityOptional) {
+function shapeErrors(d, saved) {
   if (!isObj(d)) return ['the review block must be a JSON object'];
   if (!Array.isArray(d.comments)) return ['the review block needs a "comments" array (an empty one deletes all your comments)'];
   const errs = [];
   if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
-  if (!(priorityOptional && d.priority === undefined)) errs.push(...priorityErrors(d));
+  if (!(saved && d.priority === undefined)) errs.push(...priorityErrors(d));
+  if (d.brief !== undefined && typeof d.brief !== 'string') errs.push('"brief" must be a string');
+  else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for Liran, in the sections the prompt names');
   d.comments.forEach((e, i) => {
     const at = `comments[${i}]`;
     if (!isObj(e)) return errs.push(`${at} must be an object`);
@@ -273,12 +276,12 @@ function shapeErrors(d, priorityOptional) {
     } else if ('replyTo' in e) {
       if (typeof e.replyTo !== 'string') errs.push(`${at}.replyTo must be a string`);
       if (!nonEmpty(e.body)) errs.push(`${at} (reply) needs a non-empty "body"`);
-    } else if ('path' in e && 'line' in e) {
+    } else if ('path' in e) {
       if (!nonEmpty(e.path)) errs.push(`${at}.path must be a non-empty string`);
-      if (!Number.isInteger(e.line)) errs.push(`${at}.line must be an integer`);
+      if (e.line != null && !Number.isInteger(e.line)) errs.push(`${at}.line must be an integer, or left out for a comment on the whole file`);
       if (e.start_line != null && !Number.isInteger(e.start_line)) errs.push(`${at}.start_line must be an integer`);
       if (!nonEmpty(e.body)) errs.push(`${at} (new thread) needs a non-empty "body"`);
-    } else errs.push(`${at} must have "id" (existing comment), "replyTo" (reply) or "path"+"line" (new thread)`);
+    } else errs.push(`${at} must have "id" (existing comment), "replyTo" (reply) or "path" (new thread: with "line" on that line, without it on the whole file)`);
   });
   if (d.removed !== undefined) {
     if (!Array.isArray(d.removed)) errs.push('"removed" must be an array');
@@ -287,30 +290,28 @@ function shapeErrors(d, priorityOptional) {
   return errs;
 }
 
-const MOVED_HEADING = '### Comments on lines no longer in the diff\n';
-
 /**
  * Checks the agent's block against the draft and turns it into a plan of mutations.
- * `desired` is `{priority, priorityWhy, body?, comments:[{id,body?,reason?} | {path,line,side?,start_line?,start_side?,body}
- * | {replyTo,body}], removed?:[{id,reason}]}`.
- * Its `body` is the summary Liran pastes when he submits: `plan.summary`, never written to GitHub.
- * `priorityOptional` lets a block given before the priority existed through without one.
+ * `desired` is `{priority, priorityWhy, brief, body?, comments:[{id,body?,reason?} | {path,line?,side?,start_line?,start_side?,body}
+ * | {replyTo,body}], removed?:[{id,reason}]}`. A `path` with no `line` is a comment on the whole file.
+ * Neither summary is ever written to GitHub: `body` is the PR summary Liran pastes when he submits (`plan.summary`),
+ * `brief` is for him alone (`plan.brief`). A block without one keeps the previous one.
+ * `saved` lets a block given earlier (saved, recovered, or from the session) through without a priority or a brief.
  */
-export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { priorityOptional = false } = {}) {
-  const shape = shapeErrors(desired, priorityOptional);
+export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '' } = {}) {
+  const shape = shapeErrors(desired, saved);
   if (shape.length) return { ok: false, errors: shape };
   const errors = [];
   const seen = new Set();
   const once = (id) => (seen.has(id) ? (errors.push(`comment ${id} appears more than once in comments/removed`), false) : seen.add(id));
   const byId = new Map(tagged.comments.map((c) => [c.id, c]));
   const kept = new Set();
-  const plan = { summary: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [] };
-  const moved = [];
+  const plan = { summary: '', brief: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [] };
   const hunkOf = (path, side, line) => anchors.get(path)?.[side]?.get(line);
   const change = (c, action, reason, after) =>
     plan.liranChanges.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, action, reason, before: c.body, after });
 
-  for (const e of desired.comments) {
+  for (const [i, e] of desired.comments.entries()) {
     if ('id' in e) {
       if (!once(e.id)) continue;
       const c = byId.get(e.id);
@@ -325,9 +326,21 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       if (threadIds.has(e.replyTo)) plan.replies.push({ threadId: e.replyTo, body: e.body });
       else errors.push(`unknown thread ${e.replyTo}`);
     } else {
+      // ponytail: a file with no hunk (binary, or renamed unchanged) can't take a comment; list such files from the diff if one needs it.
+      if (!anchors.has(e.path)) {
+        errors.push(`comments[${i}]: ${e.path} is not in diff.patch; put it on the most relevant file in the diff, on a line or as a file-level comment ("path" with no "line")`);
+        continue;
+      }
+      const file = (body) => plan.threads.push({ path: e.path, subjectType: 'FILE', body });
+      if (e.line == null) { file(e.body); continue; }
       const side = e.side ?? 'RIGHT';
       const h = hunkOf(e.path, side, e.line);
-      if (h === undefined) { moved.push({ path: e.path, line: e.line, body: e.body }); continue; }
+      // A line not in the diff: the comment goes on its file, saying which line.
+      if (h === undefined) {
+        const at = e.start_line != null && e.start_line < e.line ? `lines ${e.start_line}-${e.line}` : `line ${e.line}`;
+        file(`(${side === 'LEFT' ? 'old ' : ''}${at}) ${e.body}`);
+        continue;
+      }
       // A range GitHub would reject (backwards, across sides or across hunks) becomes a one-line comment.
       const range = e.start_line != null && e.start_line < e.line && (e.start_side ?? side) === side
         && hunkOf(e.path, side, e.start_line) === h;
@@ -345,11 +358,11 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
   // Omitted agent comments are deleted; omitted liran-* comments are left alone.
   for (const c of tagged.comments) if (c.origin === 'agent' && !kept.has(c.id)) plan.deletes.push(c.id);
 
-  // A block with no `body` keeps the last summary: sessions briefed before the summary existed were told to omit it.
-  plan.summary = [desired.body ?? previousSummary, moved.length ? MOVED_HEADING + moved.map((m) => `- \`${m.path}:${m.line}\`: ${m.body}`).join('\n') : '']
-    .filter((x) => x.trim()).join('\n\n');
+  // A block with no `body` (or `brief`) keeps the last one: sessions briefed before it existed were told to omit it.
+  plan.summary = desired.body ?? previousSummary;
+  plan.brief = desired.brief ?? previousBrief;
 
-  return errors.length ? { ok: false, errors } : { ok: true, plan, moved };
+  return errors.length ? { ok: false, errors } : { ok: true, plan };
 }
 
 // A saved answer applied later: the comments it edits or removes must still read as they did when the
@@ -364,7 +377,7 @@ const quote = (s) => s.split('\n').map((l) => `> ${l}`).join('\n');
 
 // What goes in the log: every change to something Liran wrote, with the reason.
 export function changeLogSection(plan, at, runLabel) {
-  const items = plan.liranChanges.map((c) => ({ ...c, title: `${c.path}:${c.line} — ${c.action}` }));
+  const items = plan.liranChanges.map((c) => ({ ...c, title: `${c.line == null ? `${c.path} (file)` : `${c.path}:${c.line}`} — ${c.action}` }));
   if (!items.length) return '';
   const parts = items.map((c) =>
     [`### ${c.title}`, `Reason: ${c.reason}`, 'Before:', quote(c.before), ...(c.after ? ['After:', quote(c.after)] : [])].join('\n'));

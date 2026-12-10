@@ -75,8 +75,10 @@ const CSS = `
   .meta button { margin-right: 10px; }
   .applied { margin: 2px 0 0; }
   .summary .hint { margin-top: 6px; }
+  .summary .part { margin-top: 10px; font-weight: 600; }
   .summary button { margin-top: 4px; }
   .summary textarea { box-sizing: border-box; width: 100%; height: 240px; resize: vertical; color: inherit; border: 0; }
+  @supports (field-sizing: content) { .summary textarea { field-sizing: content; height: auto; min-height: 4lh; } } /* as tall as its text, up to max-height */
   pre, .summary textarea { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; overflow: auto; max-height: 320px;
     background: var(--muted, rgba(127,127,127,.12)); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; white-space: pre-wrap; }
 `;
@@ -164,21 +166,27 @@ function build(root, host) {
     openLogs.set(key, text);
   }
 
-  // The summary never goes to GitHub (it would be dropped on submit): Liran copies it into "Finish your review".
-  function showSummary(tr, text) {
-    const box = el('textarea', { readonly: '', text }); // a textarea, so it can be selected inside the shadow root
+  // Neither summary goes to GitHub. The brief is Liran's own; the PR summary (it would be dropped on submit)
+  // he copies into "Finish your review", and an empty one means the comments say it all.
+  function showSummary(tr, p) {
+    const panel = el('div', { class: 'summary' }, el('div', { class: 'part', text: 'For you' }),
+      p.brief ? el('textarea', { class: 'brief', readonly: '', text: p.brief }) // a textarea, so it can be selected inside the shadow root
+        : el('div', { class: 'sub hint', text: 'No brief yet: the next review writes one.' }),
+      el('div', { class: 'part', text: 'For the PR' }));
+    tr.append(panel);
+    if (!p.summary) return panel.append(el('div', { class: 'sub hint', text: 'No PR summary needed: the comments say it all' }));
+    const box = el('textarea', { class: 'body', readonly: '', text: p.summary });
     const copy = el('button', { class: 'link', type: 'button', text: 'Copy' });
     copy.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(p.summary);
         copy.textContent = 'Copied';
       } catch {
         box.select(); // no clipboard (or refused): select it for a manual copy
         copy.textContent = 'Selected: copy it by hand';
       }
     });
-    tr.append(el('div', { class: 'summary' },
-      el('div', { class: 'sub hint', text: 'Paste this into "Finish your review" on GitHub when you submit.' }), box, copy));
+    panel.append(el('div', { class: 'sub hint', text: 'Paste this into "Finish your review" on GitHub when you submit.' }), box, copy);
   }
 
   function toggleSummary(p, tr) {
@@ -187,7 +195,7 @@ function build(root, host) {
       open.remove();
       openSummaries.delete(p.key);
     } else {
-      showSummary(tr, p.summary);
+      showSummary(tr, p);
       openSummaries.add(p.key);
     }
   }
@@ -237,7 +245,7 @@ function build(root, host) {
     const acts = el('span', { class: 'acts' });
     if (p.sessionId) acts.append(action('a', 'Session', 'Open session', { href: `/session/${encodeURIComponent(p.sessionId)}` }));
     if (p.earlierSessionId) acts.append(action('a', 'Earlier', 'Earlier session', { href: `/session/${encodeURIComponent(p.earlierSessionId)}` }));
-    if (p.summary) {
+    if (p.summary || p.brief) {
       const b = action('button', 'Summary', 'Summary', { type: 'button' });
       b.addEventListener('click', () => toggleSummary(p, tr));
       acts.append(b);
@@ -283,7 +291,7 @@ function build(root, host) {
     if (p.statusDetail) tr.append(el('div', { class: 'sub', text: p.statusDetail }));
     const a = applied.get(p.key);
     if (a) tr.append(el('div', { class: a.error ? 'sub err applied' : 'sub applied', text: a.error ?? a.text }));
-    if (p.summary && openSummaries.has(p.key)) showSummary(tr, p.summary);
+    if ((p.summary || p.brief) && openSummaries.has(p.key)) showSummary(tr, p);
     if (openLogs.has(p.key)) showLog(p.key, tr, openLogs.get(p.key));
     return tr;
   }

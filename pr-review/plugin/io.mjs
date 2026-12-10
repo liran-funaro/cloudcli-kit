@@ -4,13 +4,16 @@
 // GraphQL fields used (confirmed by introspection):
 //   PullRequest: id, reviews(states, author, first, last){totalCount, nodes{submittedAt}}, reviewThreads(first)
 //   PullRequestReview: id, body, comments(first)
-//   PullRequestReviewComment: id, body, path, line, originalLine, startLine
+//   PullRequestReviewComment: id, body, path, line, originalLine, startLine, subjectType
 //     (no thread id and no diff side on the comment: both come from the thread)
-//   PullRequestReviewThread: id, diffSide, startDiffSide, comments(first){id}
+//   PullRequestReviewThread: id, diffSide, startDiffSide, subjectType, comments(first){id}
+//   PullRequestReviewThreadSubjectType: LINE or FILE. A FILE comment has null line, originalLine and startLine
+//     (its thread says line 1 and diffSide RIGHT, which mean nothing for a file).
 //   Repository.pullRequests(states, first, after){number, reviewDecision}: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED or null
 //   Inputs: AddPullRequestReviewInput{pullRequestId, commitOID},
 //     DeletePullRequestReviewCommentInput{id}, UpdatePullRequestReviewCommentInput{pullRequestReviewCommentId, body},
-//     AddPullRequestReviewThreadInput{pullRequestReviewId, path, line, side, startLine, startSide, body},
+//     AddPullRequestReviewThreadInput{pullRequestReviewId, path, line, side, startLine, startSide, subjectType, body}
+//       (subjectType FILE takes no line or side),
 //     AddPullRequestReviewThreadReplyInput{pullRequestReviewId, pullRequestReviewThreadId, body}
 import { execFile } from 'node:child_process';
 import http from 'node:http';
@@ -103,7 +106,7 @@ export async function listEvents(repo, number) {
 }
 
 const THREADS_Q = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){
-  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{id path line originalLine isResolved isOutdated diffSide startDiffSide
+  reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{id path line originalLine isResolved isOutdated diffSide startDiffSide subjectType
     comments(first:100){nodes{id body createdAt author{login}}}}}}}}`;
 
 // All review threads, paged (oldest first, so the newest are on the last page).
@@ -138,7 +141,7 @@ export async function discussion(repo, number, sinceMs = 0) {
   }
   out.push('## Review threads', '');
   for (const t of th) {
-    out.push(`### Thread ${t.id} — ${t.path}:${t.line ?? t.originalLine ?? '?'}${t.isResolved ? ' (resolved)' : ''}${t.isOutdated ? ' (outdated)' : ''}`);
+    out.push(`### Thread ${t.id} — ${t.subjectType === 'FILE' ? `${t.path} (file)` : `${t.path}:${t.line ?? t.originalLine ?? '?'}`}${t.isResolved ? ' (resolved)' : ''}${t.isOutdated ? ' (outdated)' : ''}`);
     for (const c of t.comments.nodes) out.push(`**${c.author?.login ?? 'ghost'}**, ${c.createdAt}${mark(c.createdAt)}`, quote(c.body), '');
   }
   return out.join('\n');
@@ -146,7 +149,7 @@ export async function discussion(repo, number, sinceMs = 0) {
 
 const PENDING_Q = `query($owner:String!,$name:String!,$number:Int!,$me:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){
   reviews(states:PENDING,first:10,author:$me){nodes{id body author{login}
-    comments(first:100){nodes{id body path line originalLine startLine}}}}}}}`;
+    comments(first:100){nodes{id body path line originalLine startLine subjectType}}}}}}}`;
 
 export async function pendingReview(repo, number, login) {
   const [owner, name] = repo.split('/');
@@ -164,7 +167,7 @@ export async function pendingReview(repo, number, login) {
       return {
         id: c.id, threadId: t.id, path: c.path, line: c.line ?? null, side: t.diffSide,
         startLine: c.startLine ?? null, startSide: c.startLine == null ? null : (t.startDiffSide ?? t.diffSide),
-        originalLine: c.originalLine ?? null, body: c.body,
+        originalLine: c.originalLine ?? null, subjectType: c.subjectType, body: c.body,
       };
     }),
   };
@@ -188,7 +191,7 @@ export class PartialWriteError extends Error {
 
 // The only writes in this module. Additive first, destructive last, so a failure part-way loses nothing:
 // review, new threads, replies, edits, deletes. `done` labels are
-// `create review`, `thread <path>:<line>`, `reply <thread>`, `edit <id>`, `delete <id>`.
+// `create review`, `thread <path>:<line>` (`thread <path>` on a whole file), `reply <thread>`, `edit <id>`, `delete <id>`.
 // The review body is never written: GitHub refuses to set the body of a pending review that has none, and
 // drops an API-set body on submit, so the summary stays in the plugin's record for Liran to paste.
 // No review is created for a plan with nothing to put in it. `send` is the GraphQL call (check.mjs passes a fake).
@@ -211,9 +214,10 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql 
     reviewId = d.addPullRequestReview.pullRequestReview.id;
   }
   for (const t of plan.threads) {
-    const input = { pullRequestReviewId: reviewId, path: t.path, line: t.line, side: t.side, body: t.body };
-    if (t.startLine != null) Object.assign(input, { startLine: t.startLine, startSide: t.startSide });
-    await step(`thread ${t.path}:${t.line}`, 'mutation($input:AddPullRequestReviewThreadInput!){addPullRequestReviewThread(input:$input){clientMutationId}}', input);
+    const file = t.subjectType === 'FILE';
+    const input = { pullRequestReviewId: reviewId, path: t.path, body: t.body, ...(file ? { subjectType: 'FILE' } : { line: t.line, side: t.side }) };
+    if (!file && t.startLine != null) Object.assign(input, { startLine: t.startLine, startSide: t.startSide });
+    await step(file ? `thread ${t.path}` : `thread ${t.path}:${t.line}`, 'mutation($input:AddPullRequestReviewThreadInput!){addPullRequestReviewThread(input:$input){clientMutationId}}', input);
   }
   for (const r of plan.replies) {
     await step(`reply ${r.threadId}`, 'mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){clientMutationId}}',

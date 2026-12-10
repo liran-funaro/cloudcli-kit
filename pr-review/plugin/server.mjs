@@ -33,7 +33,7 @@ export const settingsLocal = (mode) =>
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
-const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Its `body` is the whole summary Liran pastes when he submits; include it every time. Keep the pr-review skill\'s comment format and the summary\'s sections. If the four skills are no longer in your context, invoke them again with the Skill tool.';
+const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for Liran: the sections the prompt names) and `body` (the PR summary for the author, `""` when it would change nothing the author does) cover the whole review as it now stands; include both every time. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
@@ -109,7 +109,7 @@ const login = async (deps) => (deps.me ??= await deps.io.me());
 // context/ is for the agent: in the worktree, or beside an imported session's own folder.
 const contextDir = (e) => (e.sessionFolder === e.worktree
   ? path.join(e.worktree, '.pr-review', 'context') : path.join(e.sessionFolder, `.pr-review.${e.number}`, 'context'));
-// posted.json, the log, summary.md and backups are the plugin's own record, kept where the agent can't write (denied in settings.local.json).
+// posted.json, the log, summary.md, brief.md and backups are the plugin's own record, kept where the agent can't write (denied in settings.local.json).
 const recordDir = (deps, repo, n) => path.join(path.dirname(pathsOf(deps).state), 'prs', repo.replace('/', '__'), String(n));
 
 // ---- Detecting work
@@ -399,10 +399,11 @@ async function missingSkills(e, cfg, deps) {
 }
 
 // The block checked against the fresh draft; a saved answer (with its `seen`) also against what Liran changed since.
-// A block the agent gave earlier (a saved answer, or one from its session) may predate the priority: it may lack one.
+// A block the agent gave earlier (a saved answer, or one from its session) may predate the priority and the brief: it may lack them.
 function check(block, c, io, seen) {
   if (!block) return { ok: false, errors: ['no ```json block at the end of the reply'] };
-  const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''), { priorityOptional: !!seen });
+  const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''),
+    { saved: !!seen, previousBrief: io.readText(path.join(c.dir, 'brief.md'), '') });
   const stale = v.ok && seen ? L.staleEdits(block, seen, c.tagged) : [];
   return stale.length ? { ok: false, errors: stale } : { ...v, block };
 }
@@ -414,7 +415,7 @@ async function secretsFor(cfg, deps) {
   return L.secretsToScan([['apiKey', cfg.apiKey], ['gh token', await deps.io.ghToken()]],
     [...Object.entries(env), ...cfg.secretFiles.flatMap((f) => L.envFileEntries(deps.io.readText(f, '')))]);
 }
-const leakIn = (plan, secrets) => L.findSecrets([plan.summary, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body)].join('\n'), secrets);
+const leakIn = (plan, secrets) => L.findSecrets([plan.summary, plan.brief, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body)].join('\n'), secrets);
 
 // After a restart mid-run: the Agent API run went on inside CloudCLI, so its answer may be in the session's
 // transcript (read-only). Found, it becomes the saved answer. Not found, the run asks, and a session still
@@ -632,7 +633,7 @@ export async function rankOne(key, deps) {
   }
 }
 
-// Step 4: backup, summary, write, log, posted.json (the secret scan is done). Returns how many of Liran's comments changed.
+// Step 4: backup, summaries, write, log, posted.json (the secret scan is done). Returns how many of Liran's comments changed.
 // Once the write lands, the block's priority goes on the entry; a block without one keeps the last.
 // The saved answer is dropped once any of it lands: applied again, its new threads would be duplicated.
 // posted.json keeps the block too, so "Apply from session" knows it was applied.
@@ -643,6 +644,7 @@ async function write(e, c, v, deps, me, answerFile) {
   const backup = path.join(c.dir, 'backup', `${at.toISOString().replace(/:/g, '-')}.json`);
   io.writeJsonAtomic(backup, c.live);
   fs.writeFileSync(path.join(c.dir, 'summary.md'), plan.summary);
+  fs.writeFileSync(path.join(c.dir, 'brief.md'), plan.brief);
   const label = `${e.repo}#${e.number} at ${c.head.slice(0, 7)}`;
   const logChanges = (p, runLabel) => {
     const section = L.changeLogSection(p, at, runLabel);
@@ -813,13 +815,13 @@ async function applyFromSession(deps, key) {
       Object.assign(e, before);
       return { error: `secret in review (value of ${leaked})` };
     }
-    const summaryBefore = io.readText(path.join(c.dir, 'summary.md'), '');
+    const had = { summary: io.readText(path.join(c.dir, 'summary.md'), ''), brief: io.readText(path.join(c.dir, 'brief.md'), '') };
     Object.assign(e, { answeredSha: c.head, answeredEventAt: c.lastEventAt });
     const liranChanges = await write(e, c, v, deps, me, answerFile);
     io.writeJsonAtomic(answerFile, { block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now(), applied: true });
     Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details].join('; '), lastReviewedSha: c.head,
       lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], published: false });
-    return { result: applied(v.plan, summaryBefore) };
+    return { result: applied(v.plan, had) };
   } catch (err) {
     if (!(err instanceof Outcome)) {
       console.error(`pr-review: ${key}: apply from session:`, err);
@@ -836,11 +838,11 @@ async function applyFromSession(deps, key) {
 }
 
 // "applied: 2 new comments, 1 edit, summary updated"
-function applied(plan, summaryBefore) {
+function applied(plan, had) {
   const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : '');
   const parts = [n(plan.threads.length, 'new comment', 'new comments'), n(plan.replies.length, 'reply', 'replies'),
     n(plan.edits.length, 'edit', 'edits'), n(plan.deletes.length, 'removal', 'removals'),
-    plan.summary !== summaryBefore ? 'summary updated' : ''].filter(Boolean);
+    plan.summary !== had.summary ? 'summary updated' : '', plan.brief !== had.brief ? 'brief updated' : ''].filter(Boolean);
   return `applied: ${parts.join(', ') || 'no changes to the draft'}`;
 }
 
@@ -862,7 +864,8 @@ export function statusJson(deps) {
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
       endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null, priority: e.priority ?? null, priorityWhy: e.priorityWhy ?? null,
       rankSoon: L.needsRank(e, now, SCALE_ID), // unranked, and a rank turn will ask for it
-      summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''),
+      summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''), // the PR summary, for the author
+      brief: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'brief.md'), ''), // for Liran alone
     })),
   };
 }

@@ -17,7 +17,8 @@ const pr = { repo: 'Chaguar/committer', number: 933, author: 'arner', authorType
 const PROMPT_ID = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8')).digest('hex').slice(0, 12);
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
 // The priority every agent block must carry.
-const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks' };
+// What every fresh block must carry: the priority pair and the brief.
+const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', brief: '### What it does\nfor Liran' };
 
 const tests = [
   ['an empty pending review is not an open draft', () => {
@@ -193,6 +194,23 @@ const tests = [
     assert.deepEqual(t.comments.map((x) => x.origin), ['liran-added', 'agent']);
     assert.deepEqual(t.deleted.map((x) => x.id), ['c3']);
   }],
+  ['origins: a file-level comment is tagged by id and body like any other', () => {
+    const f = (id, body) => ({ id, threadId: 't' + id, path: 'x.go', line: null, side: 'RIGHT', startLine: null, startSide: null, originalLine: null, subjectType: 'FILE', body });
+    const t = L.tagOrigins({ id: 'r', body: '', comments: [f('f1', 'a'), f('f2', 'B')] }, { id: 'r', body: '', comments: [f('f1', 'a'), f('f2', 'b'), f('f3', 'c')] });
+    assert.deepEqual(t.comments.map((x) => [x.id, x.origin, x.subjectType, x.line]), [['f1', 'agent', 'FILE', null], ['f2', 'liran-edited', 'FILE', null]]);
+    assert.deepEqual(t.deleted.map((x) => x.id), ['f3']);
+  }],
+  ['a fresh block needs a brief; an older one keeps the last; the PR summary may be empty', () => {
+    const val = (d, o) => L.validateDesired({ priority: 'P2', priorityWhy: 'w', comments: [], ...d }, L.tagOrigins(null, null), new Set(), new Map(), 'last sum', o);
+    assert.match(val({}).errors.join(), /the review block needs "brief"/);
+    assert.match(val({ brief: '  ' }).errors.join(), /the review block needs "brief"/);
+    assert.match(val({ brief: 3 }).errors.join(), /"brief" must be a string/);
+    const ok = val({ brief: 'b', body: '' });
+    assert.deepEqual([ok.ok, ok.plan.brief, ok.plan.summary], [true, 'b', ''], 'an empty PR summary stays empty');
+    const old = val({}, { saved: true, previousBrief: 'last brief' });
+    assert.deepEqual([old.ok, old.plan.brief, old.plan.summary], [true, 'last brief', 'last sum'], 'a block given earlier without either keeps both');
+    assert.match(val({ brief: 3 }, { saved: true }).errors.join(), /"brief" must be a string/, 'one it has must be a string');
+  }],
   ['last json fence wins', () => {
     const text = 'x\n```go\nfunc main() {}\n```\n```json\n{"body":"old"}\n```\nmid\n```json\n{"body":"new"}\n```\nbye';
     assert.deepEqual(L.extractReviewBlock(text), { body: 'new' });
@@ -215,16 +233,16 @@ const tests = [
     assert.equal(L.validateDesired({ ...PRIO, body: 'new', comments: [] }, his, new Set(), new Map(), 'last run').plan.summary, 'new');
   }],
   ['the block carries a priority, P0 to P3, and one sentence on why', () => {
-    const v = (d, o) => L.validateDesired({ comments: [], ...d }, L.tagOrigins(null, null), new Set(), new Map(), '', o);
+    const v = (d, o) => L.validateDesired({ comments: [], brief: 'b', ...d }, L.tagOrigins(null, null), new Set(), new Map(), '', o);
     for (const priority of ['P0', 'P1', 'P2', 'P3']) assert.equal(v({ priority, priorityWhy: 'why' }).ok, true, priority);
     const errs = (d, o) => { const r = v(d, o); assert.equal(r.ok, false, JSON.stringify(d)); return r.errors.join('; '); };
     assert.match(errs({ priorityWhy: 'why' }), /needs "priority": one of "P0", "P1", "P2", "P3"/, 'missing');
     for (const priority of ['P4', 'p1', 'high', 1, '']) assert.match(errs({ priority, priorityWhy: 'why' }), /"priority"/, String(priority));
     assert.match(errs({ priority: 'P1' }), /needs "priorityWhy"/, 'no why');
     assert.match(errs({ priority: 'P1', priorityWhy: '  ' }), /needs "priorityWhy"/, 'a blank why');
-    assert.equal(v({}, { priorityOptional: true }).ok, true, 'an older block may lack both');
-    assert.match(errs({ priority: 'P9', priorityWhy: 'x' }, { priorityOptional: true }), /"priority"/, 'but one it has must be valid');
-    assert.match(errs({ priority: 'P1' }, { priorityOptional: true }), /"priorityWhy"/);
+    assert.equal(v({}, { saved: true }).ok, true, 'an older block may lack both');
+    assert.match(errs({ priority: 'P9', priorityWhy: 'x' }, { saved: true }), /"priority"/, 'but one it has must be valid');
+    assert.match(errs({ priority: 'P1' }, { saved: true }), /"priorityWhy"/);
   }],
   ['release of the old "update body" holds', () => {
     const s = L.releaseBodyBug({ repos: {}, prs: {
@@ -333,27 +351,51 @@ const tests = [
       ['outdated comment kept by id', () => {
         const r = v({ comments: [{ id: 'c5', body: 'old' }] });
         assert.equal(r.ok, true);
-        assert.deepEqual(r.moved, []);
+        assert.deepEqual(r.plan.threads, []);
         assert.ok(!r.plan.deletes.includes('c5'));
         assert.deepEqual(r.plan.edits, []);
         assert.deepEqual(r.plan.liranChanges, []);
       }],
-      ['new thread: anchored, or moved to the summary', () => {
+      ['new thread: anchored, or on its file when its line is not in the diff, never in the summary', () => {
         const ok = v({ comments: [{ path: 'x.go', line: 7, start_line: 5, body: 'span' }] });
         assert.deepEqual(ok.plan.threads, [{ path: 'x.go', line: 7, side: 'RIGHT', startLine: 5, startSide: 'RIGHT', body: 'span' }]);
         const r = v({ comments: [{ path: 'x.go', line: 99, side: 'RIGHT', body: 'late' }] });
         assert.equal(r.ok, true);
-        assert.match(r.plan.summary, /^### Comments on lines no longer in the diff\n- `x\.go:99`: late$/);
-        assert.match(v({ body: 'sum', comments: [{ path: 'x.go', line: 99, body: 'late' }] }).plan.summary, /^sum\n\n### Comments on lines/);
-        assert.equal(r.moved.length, 1);
-        assert.deepEqual(r.plan.threads, []);
-        assert.equal(v({ comments: [{ path: 'y.go', line: 1, body: 's' }] }).moved.length, 1);
+        assert.deepEqual(r.plan.threads, [{ path: 'x.go', subjectType: 'FILE', body: '(line 99) late' }], 'a file-level comment that says which line');
+        assert.equal(r.plan.summary, '', 'nothing is moved into the summary');
+        assert.equal(v({ body: 'sum', comments: [{ path: 'x.go', line: 99, body: 'late' }] }).plan.summary, 'sum');
+        assert.equal(v({ comments: [{ path: 'x.go', line: 99, start_line: 97, body: 'r' }] }).plan.threads[0].body, '(lines 97-99) r');
+        assert.equal(v({ comments: [{ path: 'x.go', line: 98, side: 'LEFT', body: 'gone' }] }).plan.threads[0].body, '(old line 98) gone');
+        const out = v({ comments: [{ id: 'c1' }, { path: 'y.go', line: 1, body: 's' }] });
+        assert.equal(out.ok, false, 'a file outside the diff is an error, so the retry asks for the most relevant file');
+        assert.match(out.errors.join('\n'), /^comments\[1\]: y\.go is not in diff\.patch; put it on the most relevant file in the diff, on a line or as a file-level comment/);
+      }],
+      ['a file-level comment: a path with no line, on a file in the diff', () => {
+        const r = v({ comments: [{ path: 'x.go', body: 'general point' }, { path: 'x.go', line: null, body: 'n' }] });
+        assert.equal(r.ok, true);
+        assert.deepEqual(r.plan.threads, [{ path: 'x.go', subjectType: 'FILE', body: 'general point' }, { path: 'x.go', subjectType: 'FILE', body: 'n' }]);
+        assert.match(v({ comments: [{ path: 'docs/a.md', body: 'x' }] }).errors.join(), /docs\/a\.md is not in diff\.patch/);
+        for (const e of [{ path: 'x.go' }, { path: '', body: 'x' }, { path: 'x.go', line: 'top', body: 'x' }]) assert.equal(v({ comments: [e] }).ok, false, JSON.stringify(e));
+      }],
+      ['a file-level comment in the draft is kept, edited and deleted by id, and logged by its file', () => {
+        const f = (origin) => c('c6', 'whole file', { origin, line: null, originalLine: null, subjectType: 'FILE' });
+        const mine = tagged();
+        mine.comments.push(f('agent'));
+        const keep = v({ comments: [...keepAll, { id: 'c6' }] }, mine);
+        assert.deepEqual([keep.ok, keep.plan.edits, keep.plan.deletes, keep.plan.threads], [true, [], [], []]);
+        assert.deepEqual(v({ comments: [...keepAll, { id: 'c6', body: 'sharper' }] }, mine).plan.edits, [{ id: 'c6', body: 'sharper' }]);
+        assert.deepEqual(v({ comments: keepAll }, mine).plan.deletes, ['c6'], 'an agent one left out is deleted');
+        const his = tagged();
+        his.comments.push(f('liran-edited'));
+        const e = v({ comments: [...keepAll, { id: 'c6', body: 'x', reason: 'r' }] }, his);
+        assert.equal(e.plan.liranChanges[0].line, null);
+        assert.match(L.changeLogSection(e.plan, new Date(0), 'run'), /### x\.go \(file\) — edited/);
       }],
       ['a range GitHub would reject becomes a one-line comment', () => {
         const one = (c) => {
           const r = v({ comments: [{ path: 'x.go', body: 's', ...c }] });
           assert.equal(r.ok, true, JSON.stringify(c));
-          assert.deepEqual(r.moved, [], JSON.stringify(c));
+          assert.equal(r.plan.threads[0].subjectType, undefined, JSON.stringify(c));
           return r.plan.threads[0];
         };
         const single = (c) => assert.deepEqual([one(c).startLine, one(c).startSide], [null, null], JSON.stringify(c));
@@ -419,10 +461,10 @@ if (domAt >= 0) {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Chaguar/committer', 'Chaguar/empty'] },
     lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
-      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only' }),
+      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only', summary: 'Please split it.' }),
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
-        imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}` },
+        imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}`, brief: `### What it does\n${evil}` },
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '', priority: 'P1', priorityWhy: 'a race' },
@@ -435,7 +477,7 @@ if (domAt >= 0) {
       { key: 'Chaguar/empty#40', repo: 'Chaguar/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
         statusDetail: 'worktree kept: uncommitted changes', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null, earlierSessionId: null,
         imported: false, prUrl: 'https://github.com/Chaguar/empty/pull/40', summary: '', endedAt: Date.now() - 60000, removeAt: Date.now() - 1000 },
-      mini(35, 'waiting', { draft: true, priority: 'P2', priorityWhy: 'normal' }), mini(32, 'pending-review', { priority: 'P1', priorityWhy: 'a bug' }),
+      mini(35, 'waiting', { draft: true, priority: 'P2', priorityWhy: 'normal' }), mini(32, 'pending-review', { priority: 'P1', priorityWhy: 'a bug', brief: 'Start at a.go.' }),
       mini(36, 'waiting', { rankSoon: true }),
     ],
   };
@@ -541,19 +583,23 @@ if (domAt >= 0) {
   assert.equal(shadow.querySelector('pre.log').textContent, 'log line <b>1</b>', 'log opens in a pre panel');
   assert.ok(calls.includes('log?key=Chaguar%2Fcommitter%23933'));
   const buttons = (r, t) => [...r.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') ?? b.textContent) === t);
-  assert.equal(buttons(rowOf(7), 'Summary').length, 0, 'no Summary control without a summary');
+  assert.equal(buttons(rowOf(7), 'Summary').length, 0, 'no Summary control without a summary or a brief');
   buttons(rowOf(933), 'Summary')[0].click();
   const panel = rowOf(933).querySelector('.summary');
-  const box = panel.querySelector('textarea');
+  const box = panel.querySelector('textarea.body');
+  assert.deepEqual([...panel.querySelectorAll('.part')].map((x) => x.textContent), ['For you', 'For the PR'], 'two parts: the brief, then the PR summary');
+  assert.equal(panel.querySelector('textarea.brief').value, `### What it does\n${evil}`, 'the brief is shown as text');
+  assert.ok(panel.querySelector('textarea.brief').hasAttribute('readonly'), 'read-only');
   assert.equal(box.value, `Looks good.\n${evil}`, 'the summary is shown as text');
   assert.equal(shadow.querySelectorAll('img').length, 0, 'the summary is not parsed as HTML');
   assert.match(panel.textContent, /Finish your review/, 'the panel says where to paste it');
+  assert.equal(panel.querySelectorAll('button').length, 1, 'one Copy, for the PR summary');
   const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const copied = [];
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (t) => { copied.push(t); } } } });
   buttons(panel, 'Copy')[0].click();
   await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(copied, [`Looks good.\n${evil}`], 'Copy writes the summary to the clipboard');
+  assert.deepEqual(copied, [`Looks good.\n${evil}`], 'Copy writes the PR summary, and only it, to the clipboard');
   assert.equal(panel.querySelector('button').textContent, 'Copied');
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} }); // no clipboard: the text is selected instead
   panel.querySelector('button').click();
@@ -564,6 +610,17 @@ if (domAt >= 0) {
   buttons(rowOf(933), 'Summary')[0].click();
   assert.equal(rowOf(933).querySelector('.summary'), null, 'Summary toggles the panel closed');
   assert.ok(rowOf(933).querySelector('pre.log'), 'the log panel stays open');
+  buttons(rowOf(32), 'Summary')[0].click(); // a brief, and no PR summary
+  const only = rowOf(32).querySelector('.summary');
+  assert.equal(only.querySelector('textarea.brief').value, 'Start at a.go.');
+  assert.match(only.textContent, /No PR summary needed: the comments say it all/, 'an empty PR summary says so');
+  assert.deepEqual([only.querySelector('textarea.body'), only.querySelectorAll('button').length], [null, 0], 'with nothing to copy');
+  buttons(rowOf(32), 'Summary')[0].click();
+  assert.deepEqual([rowOf(32).querySelector('.summary'), /No PR summary/.test(rowOf(32).textContent)], [null, false], 'and closes whole');
+  buttons(rowOf(31), 'Summary')[0].click(); // reviewed before the brief existed
+  assert.match(rowOf(31).querySelector('.summary').textContent, /No brief yet: the next review writes one\..*For the PR/);
+  assert.equal(rowOf(31).querySelector('textarea.body').value, 'Please split it.');
+  buttons(rowOf(31), 'Summary')[0].click();
   // Review now and Refresh. From here the tab re-renders, so rows are looked up again.
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const liveRow = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`);
@@ -1045,6 +1102,8 @@ for (const [name, fn] of tests) {
       assert.ok(!('bodyLiran' in posted));
       assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'review', 'the summary is in the record dir');
       assert.equal(S.statusJson(w.deps).prs[0].summary, 'review', '/status carries it');
+      assert.equal(fs.readFileSync(path.join(w.record, 'brief.md'), 'utf8'), PRIO.brief, 'the brief is beside it');
+      assert.equal(S.statusJson(w.deps).prs[0].brief, PRIO.brief, '/status carries the brief too');
       assert.deepEqual([e.priority, e.priorityWhy], [PRIO.priority, PRIO.priorityWhy], 'the priority is on the entry');
       assert.deepEqual([S.statusJson(w.deps).prs[0].priority, S.statusJson(w.deps).prs[0].priorityWhy], [PRIO.priority, PRIO.priorityWhy], 'and in /status');
       assert.equal(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8').trim(), AUTO_SETTINGS);
@@ -1068,6 +1127,8 @@ for (const [name, fn] of tests) {
       await S.runOne(K, w.deps);
       assert.deepEqual([w.pr1().status, w.pr1().lastRunAt, w.pr1().needsRun], ['waiting', T - 120 * min, true]);
       assert.match(w.calls.runAgent[0].message, /^PR O\/r#1 changed: new commits\. Context refreshed in /);
+      assert.match(w.calls.runAgent[0].message, /Every finding is a comment, on its line or at the top of the most relevant file\. Its `brief` \(for Liran.*\) and `body` \(the PR summary for the author, `""` when it would change nothing the author does\) .*include both every time\./,
+        'the short update asks for both summaries');
     }],
     ['run: a session briefed with an older prompt gets the new one in full, then the short update', async () => {
       const w = world({ entries: entry({ lastRunAt: T - 120 * min, sessionId: 's-old', briefed: true, promptId: 'old' }),
@@ -1251,6 +1312,10 @@ for (const [name, fn] of tests) {
         assert.ok(!JSON.stringify(w.state()).includes(secret), 'the value is not stored');
         assert.ok(!fs.existsSync(path.join(w.record, 'summary.md')), 'a summary with a secret is not saved');
       }
+      const b = world({ replies: [block({ brief: 'see cloudcli-key-123456', comments: [] })] });
+      await S.runOne(K, b.deps);
+      assert.deepEqual([b.calls.applyPlan, b.pr1().statusDetail], [undefined, 'secret in review (value of apiKey)'], 'the brief is scanned too');
+      assert.ok(!fs.existsSync(path.join(b.record, 'brief.md')));
     }],
     ['run: a plain word under a non-secret env key is not a secret', async () => {
       const w = world({ replies: [block({ body: 'the postgresql backend', comments: [] })] });
@@ -1339,10 +1404,12 @@ for (const [name, fn] of tests) {
           const inputs = [];
           const send = async (query, { input }) => { sent.push(/mutation\(\$input:(\w+)Input/.exec(query)[1]); inputs.push(input); return { addPullRequestReview: { pullRequestReview: { id: 'R9' } } }; };
           const plan = { summary: 'b2', deletes: ['d1'], edits: [{ id: 'e1', body: 'x' }], replies: [{ threadId: 't1', body: 'r' }],
-            threads: [{ path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, body: 'n' }] };
+            threads: [{ path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, body: 'n' }, { path: 'b.go', subjectType: 'FILE', body: 'f' }] };
           assert.equal(await realIo.applyPlan({ prNodeId: 'P', reviewId: null, headSha: 'h', plan, send }), 'R9');
-          assert.deepEqual(sent, ['AddPullRequestReview', 'AddPullRequestReviewThread', 'AddPullRequestReviewThreadReply',
+          assert.deepEqual(sent, ['AddPullRequestReview', 'AddPullRequestReviewThread', 'AddPullRequestReviewThread', 'AddPullRequestReviewThreadReply',
             'UpdatePullRequestReviewComment', 'DeletePullRequestReviewComment']);
+          assert.deepEqual(inputs.slice(1, 3), [{ pullRequestReviewId: 'R9', path: 'a.go', body: 'n', line: 2, side: 'RIGHT' },
+            { pullRequestReviewId: 'R9', path: 'b.go', body: 'f', subjectType: 'FILE' }], 'a line thread has its line and side; a file one only subjectType FILE');
           assert.ok(!('body' in inputs[0]), 'the review is created with no body');
           assert.ok(!JSON.stringify(inputs).includes('b2'), 'the summary is not sent');
           sent.length = 0;
@@ -1431,6 +1498,37 @@ for (const [name, fn] of tests) {
         }],
       ];
     })(),
+    ['run: a file-level comment is sent as subjectType FILE, read back as the agent\'s, kept and edited; an empty PR summary is stored', async () => {
+      const live = { id: 'R', body: '', comments: [] };
+      const inputs = [];
+      const send = async (query, { input }) => {
+        inputs.push([/mutation\(\$input:(\w+)Input/.exec(query)[1], input]);
+        if (/AddPullRequestReviewThreadInput/.test(query)) { // as GitHub returns a FILE comment: no line
+          const id = 'f' + (live.comments.length + 1);
+          live.comments.push({ id, threadId: 't' + id, path: input.path, line: null, side: 'RIGHT', startLine: null, startSide: null, originalLine: null, subjectType: input.subjectType, body: input.body });
+        }
+        if (/UpdatePullRequestReviewCommentInput/.test(query)) live.comments.find((x) => x.id === input.pullRequestReviewCommentId).body = input.body;
+        return {};
+      };
+      const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
+      const w = world({ replies: [block({ body: '', comments: [{ path: 'a.go', body: 'general' }, { path: 'a.go', line: 40, body: 'far' }] }),
+        block({ body: '', comments: [{ id: 'f1' }, { id: 'f2', body: 'sharper' }] })],
+      io: { diff: async () => patch, pendingReview: async () => structuredClone(live), applyPlan: (a) => realIo.applyPlan({ ...a, send }) } });
+      await S.runOne(K, w.deps);
+      assert.deepEqual(inputs, [['AddPullRequestReviewThread', { pullRequestReviewId: 'R', path: 'a.go', body: 'general', subjectType: 'FILE' }],
+        ['AddPullRequestReviewThread', { pullRequestReviewId: 'R', path: 'a.go', body: '(line 40) far', subjectType: 'FILE' }]], 'no line or side');
+      const posted = () => JSON.parse(fs.readFileSync(path.join(w.record, 'posted.json'), 'utf8')).comments.map((x) => [x.id, x.subjectType, x.line, x.liran, x.body]);
+      assert.deepEqual(posted(), [['f1', 'FILE', null, false, 'general'], ['f2', 'FILE', null, false, '(line 40) far']]);
+      assert.deepEqual([fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), S.statusJson(w.deps).prs[0].summary], ['', ''], 'an empty PR summary is stored and shown empty');
+      inputs.length = 0;
+      w.deps.state.prs[K].needsRun = true;
+      await S.runOne(K, w.deps);
+      const pending = JSON.parse(fs.readFileSync(path.join(w.ctx, 'pending-review.json'), 'utf8')).comments;
+      assert.deepEqual(pending.map((x) => [x.id, x.origin, x.subjectType, x.line]), [['f1', 'agent', 'FILE', null], ['f2', 'agent', 'FILE', null]]);
+      assert.deepEqual(inputs, [['UpdatePullRequestReviewComment', { pullRequestReviewCommentId: 'f2', body: 'sharper' }]], 'f1 kept, f2 edited, nothing deleted');
+      assert.deepEqual(posted().map((x) => x.at(-1)), ['general', 'sharper']);
+      assert.equal(w.pr1().status, 'reviewed');
+    }],
     ['run: 404 starts a new session', async () => {
       const w = world({ entries: entry({ sessionId: 's-old', briefed: true, promptId: PROMPT_ID, sessionFolder: undefined }), replies: [{ status: 404, error: 'Session "s-old" was not found' }, block({ body: 'x', comments: [] })] });
       await S.runOne(K, w.deps);
@@ -1876,7 +1974,8 @@ if (process.argv.includes('--live')) {
       if (d) {
         assert.equal(typeof d.id, 'string');
         assert.equal(typeof d.body, 'string');
-        for (const c of d.comments) for (const k of ['id', 'threadId', 'path', 'line', 'side', 'startLine', 'startSide', 'originalLine', 'body']) assert.ok(k in c, k);
+        for (const c of d.comments) for (const k of ['id', 'threadId', 'path', 'line', 'side', 'startLine', 'startSide', 'originalLine', 'subjectType', 'body']) assert.ok(k in c, k);
+        for (const c of d.comments) assert.ok(['LINE', 'FILE'].includes(c.subjectType), c.subjectType);
       }
       assert.ok((await io.threadIds(repo, first.number)) instanceof Set);
       assert.match(await io.discussion(repo, first.number, 0), /^# Discussion/);

@@ -832,12 +832,23 @@ It never submits one. Open the session from the tab to talk to the agent, edit t
 as you like, and submit it yourself. Your edits are kept: the plugin tells yours from the agent's and
 merges on the next run. The review sessions are listed in the sidebar's [Reviews tab](#the-reviews-tab), not in Conversations.
 
-The review summary stays out of GitHub. GitHub won't set the body of a pending review that has none,
-and drops an API-set body on submit (community discussions #188646, #213043, #213044), so the
-plugin never writes the review body; a body you started by hand is left as it is. The agent's
-summary is kept in the plugin's record instead: the tab's **Summary** opens it, with a **Copy**
-button, for you to paste into "Finish your review" when you submit. Comments on lines that are no
-longer in the diff go into the summary.
+Every finding is a review comment, so nothing meaningful lives only in a summary: on its line, or,
+for a general point, a file-level comment at the top of the most relevant file. A comment on a line
+that isn't in the diff becomes a file-level comment on that file, starting `(line N)`. One on a file
+outside the PR is refused, and the agent's one retry is told to move it to the most relevant file
+in the diff.
+
+The agent writes two summaries, and neither goes to GitHub. The **brief** is for you alone: what
+the PR does and why, how it is put together and where to start reading, what to look at closely
+when you review it yourself, and what it checked against the `development` and `tests` skills, with
+the commands it ran and their results, or that the run was read-only. The **PR summary** is for the
+author: short, and only what they can act on (what to change, or a decision to make). It is empty
+when it would change nothing the author does, which is often. GitHub won't set the body of a
+pending review that has none, and drops an API-set body on submit (community discussions #188646,
+#213043, #213044), so the plugin never writes the review body; a body you started by hand is left
+as it is. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The tab's
+**Summary** opens them: "For you", then "For the PR" with a **Copy** button for "Finish your review"
+when you submit, or "No PR summary needed: the comments say it all".
 
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
 merged, closed), the title, its number and author, pills for the priority, `Approved`, the merge
@@ -850,7 +861,7 @@ empty), when a reviewer's latest review approves and none asks for changes (one 
 query per repo per poll). The same query tells a reviewed PR's
 `pending-review` (a draft of yours with something in it is open, or you never submitted a review)
 from `published-review` (no draft is open and you have submitted one); a run that adds comments
-opens a draft, so it is pending again. A re-run that changes only the summary stays published.
+opens a draft, so it is pending again. A re-run that changes only the summaries stays published.
 Each repo lists waiting PRs first, then pending-review, published-review, approved, and drafts last.
 Approval and publishing only change the display: new commits or discussion still get reviewed.
 
@@ -878,9 +889,11 @@ the per-PR interval doesn't apply to it. The row shows `running` with `ranking` 
 writes nothing to GitHub and skips the skill check: only the priority lands on the PR's entry. A bad
 reply is asked once more. A busy session (409) is asked on the next poll, and any other failure
 waits an hour (`rankFailedAt`). A fresh answer without a valid
-priority counts as bad output, so the agent is asked once more. A block from before the priority
-existed (a saved answer, or one that **Apply from session** finds) still applies, and the PR keeps
-the priority it had.
+priority, or without a brief, counts as bad output, so the agent is asked once more. A block from
+before the priority or the brief existed (a saved answer, or one that **Apply from session** finds)
+still applies, and the PR keeps the priority and the brief it had. A session briefed with the older
+prompt gets the new one in full on its next run, and is told that a point an earlier run put only
+in its summary becomes a comment now.
 
 The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
 progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR
@@ -936,9 +949,9 @@ session is still busy its 409 keeps the PR waiting for a later poll.
 The agent reviews with the repo's own `pr-review`, `development` and `tests` skills and
 `ponytail:ponytail-review`, invoked with the Skill tool before it reads the diff, and writes in the
 `pr-review` skill's format: Major 🔴 / Minor 🟡 / Nit 🔵 labels, ✅/⚠️/❌ assessments with **Why:** and
-**Recommendation:**, `suggestion` blocks and `<details>`, "we" language. The summary carries
-`### Development conventions`, `### Tests` (with the commands it ran, when it may run them) and
-`### Simplification (ponytail-review)` sections, and an inline comment from a convention names it.
+**Recommendation:**, `suggestion` blocks and `<details>`, "we" language. Its findings from all four,
+ponytail-review's included, are comments, and a comment from a convention names it. The brief has
+`### What it does`, `### How it is built`, `### Look closely at` and `### What I checked` sections.
 The skill's local review document goes to the run's context dir as `PR_<N>_REVIEW.md`. After a valid
 answer, the plugin reads the session's transcript for the Skill calls since its last compaction (a
 skill Claude Code carries over a compaction whole counts too). If one of `requiredSkills` is
@@ -983,7 +996,7 @@ The PR is untrusted input, so:
   skills, which the prompt asks it to use, end by posting with `gh`), and nothing is ever
   submitted.
 - **A secret scan before every write.** The API key and the `gh` token must not appear in the
-  draft or the summary (you will paste it), nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
+  draft or either summary (you will paste one), nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
   whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8
   characters or more). A hit fails the run as `secret in review (value of <KEY>)`.
 - **The plugin's record of the draft is outside the agent's reach**, in
