@@ -2174,6 +2174,28 @@ for (const [name, fn] of tests) {
           await assert.rejects(realIo.retry5xx(g.fn, 0), /HTTP 404/);
           assert.equal(g.calls.length, 1, 'a 4xx is not retried');
         }],
+        ['publish: a run with nothing to publish labels a PR whose review went out unlabelled, once; a held or never-published one is not', async () => {
+          const { w, g } = mk({ replies: [answer({ labels: ['bug'] }), block({ body: '', comments: [], labels: ['bug'] }), block({ body: '', comments: [] })] });
+          const real = w.io.labelPR;
+          w.io.labelPR = async () => { throw new Error('gh: Validation Failed (HTTP 422)'); };
+          await quiet(() => S.runOne(K, w.deps));
+          assert.deepEqual([g.submits.length, w.pr1().labeled], [1, undefined], 'published, unlabelled');
+          w.io.labelPR = real;
+          const rerun = async (h) => {
+            w.io.listOpenPRs = async () => [mkPr(1, { headSha: h })];
+            w.io.fetchHead = async () => h;
+            await S.pollOnce(w.deps);
+            await S.runOne(K, w.deps);
+          };
+          await rerun('h2');
+          assert.deepEqual([g.submits.length, w.calls.labelPR, w.pr1().labeled, w.pr1().statusDetail], [1, [[1, 'P2', ['bug']]], ['P2', 'bug'], 'labelled P2, bug'],
+            'nothing new to publish, and the labels go on');
+          await rerun('h3');
+          assert.equal(w.calls.labelPR.length, 1, 'once');
+          const held = mk({ association: 'FIRST_TIME_CONTRIBUTOR', replies: [answer(), block({ body: '', comments: [] })] });
+          await S.runOne(K, held.w.deps);
+          assert.equal(held.w.calls.labelPR, undefined, 'a held review is not labelled before it is published');
+        }],
         ['labelPR: keeps a priority label the PR has, adds the missing ones in one call, creates a missing priority label, and never removes one', async () => {
           const fake = (labels, failCreate) => {
             const calls = [];

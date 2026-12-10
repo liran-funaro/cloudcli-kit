@@ -726,7 +726,9 @@ AI-written message clearly marked as from a bot.
     never adds a second priority.
   The entry records `labeled` (the names added), and no later publish
   labels again. A failed label leaves the review published, says `label
-  failed: …` in the detail, and the next publish retries.
+  failed: …` in the detail, and the next publish retries, as does a run
+  with nothing to publish on a PR the plugin has published (`publishedAt`)
+  but not labelled (`labelOnce`).
 
 
 > Builder: verify what happens to an existing pending comment after the PR

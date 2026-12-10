@@ -739,22 +739,21 @@ async function publish(e, deps, p, secrets) {
   }
   fs.rmSync(path.join(dir, 'posted.json'), { force: true });
   fs.writeFileSync(path.join(dir, 'summary.md'), '');
-  const fields = { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId };
-  // The first published review labels the PR: its priority, and the labels the agent picked. A failure
-  // leaves the review published, and the next publish tries again.
-  let note = 'published';
-  if (!e.labeled && (L.PRIORITIES.includes(e.priority) || e.labels?.length)) {
-    try {
-      const r = await deps.io.labelPR(e.repo, e.number, L.PRIORITIES.includes(e.priority) ? e.priority : null, e.labels ?? []);
-      fields.labeled = r.added;
-      if (r.added.length) note += `, labelled ${r.added.join(', ')}`;
-      if (r.kept) note += `, kept its label ${r.kept}`;
-    } catch (err) {
-      console.error(`pr-review: ${e.key}: label failed: ${err.message}`);
-      note += `, label failed: ${err.message}`.slice(0, 300);
-    }
+  const l = await labelOnce(e, deps);
+  return { fields: { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId, ...l.fields }, note: ['published', ...l.notes].join(', ') };
+}
+
+// The PR's first published review labels it: its priority, and the labels the agent picked. Until that
+// works, every publish, and every run after one with nothing to publish, tries again.
+async function labelOnce(e, deps) {
+  if (e.labeled || !(L.PRIORITIES.includes(e.priority) || e.labels?.length)) return { fields: {}, notes: [] };
+  try {
+    const r = await deps.io.labelPR(e.repo, e.number, L.PRIORITIES.includes(e.priority) ? e.priority : null, e.labels ?? []);
+    return { fields: { labeled: r.added }, notes: [...(r.added.length ? [`labelled ${r.added.join(', ')}`] : []), ...(r.kept ? [`kept its label ${r.kept}`] : [])] };
+  } catch (err) {
+    console.error(`pr-review: ${e.key}: label failed: ${err.message}`);
+    return { fields: {}, notes: [`label failed: ${err.message}`.slice(0, 300)] };
   }
-  return { fields, note };
 }
 
 // After a run that wrote the draft. A read-only run is always held for Liran's Publish, and so is every
@@ -767,7 +766,12 @@ async function publishAfterRun(e, cfg, deps, me, secrets, run) {
     run.details.push(`publish failed: ${err.message}`.slice(0, 500));
     return {};
   }
-  if (!p) return {};
+  if (!p) { // nothing to publish: a PR whose review went out unlabelled gets its labels now
+    if (!e.publishedAt) return {};
+    const l = await labelOnce(e, deps);
+    run.details.push(...l.notes);
+    return l.fields;
+  }
   if (e.mode !== 'auto' || !cfg.autoPublish) {
     run.details.push(`held: ${e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
     return {};

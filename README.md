@@ -1066,7 +1066,8 @@ from the repo's own (it gets them, with their descriptions, as `labels.md`): the
 components it touches. A name the repo lacks is dropped; the plugin never creates one. A PR that
 already has a priority label keeps it, so yours or anyone's choice stands, no label is ever removed,
 and the plugin never labels a PR again after that. A failed label leaves the review published (the
-detail says `label failed: …`), and the next publish tries again.
+detail says `label failed: …`), and the next publish tries again, or the next run when it has
+nothing new to publish.
 
 ## Checks
 
