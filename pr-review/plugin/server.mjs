@@ -38,11 +38,12 @@ const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
-const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>"}\n```';
-const RANK = 'A short question about PR {{REPO}}#{{PR}}, not a new review. The PR Reviews tab orders PRs by how important each is, and this one has no priority on the current scale. '
+const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>", "labels": ["<label>", "..."]}\n```';
+const RANK = 'A short question about PR {{REPO}}#{{PR}}, not a new review. The PR Reviews tab orders PRs by how important each is, and labels each PR on GitHub; this one lacks a priority on the current scale or its labels. '
   + 'Judge how important the PR is from what it changes and what depends on it, never from the state of the review (findings, approvals, CI, readiness), on this scale:\n\n' + SCALE + '\n\n'
-  + 'Change nothing and use no tools. End your reply with exactly one fenced json block, with nothing after it, where `priority` is one of "P0", "P1", "P2", "P3" '
-  + 'and `priorityWhy` is one short sentence on what the PR does that makes it this important (not the review state):\n\n' + PAIR;
+  + 'And pick every label below that fits the PR: its kind (a bug fix, a feature, docs, tests and so on) and each component or area it touches, as the descriptions define them. Only these names, spelled exactly:\n\n{{LABELS}}\n\n'
+  + 'Change nothing and use no tools. End your reply with exactly one fenced json block, with nothing after it, where `priority` is one of "P0", "P1", "P2", "P3", '
+  + '`priorityWhy` is one short sentence on what the PR does that makes it this important (not the review state), and `labels` lists the labels you picked (`[]` when none fits):\n\n' + PAIR;
 // A priority judged on an older scale is asked again: the scale's text is its version.
 export const SCALE_ID = createHash('sha256').update(SCALE).digest('hex').slice(0, 12);
 const RANK_RETRY = 'Your reply had no valid priority block (errors: {{ERRORS}}). Reply with only the block:\n\n' + PAIR;
@@ -170,6 +171,15 @@ export async function pollOnce(deps) {
         errors.push(`${e.key}: ${err.message}`);
       }
       Object.assign(e, { status: merged ? 'merged' : 'closed', statusDetail: '', needsRun: false, manual: false, mergeChecked: merged !== null });
+    }
+    // A PR with a published review, his or the plugin's, gets its labels once the agent has picked them
+    // (a review or a rank turn does). A failure shows here and is tried on the next poll.
+    for (const e of Object.values(state.prs)) {
+      if (e.repo !== repo || !seen.has(e.key) || e.labeled || e.labels === undefined || !(e.published || e.publishedAt) || BUSY.includes(e.status)) continue;
+      const l = await labelOnce(e, deps);
+      Object.assign(e, l.fields);
+      if (l.fields.labeled) e.statusDetail = [e.statusDetail, ...l.notes].filter(Boolean).join('; ');
+      else errors.push(...l.notes.map((n) => `${e.key}: ${n}`));
     }
   }
   await syncEnded(state, cfg, deps, errors);
@@ -622,12 +632,16 @@ export async function rankOne(key, deps) {
   try {
     const rows = await deps.io.sessionRows().catch(() => []);
     if (!L.runSession(rows, { sessionId: e.sessionId })) return failed(`session ${e.sessionId} is not found`);
-    let text = await turn(fillIn(RANK, { REPO: e.repo, PR: e.number }));
+    const labels = (await deps.io.repoLabels(e.repo)).filter((l) => !L.PRIORITIES.includes(l.name.toUpperCase()));
+    const LABELS = labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n');
+    let text = await turn(fillIn(RANK, { REPO: e.repo, PR: e.number, LABELS }));
     for (let retried = false; ; retried = true) {
       const b = L.extractReviewBlock(text);
-      const errors = b ? L.priorityErrors(b) : ['no ```json block at the end of the reply'];
+      const errors = b ? [...L.priorityErrors(b), ...(Array.isArray(b.labels) ? L.labelsErrors(b) : ['the block needs "labels": an array of label names'])]
+        : ['no ```json block at the end of the reply'];
       if (!errors.length) {
-        Object.assign(e, { priority: b.priority, priorityWhy: b.priorityWhy, priorityScale: SCALE_ID });
+        const names = new Set(labels.map((l) => l.name));
+        Object.assign(e, { priority: b.priority, priorityWhy: b.priorityWhy, priorityScale: SCALE_ID, labels: b.labels.filter((n) => names.has(n)) });
         delete e.rankFailedAt;
         return;
       }
@@ -744,7 +758,7 @@ async function publish(e, deps, p, secrets) {
 }
 
 // The PR's first published review labels it: its priority, and the labels the agent picked. Until that
-// works, every publish, and every run after one with nothing to publish, tries again.
+// works, every publish and every poll tries again.
 async function labelOnce(e, deps) {
   if (e.labeled || !(L.PRIORITIES.includes(e.priority) || e.labels?.length)) return { fields: {}, notes: [] };
   try {
@@ -766,12 +780,7 @@ async function publishAfterRun(e, cfg, deps, me, secrets, run) {
     run.details.push(`publish failed: ${err.message}`.slice(0, 500));
     return {};
   }
-  if (!p) { // nothing to publish: a PR whose review went out unlabelled gets its labels now
-    if (!e.publishedAt) return {};
-    const l = await labelOnce(e, deps);
-    run.details.push(...l.notes);
-    return l.fields;
-  }
+  if (!p) return {};
   if (e.mode !== 'auto' || !cfg.autoPublish) {
     run.details.push(`held: ${e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
     return {};

@@ -18,7 +18,7 @@ const PROMPT_ID = (await import('node:crypto')).createHash('sha256').update(fs.r
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
 // The priority every agent block must carry.
 // What every fresh block must carry: the priority pair and the brief.
-const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', brief: '### What it does\nfor Liran' };
+const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', labels: [], brief: '### What it does\nfor Liran' };
 
 const tests = [
   ['an empty pending review is not an open draft', () => {
@@ -123,7 +123,7 @@ const tests = [
   ['rank turn: a reviewed PR with no priority, its session, no review due, and no failure in the last hour', () => {
     const r = { key: 'r', status: 'reviewed', needsRun: false, sessionId: 's' };
     assert.equal(L.pickRank([r], now), 'r');
-    for (const [over, why] of [[{ priority: 'P2' }, 'ranked'], [{ status: 'merged' }, 'merged'], [{ status: 'closed' }, 'closed'],
+    for (const [over, why] of [[{ priority: 'P2', labels: [] }, 'ranked and labelled'], [{ status: 'merged' }, 'merged'], [{ status: 'closed' }, 'closed'],
       [{ ended: { moved: {} } }, 'reopened, not put back yet'], [{ sessionId: null }, 'no session'], [{ needsRun: true }, 'a review is due, and ranks it'],
       [{ status: 'waiting' }, 'waiting'], [{ status: 'failed' }, 'failed'], [{ rankFailedAt: now - 59 * min }, 'a rank turn failed in the last hour']]) {
       assert.equal(L.needsRank({ ...r, ...over }, now), false, why);
@@ -132,8 +132,10 @@ const tests = [
     assert.equal(L.needsRank({ ...r, priority: 'P9' }, now), true, 'an invalid priority is none');
     assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'old' }, now, 'new'), true, 'ranked on an older scale: asked again');
     assert.equal(L.needsRank({ ...r, priority: 'P2' }, now, 'new'), true, 'ranked before scales had an id: asked again');
-    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new' }, now, 'new'), false, 'ranked on this scale');
-    assert.equal(L.pickRank([{ ...r, priority: 'P1' }, { ...r, key: 'q' }], now), 'q');
+    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new', labels: ['bug'] }, now, 'new'), false, 'ranked on this scale, with labels');
+    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new' }, now, 'new'), true, 'no labels picked yet: asked for them');
+    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new', labeled: ['P2'] }, now, 'new'), false, 'already labelled: not asked');
+    assert.equal(L.pickRank([{ ...r, priority: 'P1', labels: [] }, { ...r, key: 'q' }], now), 'q');
     assert.equal(L.pickRank([r, { ...entry, key: 'b', status: 'running' }], now), null, 'one at a time');
     assert.deepEqual(L.priorityErrors({ priority: 'P1', priorityWhy: 'a race' }), []);
     assert.deepEqual(L.priorityErrors([]), ['the block must be a JSON object']);
@@ -600,6 +602,8 @@ if (domAt >= 0) {
   assert.match(css, /\.pill\.p1 \{ background: #bd561d; \}/, 'P1 in Primer severe orange');
   assert.match(css, /\.pill\.p2 \{ color: #d29922; \}/, 'P2 outlined, in attention yellow');
   assert.doesNotMatch(css, /\.pill\.p3/, 'P3 is the plain muted pill');
+  assert.deepEqual(css.match(/var\(--(?!c-)[a-z-]+/g).filter((v, i, all) => !css.includes(`hsl(${v}`)), [], 'the app\'s colours are HSL channels: each is read only inside hsl()');
+  assert.match(css, /--c-popover: hsl\(var\(--popover, 0 0% 12%\)\)/, 'so the ⋯ menu is opaque');
   assert.equal(rowOf(7).querySelector('.title').getAttribute('href'), 'https://github.com/Chaguar/committer/pull/7', 'the title links to the PR');
   assert.equal(rowOf(7).querySelectorAll('.sub').length, 1, 'the status detail is a second line');
   assert.equal(rowOf(20).querySelectorAll('.sub').length, 0, 'only when there is one');
@@ -1948,7 +1952,8 @@ for (const [name, fn] of tests) {
       // Rank turns: #1 was reviewed before the priority existed. A prepare or a write would throw, and so fail the turn.
       const PROMPT = fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8');
       const SCALE = PROMPT.match(/^ *- `P[0-3]`.*$/gm).map((l) => l.trim()); // the shipped prompt's scale lines
-      const rank = (o) => 'It blocks the release.\n```json\n' + JSON.stringify(o) + '\n```';
+      const rank = (o) => 'It blocks the release.\n```json\n' + JSON.stringify({ labels: ['bug', 'nope'], ...o }) + '\n```';
+      const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>", "labels": ["<label>", "..."]}\n```';
       const never = (what) => async () => { throw new Error(`a rank turn must not ${what}`); };
       const mk = (replies, over = {}, io = {}) => {
         const w = world({ prs: { [REPO]: [mkPr(1, { association: 'CONTRIBUTOR' })] }, replies,
@@ -1961,7 +1966,7 @@ for (const [name, fn] of tests) {
       };
       const poll = async (w) => { await S.handle(w.deps, 'POST', '/poll'); await S.settled(); };
       return [
-        ['rank turn: a reviewed PR with no priority is asked in its own session, and only its priority changes', async () => {
+        ['rank turn: a reviewed PR with no priority is asked in its own session, and only its priority and labels change', async () => {
           const w = mk([rank({ priority: 'P0', priorityWhy: 'it blocks the release' })]);
           assert.equal(S.statusJson(w.deps).prs[0].rankSoon, true, '/status says a rank turn will ask');
           const during = [];
@@ -1973,10 +1978,12 @@ for (const [name, fn] of tests) {
           assert.deepEqual([a.sessionId, a.projectPath, a.mode], ['s1', '/x/s1', 'default'], 'its own session, in its own mode');
           assert.match(a.message, /^A short question about PR O\/r#1, not a new review\. /);
           for (const l of SCALE) assert.ok(a.message.includes(l) && PROMPT.includes('  ' + l), `the prompt's scale: ${l.slice(0, 12)}`);
-          assert.match(a.message, /```json\n\{"priority": "P<0-3>", "priorityWhy": "<one short sentence>"\}\n```$/, 'it ends asking for the pair');
+          assert.ok(a.message.endsWith(PAIR), 'it ends asking for the block');
+          assert.ok(a.message.includes("- `bug`: Something isn't working\n- `vc`\n\n"), 'with the repo\'s labels, the priority ones aside');
+          assert.ok(!a.message.includes('`P1`: High'));
           assert.deepEqual([during[0].status, during[0].statusDetail], ['running', 'ranking'], 'the tab shows the turn as running, ranking');
           const e = w.pr1();
-          assert.deepEqual([e.priority, e.priorityWhy, e.rankFailedAt], ['P0', 'it blocks the release', undefined]);
+          assert.deepEqual([e.priority, e.priorityWhy, e.rankFailedAt, e.labels], ['P0', 'it blocks the release', undefined, ['bug']], 'a label the repo lacks is dropped');
           assert.deepEqual([e.status, e.statusDetail, e.lastRunAt, e.lastReviewedSha], ['reviewed', 'applied from session', T - 10 * min, 'h1'], 'nothing else changes');
           assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].rankSoon], ['pending-review', false]);
           assert.ok(!fs.existsSync(w.record) && !fs.existsSync(w.wt), 'no record, no worktree: nothing is prepared or written');
@@ -1998,7 +2005,7 @@ for (const [name, fn] of tests) {
           await poll(w);
           assert.equal(w.calls.runAgent.length, 2);
           assert.equal(w.calls.runAgent[1].message, 'Your reply had no valid priority block (errors: no ```json block at the end of the reply). Reply with only the block:\n\n'
-            + '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>"}\n```');
+            + PAIR);
           assert.deepEqual([w.pr1().priority, w.pr1().rankFailedAt, w.pr1().status], [undefined, T, 'reviewed']);
           w.deps.now = () => T + 59 * min;
           await poll(w);
@@ -2178,26 +2185,36 @@ for (const [name, fn] of tests) {
           await assert.rejects(realIo.retry5xx(g.fn, 0), /HTTP 404/);
           assert.equal(g.calls.length, 1, 'a 4xx is not retried');
         }],
-        ['publish: a run with nothing to publish labels a PR whose review went out unlabelled, once; a held or never-published one is not', async () => {
-          const { w, g } = mk({ replies: [answer({ labels: ['bug'] }), block({ body: '', comments: [], labels: ['bug'] }), block({ body: '', comments: [] })] });
+        ['labels at poll: a PR with a published review and the agent\'s labels is labelled once; one without labels yet waits for them', async () => {
+          const { w, g } = mk({ replies: [answer({ labels: ['bug'] })] });
           const real = w.io.labelPR;
-          w.io.labelPR = async () => { throw new Error('gh: Validation Failed (HTTP 422)'); };
+          w.io.labelPR = async () => { throw new Error('gh: HTTP 403'); };
           await quiet(() => S.runOne(K, w.deps));
           assert.deepEqual([g.submits.length, w.pr1().labeled], [1, undefined], 'published, unlabelled');
           w.io.labelPR = real;
-          const rerun = async (h) => {
-            w.io.listOpenPRs = async () => [mkPr(1, { headSha: h })];
-            w.io.fetchHead = async () => h;
-            await S.pollOnce(w.deps);
-            await S.runOne(K, w.deps);
-          };
-          await rerun('h2');
-          assert.deepEqual([g.submits.length, w.calls.labelPR, w.pr1().labeled, w.pr1().statusDetail], [1, [[1, 'P2', ['bug']]], ['P2', 'bug'], 'labelled P2, bug'],
-            'nothing new to publish, and the labels go on');
-          await rerun('h3');
+          w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: false, mySubmittedAt: T })];
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.calls.labelPR, w.pr1().labeled, w.pr1().needsRun], [[[1, 'P2', ['bug']]], ['P2', 'bug'], false], 'the next poll labels it, and starts no run');
+          assert.match(w.pr1().statusDetail, /labelled P2, bug$/);
+          await S.pollOnce(w.deps);
           assert.equal(w.calls.labelPR.length, 1, 'once');
-          const held = mk({ association: 'FIRST_TIME_CONTRIBUTOR', replies: [answer(), block({ body: '', comments: [] })] });
+          // Reviewed before labels existed, and published by Liran: labelled once a rank turn has picked them.
+          const old = mk({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, priority: 'P1', priorityScale: S.SCALE_ID }) });
+          old.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: false, mySubmittedAt: T })];
+          await S.pollOnce(old.w.deps);
+          assert.deepEqual([old.w.pr1().published, old.w.calls.labelPR], [true, undefined], 'no labels picked yet: none added');
+          old.w.deps.state.prs[K].labels = ['vc']; // as a rank turn leaves it
+          await S.pollOnce(old.w.deps);
+          assert.deepEqual(old.w.calls.labelPR, [[1, 'P1', ['vc']]], 'then the poll labels it');
+          const failing = mk({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, priority: 'P1', labels: [], publishedAt: T }) });
+          failing.w.io.labelPR = async () => { throw new Error('gh: HTTP 403'); };
+          failing.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1' })];
+          const r = await quiet(() => S.pollOnce(failing.w.deps));
+          assert.deepEqual(r.errors, ['O/r#1: label failed: gh: HTTP 403'], 'a failure shows in the tab\'s banner');
+          const held = mk({ association: 'FIRST_TIME_CONTRIBUTOR' });
           await S.runOne(K, held.w.deps);
+          held.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', association: 'FIRST_TIME_CONTRIBUTOR', myPending: true, mySubmittedAt: null })];
+          await S.pollOnce(held.w.deps);
           assert.equal(held.w.calls.labelPR, undefined, 'a held review is not labelled before it is published');
         }],
         ['labelPR: keeps a priority label the PR has, adds the missing ones in one call, creates a missing priority label, and never removes one', async () => {

@@ -57,11 +57,12 @@ export function pickNext(entries, now, perPrMinMinutes) {
   return ok.reduce((a, b) => ((b.changedAt ?? 0) < (a.changedAt ?? 0) ? b : a)).key;
 }
 
-// A rank turn: a reviewed PR with no priority (reviewed before the priority existed) asks its own session
-// for one. Never one that waits for a review (that review ranks it), nor within an hour of a failed turn.
+// A rank turn: a reviewed PR with no priority or no labels (reviewed before either existed) asks its own
+// session for them. Never one that waits for a review (that review ranks it), nor within an hour of a failed turn.
 // Unranked, or ranked on another scale than `scale` (the current one's id); none given, any priority counts.
 export const needsRank = (e, now, scale) => e.status === 'reviewed' && !e.needsRun && !e.ended && !!e.sessionId
-  && (!PRIORITIES.includes(e.priority) || (!!scale && e.priorityScale !== scale)) && !(now - e.rankFailedAt < 60 * MIN);
+  && (!PRIORITIES.includes(e.priority) || (!!scale && e.priorityScale !== scale) || (e.labels === undefined && !e.labeled))
+  && !(now - e.rankFailedAt < 60 * MIN);
 
 // The scheduler asks this only when pickNext has no review to run.
 export function pickRank(entries, now, scale) {
@@ -272,6 +273,8 @@ export const PRIORITY_LABELS = {
   P3: { color: '9198a1', description: 'Low: docs, tests only, tooling, cosmetics, or a refactor with no behaviour change' },
 };
 
+export const labelsErrors = (d) => (Array.isArray(d.labels) && d.labels.every((x) => typeof x === 'string') ? [] : ['"labels" must be an array of label names']);
+
 // The priority pair, in a review block or a rank turn's reply.
 export function priorityErrors(d) {
   if (!isObj(d)) return ['the block must be a JSON object'];
@@ -288,7 +291,7 @@ function shapeErrors(d, saved) {
   const errs = [];
   if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
   if (!(saved && d.priority === undefined)) errs.push(...priorityErrors(d));
-  if (d.labels !== undefined && !(Array.isArray(d.labels) && d.labels.every((x) => typeof x === 'string'))) errs.push('"labels" must be an array of label names');
+  if (d.labels !== undefined) errs.push(...labelsErrors(d));
   if (d.brief !== undefined && typeof d.brief !== 'string') errs.push('"brief" must be a string');
   else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for Liran, in the sections the prompt names');
   d.comments.forEach((e, i) => {

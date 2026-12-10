@@ -22,24 +22,28 @@ function removal(at) {
 const STATE = { open: '#3fb950', draft: '#9198a1', merged: '#ab7df8', closed: '#f85149' };
 
 const CSS = `
-  :host { display: block; }
-  .wrap { padding: 12px 16px; font-size: 14px; line-height: 1.4; color: var(--foreground, inherit); }
-  .banner { margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--destructive, #c0392b);
-    background: var(--muted, rgba(127,127,127,.12)); line-height: 1.5; }
-  .meta, .err, .empty { color: var(--muted-foreground, #9198a1); margin: 0 0 10px; }
-  .err { color: var(--destructive, #c0392b); }
-  section { margin-bottom: 14px; border: 1px solid var(--border, #2f2f2f); border-radius: 6px; }
-  h3 { margin: 0; padding: 6px 10px; font-size: 14px; font-weight: 600; background: var(--muted, rgba(127,127,127,.08)); }
-  h3 .count { font-weight: 400; color: var(--muted-foreground, #9198a1); }
-  section .empty { margin: 0; padding: 5px 10px; border-top: 1px solid var(--border, #2f2f2f); }
+  /* The app's colours are bare HSL channels (\`--popover: 0 0% 12%\`, as shadcn/ui writes them), valid only
+     inside hsl(): used directly they are invalid, and a background comes out transparent. */
+  :host { display: block; --c-fg: hsl(var(--foreground, 0 0% 93%)); --c-muted: hsl(var(--muted, 0 0% 17%));
+    --c-muted-fg: hsl(var(--muted-foreground, 213 7% 60%)); --c-border: hsl(var(--border, 0 0% 18%));
+    --c-danger: hsl(var(--destructive, 6 63% 46%)); --c-primary: hsl(var(--primary, 197 71% 52%)); --c-popover: hsl(var(--popover, 0 0% 12%)); }
+  .wrap { padding: 12px 16px; font-size: 14px; line-height: 1.4; color: var(--c-fg); }
+  .banner { margin: 0 0 10px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--c-danger);
+    background: var(--c-muted); line-height: 1.5; }
+  .meta, .err, .empty { color: var(--c-muted-fg); margin: 0 0 10px; }
+  .err { color: var(--c-danger); }
+  section { margin-bottom: 14px; border: 1px solid var(--c-border); border-radius: 6px; }
+  h3 { margin: 0; padding: 6px 10px; font-size: 14px; font-weight: 600; background: var(--c-muted); }
+  h3 .count { font-weight: 400; color: var(--c-muted-fg); }
+  section .empty { margin: 0; padding: 5px 10px; border-top: 1px solid var(--c-border); }
   .wrap { container-type: inline-size; }
   /* GitHub's list: the expand chevron and the state icon in their own columns, the title and pills as flowing
      text, the meta line under them, and the actions in a ⋯ menu on the right. Details and panels go below. */
-  .row { padding: 6px 10px 6px 4px; border-top: 1px solid var(--border, #2f2f2f); display: grid;
+  .row { padding: 6px 10px 6px 4px; border-top: 1px solid var(--c-border); display: grid;
     grid-template-columns: 18px 16px minmax(0, 1fr) auto; column-gap: 6px; align-items: start; }
   .exp { grid-column: 1; width: 18px; height: 18px; padding: 0; margin-top: 1px; border: 0; border-radius: 4px; background: none;
-    color: var(--muted-foreground, #9198a1); cursor: pointer; display: grid; place-items: center; }
-  .exp:hover { color: var(--foreground, inherit); background: var(--muted, rgba(127,127,127,.12)); }
+    color: var(--c-muted-fg); cursor: pointer; display: grid; place-items: center; }
+  .exp:hover { color: var(--c-fg); background: var(--c-muted); }
   .exp svg { transition: transform .12s; }
   .exp[aria-expanded="true"] svg { transform: rotate(90deg); }
   span.exp { cursor: default; }
@@ -47,26 +51,26 @@ const CSS = `
   .main { grid-column: 3; min-width: 0; }
   .menu { grid-column: 4; position: relative; }
   .menu > summary { list-style: none; cursor: pointer; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; line-height: 20px;
-    color: var(--muted-foreground, #9198a1); font-weight: 700; letter-spacing: 1px; user-select: none; }
+    color: var(--c-muted-fg); font-weight: 700; letter-spacing: 1px; user-select: none; }
   .menu > summary::-webkit-details-marker { display: none; }
-  .menu > summary:hover, .menu[open] > summary { border-color: var(--border, #2f2f2f); color: var(--foreground, inherit); }
+  .menu > summary:hover, .menu[open] > summary { border-color: var(--c-border); color: var(--c-fg); }
   .items { position: absolute; right: 0; top: calc(100% + 2px); z-index: 10; min-width: 170px; padding: 4px; display: flex; flex-direction: column;
-    background: var(--popover, var(--background, #1e1e1e)); border: 1px solid var(--border, #2f2f2f); border-radius: 6px;
+    background: var(--c-popover); border: 1px solid var(--c-border); border-radius: 6px;
     box-shadow: 0 8px 24px rgba(0,0,0,.4); }
   .items .act { display: block; text-align: left; padding: 4px 8px; white-space: nowrap; }
-  .items .act:hover:not(:disabled) { background: var(--muted, rgba(127,127,127,.12)); border-color: transparent; }
+  .items .act:hover:not(:disabled) { background: var(--c-muted); border-color: transparent; }
   .row > .sub, .row > .summary, .row > pre { grid-column: 3 / -1; }
   @container (max-width: 560px) { .row > .sub, .row > .summary, .row > pre { grid-column: 2 / -1; } }
   /* A PR the tab badge counts: an unread dot before its title, in Primer accent blue. */
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #4493f8; margin: 0 6px 1px 0; vertical-align: middle; }
   a.title { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; margin-right: 4px; }
-  a.title:hover { text-decoration: underline; color: var(--primary, #2eaadc); }
+  a.title:hover { text-decoration: underline; color: var(--c-primary); }
   .head .pill { display: inline-block; vertical-align: 1px; margin: 1px 4px 1px 0; }
   .info { display: block; }
   .info, .sub { font-size: 13px; }
-  .info, .sub { color: var(--muted-foreground, #9198a1); }
+  .info, .sub { color: var(--c-muted-fg); }
   .pill { padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; white-space: nowrap;
-    border: 1px solid var(--border, #2f2f2f); color: var(--muted-foreground, #9198a1); }
+    border: 1px solid var(--c-border); color: var(--c-muted-fg); }
   .pill.approved, .pill.draft, .pill.merged, .pill.closed { color: #fff; border-color: transparent; }
   .pill.approved { background: #238636; }
   .pill.draft { background: #656c76; }
@@ -75,7 +79,7 @@ const CSS = `
   .pill.failed { color: #ff7b72; }
   .pill.pending { color: #d29922; } /* Primer attention, 5.7:1 on #2a2a2a */
   .pill.published { color: #4493f8; } /* Primer accent, 4.6:1 on #2a2a2a */
-  .pill.busy { color: var(--primary, #2eaadc); }
+  .pill.busy { color: var(--c-primary); }
   /* The agent's priority: P0 and P1 filled (white on each is 4.6:1), P2 in attention yellow, P3 muted. */
   .pill.prio { font-weight: 600; cursor: help; }
   .pill.unranked { font-weight: 500; border-style: dashed; }
@@ -85,8 +89,8 @@ const CSS = `
   .pill.p2 { color: #d29922; }
   .pill.conflict { color: #ff7b72; } /* 5.7:1 on #2a2a2a */
   .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
-    color: var(--muted-foreground, #9198a1); cursor: pointer; text-decoration: none; }
-  .act:hover:not(:disabled) { border-color: var(--border, #2f2f2f); color: var(--foreground, inherit); }
+    color: var(--c-muted-fg); cursor: pointer; text-decoration: none; }
+  .act:hover:not(:disabled) { border-color: var(--c-border); color: var(--c-fg); }
   .act:disabled { opacity: .5; cursor: default; }
   a { color: inherit; }
   button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
@@ -99,7 +103,7 @@ const CSS = `
   .summary textarea { box-sizing: border-box; width: 100%; height: 240px; resize: vertical; color: inherit; border: 0; }
   @supports (field-sizing: content) { .summary textarea { field-sizing: content; height: auto; min-height: 4lh; } } /* as tall as its text, up to max-height */
   pre, .summary textarea { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; overflow: auto; max-height: 320px;
-    background: var(--muted, rgba(127,127,127,.12)); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; white-space: pre-wrap; }
+    background: var(--c-muted); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; white-space: pre-wrap; }
 `;
 
 // 16px state glyphs drawn for this tab, stroked in the state colour: [element, attributes].

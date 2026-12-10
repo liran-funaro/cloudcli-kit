@@ -725,10 +725,14 @@ AI-written message clearly marked as from a bot.
     repo has, in `e.labels`; the plugin never creates one of them, and
     never adds a second priority.
   The entry records `labeled` (the names added), and no later publish
-  labels again. A failed label leaves the review published, says `label
-  failed: …` in the detail, and the next publish retries, as does a run
-  with nothing to publish on a PR the plugin has published (`publishedAt`)
-  but not labelled (`labelOnce`).
+  labels again. A failed label leaves the review published and says `label
+  failed: …` in the detail. Every poll then labels (`labelOnce`) each open
+  PR that is not busy, has a published review (`published`, his or the
+  plugin's, or `publishedAt`), has the agent's `labels`, and is not
+  `labeled` yet; a failure goes in the poll's errors. A PR reviewed before
+  labels existed has no `labels`: `needsRank` asks for a rank turn, whose
+  message lists the repo's labels and whose block adds `labels` to the
+  pair (names the repo lacks are dropped).
 
 
 > Builder: verify what happens to an existing pending comment after the PR
