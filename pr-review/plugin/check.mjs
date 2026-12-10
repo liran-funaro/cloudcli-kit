@@ -2195,7 +2195,7 @@ for (const [name, fn] of tests) {
           w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: false, mySubmittedAt: T })];
           await S.pollOnce(w.deps);
           assert.deepEqual([w.calls.labelPR, w.pr1().labeled, w.pr1().needsRun], [[[1, 'P2', ['bug']]], ['P2', 'bug'], false], 'the next poll labels it, and starts no run');
-          assert.match(w.pr1().statusDetail, /labelled P2, bug$/);
+          assert.equal(w.pr1().statusDetail, 'published; labelled P2, bug', 'the earlier failure is gone from the detail');
           await S.pollOnce(w.deps);
           assert.equal(w.calls.labelPR.length, 1, 'once');
           // Reviewed before labels existed, and published by Liran: labelled once a rank turn has picked them.

@@ -178,7 +178,8 @@ export async function pollOnce(deps) {
       if (e.repo !== repo || !seen.has(e.key) || e.labeled || e.labels === undefined || !(e.published || e.publishedAt) || BUSY.includes(e.status)) continue;
       const l = await labelOnce(e, deps);
       Object.assign(e, l.fields);
-      if (l.fields.labeled) e.statusDetail = [e.statusDetail, ...l.notes].filter(Boolean).join('; ');
+      // The earlier failure is the last part of its publish's note ("published, label failed: …"): it goes.
+      if (l.fields.labeled) e.statusDetail = [(e.statusDetail ?? '').replace(/,? ?label failed: .*$/s, ''), ...l.notes].filter(Boolean).join('; ');
       else errors.push(...l.notes.map((n) => `${e.key}: ${n}`));
     }
   }
