@@ -848,13 +848,15 @@ is new since the last published review. It is empty when it would change nothing
 which is often. GitHub won't set the body of a pending review that has none, and drops an API-set
 body on submit (community discussions #188646, #213043, #213044), so the plugin never writes the
 draft's body: the PR summary becomes the review's body when it is published, passed to the submit
-itself. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The tab's
-**Summary** opens them: "For you", then "For the PR" with a **Copy** button, or "No PR summary
+itself. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The chevron left of a
+PR's row opens them, one PR at a time: "For you", then "For the PR" with a **Copy** button, or "No PR summary
 needed: the comments say it all".
 
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
 merged, closed), the title, its number and author, pills for the priority, `Approved`, the merge
-state, the mode, `imported` and the run status, and the row's actions on the right. The merge state
+state, the mode, `imported` and the run status. The row's actions (Open session, the log, Apply
+from session, Publish, Review now) are in its **⋯** menu on the right, so they take no width; a
+click outside it or Esc closes it. The merge state
 is GitHub's: `needs rebase` (conflicts with the base), `behind base`, `checks failing` or `blocked`,
 and nothing when the PR is clean; GitHub works it out lazily, so a new or just-pushed PR shows its
 state from the next poll. A PR is approved when GitHub's
@@ -1023,11 +1025,12 @@ and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom
 
 The review goes out under your account, so everything the agent wrote is marked as AI-written:
 
-- each comment or reply the agent wrote ends with the line `<sub>🤖 AI-generated</sub>`, and one of
-  the agent's that you edited with `<sub>🤖 AI-generated, edited by Liran</sub>`. Your own comments
-  get no mark. The agent never writes the mark: the plugin adds it, by editing the comment just
-  before the submit. It is never added twice, and one variant replaces the other when the origin
-  changed;
+- each comment or reply the agent wrote starts with the line `<sub>🤖 AI-generated</sub>`, and one
+  of the agent's that you edited with `<sub>🤖 AI-generated, edited by Liran</sub>`, so the author
+  sees it before the text. Your own comments get no mark. The agent never writes the mark: the
+  plugin adds it, by editing the comment just before the submit. It is never added twice, one
+  variant replaces the other when the origin changed, and a mark at the foot (comments marked before
+  it moved to the top) moves up;
 - the review body opens with `🤖 This review was written by an AI agent (Claude) and posted
   automatically from Liran's account. Comments marked 🤖 are AI-generated.`, followed by the PR
   summary, and by any body you started by hand. With no PR summary, the body is that line.

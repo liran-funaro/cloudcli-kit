@@ -679,13 +679,15 @@ AI-written message clearly marked as from a bot.
   never published automatically: the detail says `held: read-only review,
   press Publish`. With `autoPublish: false`, every run is held (`held:
   autoPublish is off, press Publish`).
-- **The marks.** Agent text only, as a footer line after a blank line, added
-  by the plugin just before the submit (the agent never writes it): each
-  comment or reply whose origin is `agent` ends with `<sub>🤖
-  AI-generated</sub>`, one whose origin is `liran-edited` with `<sub>🤖
-  AI-generated, edited by Liran</sub>`, and a `liran-added` one is left
-  exactly as he wrote it. `withMark` (logic.mjs) strips any mark first, so it
-  is never added twice and one variant replaces the other. Each mark is an
+- **The marks.** Agent text only, as the first line, then a blank line
+  (Liran's call: the author sees it before the text), added by the plugin
+  just before the submit (the agent never writes it): each comment or reply
+  whose origin is `agent` starts with `<sub>🤖 AI-generated</sub>`, one
+  whose origin is `liran-edited` with `<sub>🤖 AI-generated, edited by
+  Liran</sub>`, and a `liran-added` one is left exactly as he wrote it.
+  `withMark` (logic.mjs) strips any mark first, wherever it is (the first
+  marks went at the foot), so it is never added twice, one variant replaces
+  the other, and a foot mark moves to the top. Each mark is an
   `updatePullRequestReviewComment` on a comment whose body changes.
   `tagOrigins` compares bodies without the mark, and hands them to the agent
   without it, so a marked draft (a publish that failed after marking) keeps
@@ -716,7 +718,7 @@ AI-written message clearly marked as from a bot.
   - the priority, `e.priority`, unless the PR has any `P0`–`P3` label
     (that one stands). A missing priority label is created in the repo
     from `PRIORITY_LABELS` (logic.mjs: the tab's pill colours,
-    descriptions from the scale); `already_exists` is ignored;
+    descriptions from the scale); a 422 (it exists; gh prints only "Validation Failed") is ignored;
   - the block's optional `labels`: the agent's pick from `labels.md`, the
     repo's labels with their descriptions (the priority ones aside),
     written to the context on every run. `write` keeps only names the
@@ -833,8 +835,10 @@ order, newest end first. Each row shows:
   or `skipped`, the elapsed time for `slow`;
 - the last run time;
 - "N of your comments changed", which opens the log;
-- "Summary", when the last run left a brief or a PR summary: a panel in two
-  parts, rendered as text only. "For you" shows the brief read-only ("No
+- a chevron, left of the state icon, when the last run left a brief or a
+  PR summary ("Show summary" / "Hide summary", `aria-expanded`). Only one
+  PR's summary is open at a time: opening one closes the other. The
+  panel is in two parts, rendered as text only. "For you" shows the brief read-only ("No
   brief yet" for a review from before it). "For the PR" shows the PR summary
   with a "Copy" button (it selects the text instead when the clipboard isn't
   available) that copies the PR summary only, saying it is posted as the
@@ -842,6 +846,12 @@ order, newest end first. Each row shows:
   or, when it is empty, "No PR summary needed: the comments say it all",
   with no Copy;
 - "Open session", plus "imported" or "Earlier session" where they apply.
+
+The actions sit in a `<details>` **⋯** menu at the row's right ("Actions
+for #N"): Open session, Earlier session, the log, Apply from session,
+Publish, and Review now or Review anyway. One menu is open at a time; it
+stays open across the 30 s refresh, and a click outside it or Esc closes
+it. A click on an item that acts closes it on the re-render.
 - "Apply from session", for an open PR with a session, with its last result
   or error shown in the row.
 - "Publish", on a row whose draft is open (`publishable`: stored status

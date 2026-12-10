@@ -187,16 +187,17 @@ export function statusFor(entry, now) {
  * @typedef {{id:string, body:string, comments:Comment[]}} Draft
  */
 
-// The bot mark the plugin puts at the foot of the AI text it publishes, and the line the review body opens with.
+// The bot mark the plugin puts at the top of the AI text it publishes, and the line the review body opens with.
 const MARK_TEXT = { agent: '🤖 AI-generated', 'liran-edited': '🤖 AI-generated, edited by Liran' };
-const MARK_RE = /(?:\r?\n)*<sub>🤖 AI-generated(?:, edited by Liran)?<\/sub>[ \t]*/g;
+const MARK = '(?:\\r?\\n)*<sub>🤖 AI-generated(?:, edited by Liran)?<\\/sub>[ \\t]*(?:\\r?\\n)*';
 export const DISCLOSURE = "🤖 This review was written by an AI agent (Claude) and posted automatically from Liran's account. Comments marked 🤖 are AI-generated.";
-export const stripMark = (body) => body.replace(MARK_RE, '');
-// A comment's body with the mark its origin calls for: idempotent, and the other variant is replaced.
+// The body without its mark, wherever it is (the top now, the foot on comments marked before).
+export const stripMark = (body) => (new RegExp(MARK).test(body) ? body.replace(new RegExp(MARK, 'g'), '\n\n').trim() : body);
+// A comment's body with the mark its origin calls for, on its first line: idempotent, and the other variant is replaced.
 // Liran's own comments (`liran-added`) are left exactly as he wrote them.
 export function withMark(body, origin) {
   const mark = MARK_TEXT[origin];
-  return mark ? `${stripMark(body).trimEnd()}\n\n<sub>${mark}</sub>` : body;
+  return mark ? `<sub>${mark}</sub>\n\n${stripMark(body).trimEnd()}` : body;
 }
 // The published review's body: the disclosure, then the agent's PR summary, then any body Liran started by hand.
 export const reviewBody = (summary, his = '') => [DISCLOSURE, summary, his].map((s) => (s ?? '').trim()).filter(Boolean).join('\n\n');

@@ -194,18 +194,21 @@ const tests = [
     assert.deepEqual(t.comments.map((x) => x.origin), ['liran-added', 'agent']);
     assert.deepEqual(t.deleted.map((x) => x.id), ['c3']);
   }],
-  ['the bot mark: added to AI text only, never twice, and the variant follows the origin', () => {
+  ['the bot mark: added to AI text only, on top, never twice, and the variant follows the origin', () => {
     const A = '<sub>🤖 AI-generated</sub>';
     const E = '<sub>🤖 AI-generated, edited by Liran</sub>';
-    assert.equal(L.withMark('a point', 'agent'), `a point\n\n${A}`);
-    assert.equal(L.withMark('a point', 'liran-edited'), `a point\n\n${E}`);
+    assert.equal(L.withMark('a point', 'agent'), `${A}\n\na point`);
+    assert.equal(L.withMark('a point', 'liran-edited'), `${E}\n\na point`);
     assert.equal(L.withMark('his point', 'liran-added'), 'his point', "Liran's own comment gets none");
     assert.equal(L.withMark(`his ${A} copy`, 'liran-added'), `his ${A} copy`, 'and his text is left exactly as it is');
     for (const o of ['agent', 'liran-edited']) assert.equal(L.withMark(L.withMark('x\n', o), o), L.withMark('x\n', o), `idempotent: ${o}`);
-    assert.equal(L.withMark(`a point\n\n${A}`, 'liran-edited'), `a point\n\n${E}`, 'one variant replaces the other');
-    assert.equal(L.withMark(`a point\r\n\r\n${E}`, 'agent'), `a point\n\n${A}`, 'also after a web edit (CRLF)');
-    assert.equal(L.withMark(`a\n\n${A}\n\nmore\n\n${A}`, 'agent'), `a\n\nmore\n\n${A}`, 'a mark in the middle is not kept twice');
-    assert.equal(L.stripMark(`a point\n\n${E}`), 'a point');
+    assert.equal(L.withMark(`${A}\n\na point`, 'liran-edited'), `${E}\n\na point`, 'one variant replaces the other');
+    assert.equal(L.withMark(`${E}\r\n\r\na point`, 'agent'), `${A}\n\na point`, 'also after a web edit (CRLF)');
+    assert.equal(L.withMark(`a point\n\n${A}`, 'agent'), `${A}\n\na point`, 'a mark at the foot, from before, moves to the top');
+    assert.equal(L.withMark(`a\n\n${A}\n\nmore\n\n${A}`, 'agent'), `${A}\n\na\n\nmore`, 'a mark in the middle is not kept twice');
+    assert.equal(L.stripMark(`${E}\n\na point`), 'a point');
+    assert.equal(L.stripMark(`a point\n\n${E}`), 'a point', 'at the foot too');
+    assert.equal(L.stripMark(`${A}\n\n\`\`\`suggestion\nx\n\`\`\``), '```suggestion\nx\n```', 'the body under it is kept whole');
     assert.equal(L.stripMark('no mark'), 'no mark');
     assert.equal(L.reviewBody('Please split it.'), `${L.DISCLOSURE}\n\nPlease split it.`);
     assert.equal(L.reviewBody(''), L.DISCLOSURE, 'an empty PR summary leaves the disclosure alone');
@@ -612,9 +615,15 @@ if (domAt >= 0) {
   assert.equal(shadow.querySelector('pre.log').textContent, 'log line <b>1</b>', 'log opens in a pre panel');
   assert.ok(calls.includes('log?key=Chaguar%2Fcommitter%23933'));
   const buttons = (r, t) => [...r.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') ?? b.textContent) === t);
-  assert.equal(buttons(rowOf(7), 'Summary').length, 0, 'no Summary control without a summary or a brief');
-  buttons(rowOf(933), 'Summary')[0].click();
-  const panel = rowOf(933).querySelector('.summary');
+  // The summary opens from the chevron left of the row, one at a time; the tab re-renders, so rows are looked up again.
+  const cur = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`);
+  const chev = (n) => cur(n).querySelector('button.exp');
+  assert.deepEqual([chev(7), cur(7).querySelector('span.exp') !== null], [null, true], 'no chevron without a summary or a brief, but its column stays');
+  assert.deepEqual([chev(933).getAttribute('aria-label'), chev(933).getAttribute('aria-expanded'), chev(933).getAttribute('title')], ['Show summary', 'false', 'Show summary']);
+  assert.equal(shadow.querySelectorAll('button[aria-label="Summary"]').length, 0, 'no Summary button any more');
+  chev(933).click();
+  assert.deepEqual([chev(933).getAttribute('aria-label'), chev(933).getAttribute('aria-expanded')], ['Hide summary', 'true']);
+  const panel = cur(933).querySelector('.summary');
   const box = panel.querySelector('textarea.body');
   assert.deepEqual([...panel.querySelectorAll('.part')].map((x) => x.textContent), ['For you', 'For the PR'], 'two parts: the brief, then the PR summary');
   assert.equal(panel.querySelector('textarea.brief').value, `### What it does\n${evil}`, 'the brief is shown as text');
@@ -636,20 +645,43 @@ if (domAt >= 0) {
   assert.deepEqual([box.selectionStart, box.selectionEnd], [0, box.value.length], 'without a clipboard the summary is selected');
   assert.match(panel.querySelector('button').textContent, /by hand/);
   if (nav) Object.defineProperty(globalThis, 'navigator', nav);
-  buttons(rowOf(933), 'Summary')[0].click();
-  assert.equal(rowOf(933).querySelector('.summary'), null, 'Summary toggles the panel closed');
-  assert.ok(rowOf(933).querySelector('pre.log'), 'the log panel stays open');
-  buttons(rowOf(32), 'Summary')[0].click(); // a brief, and no PR summary
-  const only = rowOf(32).querySelector('.summary');
+  chev(32).click(); // a brief, and no PR summary
+  assert.equal(cur(933).querySelector('.summary'), null, 'opening another summary closes the first: one at a time');
+  assert.equal(shadow.querySelectorAll('.summary').length, 1);
+  assert.ok(cur(933).querySelector('pre.log'), 'the log panel stays open');
+  chev(933).click();
+  chev(933).click();
+  assert.deepEqual([cur(933).querySelector('.summary'), chev(933).getAttribute('aria-expanded'), shadow.querySelectorAll('.summary').length], [null, 'false', 0], 'the chevron toggles it closed');
+  chev(32).click();
+  const only = cur(32).querySelector('.summary');
   assert.equal(only.querySelector('textarea.brief').value, 'Start at a.go.');
   assert.match(only.textContent, /No PR summary needed: the comments say it all/, 'an empty PR summary says so');
   assert.deepEqual([only.querySelector('textarea.body'), only.querySelectorAll('button').length], [null, 0], 'with nothing to copy');
-  buttons(rowOf(32), 'Summary')[0].click();
-  assert.deepEqual([rowOf(32).querySelector('.summary'), /No PR summary/.test(rowOf(32).textContent)], [null, false], 'and closes whole');
-  buttons(rowOf(31), 'Summary')[0].click(); // reviewed before the brief existed
-  assert.match(rowOf(31).querySelector('.summary').textContent, /No brief yet: the next review writes one\..*For the PR/);
-  assert.equal(rowOf(31).querySelector('textarea.body').value, 'Please split it.');
-  buttons(rowOf(31), 'Summary')[0].click();
+  chev(32).click();
+  assert.deepEqual([cur(32).querySelector('.summary'), /No PR summary/.test(cur(32).textContent)], [null, false], 'and closes whole');
+  chev(31).click(); // reviewed before the brief existed
+  assert.match(cur(31).querySelector('.summary').textContent, /No brief yet: the next review writes one\..*For the PR/);
+  assert.equal(cur(31).querySelector('textarea.body').value, 'Please split it.');
+  chev(31).click();
+  // The actions sit in a ⋯ menu: one open at a time, closed by an outside click or Esc.
+  const menuOf = (n) => cur(n).querySelector('details.menu');
+  assert.equal(menuOf(933).querySelector('summary').getAttribute('aria-label'), 'Actions for #933');
+  assert.deepEqual([...menuOf(933).querySelectorAll('.items .act')].map((b) => b.getAttribute('aria-label')),
+    ['Open session', 'Earlier session', '2 of your comments changed', 'Apply from session', 'Review now'], 'the row\'s actions are in its menu');
+  assert.equal(shadow.querySelectorAll('.row > .act, .acts').length, 0, 'none of them on the row itself');
+  menuOf(933).open = true;
+  menuOf(933).dispatchEvent(new dom.window.Event('toggle'));
+  menuOf(7).open = true;
+  menuOf(7).dispatchEvent(new dom.window.Event('toggle'));
+  assert.deepEqual([menuOf(933).open, menuOf(7).open], [false, true], 'opening a menu closes the other');
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+  assert.equal(menuOf(7).open, false, 'Esc closes it');
+  menuOf(7).open = true;
+  menuOf(7).dispatchEvent(new dom.window.Event('toggle'));
+  menuOf(7).querySelector('summary').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, composed: true }));
+  menuOf(7).open = true; // the click inside toggles it as a browser would; reopen it
+  document.body.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, composed: true }));
+  assert.equal(menuOf(7).open, false, 'a click outside closes it');
   // Review now and Refresh. From here the tab re-renders, so rows are looked up again.
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const liveRow = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`);
@@ -2029,7 +2061,7 @@ for (const [name, fn] of tests) {
           assert.equal(g.submits.length, 1, 'submitted once');
           const { input, comments } = g.submits[0];
           assert.deepEqual(input, { pullRequestReviewId: 'R', event: 'COMMENT', body: `${L.DISCLOSURE}\n\nPlease split it.` }, 'a COMMENT, with the disclosure and the PR summary');
-          assert.deepEqual(comments, [['c1', `mine\n\n${A}`], ['c2', `his edit\n\n${E}`], ['c3', 'his'], ['n3', `new point\n\n${A}`]],
+          assert.deepEqual(comments, [['c1', `${A}\n\nmine`], ['c2', `${E}\n\nhis edit`], ['c3', 'his'], ['n3', `${A}\n\nnew point`]],
             'the agent\'s comments are marked, the one Liran edited says so, and his own is untouched');
           assert.ok(!g.sent.some(([n, i]) => n === 'SubmitPullRequestReview' && i.event !== 'COMMENT'), 'never APPROVE or REQUEST_CHANGES');
           assert.deepEqual(g.sent.slice(-4).map(([n]) => n), ['UpdatePullRequestReviewComment', 'UpdatePullRequestReviewComment', 'UpdatePullRequestReviewComment', 'SubmitPullRequestReview'], 'the marks, then the submit');
@@ -2067,7 +2099,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].publishable], ['pending-review', true], 'the tab offers Publish');
           assert.deepEqual(await publishRpc(w), { result: 'published' });
           assert.equal(g.submits.length, 1);
-          assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`]);
+          assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`${A}\n\nmine`, `${E}\n\nhis edit`, 'his', `${A}\n\nnew point`]);
           assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.pr1().published, w.pr1().publishedReviewId], ['reviewed', 'published, labelled P2', true, 'R']);
           assert.ok(!fs.existsSync(posted(w)));
           assert.equal(w.calls.runAgent.length, 1, 'Publish never calls the agent');
@@ -2100,7 +2132,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([e.status, e.statusDetail, e.published, e.publishedAt], ['reviewed', 'publish failed: gh: HTTP 502', false, undefined]);
           assert.ok(g.live && fs.existsSync(posted(w)), 'the draft and posted.json stay');
           assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'Please split it.', 'and the summary');
-          assert.deepEqual(g.live.comments.map((x) => x.body), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`], 'the marks that landed');
+          assert.deepEqual(g.live.comments.map((x) => x.body), [`${A}\n\nmine`, `${E}\n\nhis edit`, 'his', `${A}\n\nnew point`], 'the marks that landed');
           assert.deepEqual(L.tagOrigins(g.live, JSON.parse(fs.readFileSync(posted(w), 'utf8'))).comments.map((x) => x.origin), ['agent', 'liran-edited', 'liran-added', 'agent'],
             'a marked comment of the agent\'s is still the agent\'s');
           assert.deepEqual(S.statusJson(w.deps).prs[0].publishable, true);
@@ -2110,7 +2142,7 @@ for (const [name, fn] of tests) {
           const before = g.sent.length;
           assert.deepEqual(await publishRpc(w), { result: 'published' });
           assert.deepEqual(g.sent.slice(before).map(([n]) => n), ['SubmitPullRequestReview'], 'the marks are there already: only the submit');
-          assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`], 'each marked once');
+          assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`${A}\n\nmine`, `${E}\n\nhis edit`, 'his', `${A}\n\nnew point`], 'each marked once');
           assert.deepEqual([w.pr1().status, w.pr1().published, w.pr1().statusDetail], ['reviewed', true, 'published, labelled P2']);
         }],
         ['publish: the first published review labels the PR with its priority and the agent\'s labels; a failed label retries on the next publish, then never again', async () => {
@@ -2164,7 +2196,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual(f.calls.slice(1), [
             ['api', '-X', 'POST', 'repos/O/r/labels', '-f', 'name=P0', '-f', 'color=da3633', '-f', `description=${L.PRIORITY_LABELS.P0.description}`],
             ['api', '-X', 'POST', 'repos/O/r/issues/7/labels', '-f', 'labels[]=P0', '-f', 'labels[]=bug']]);
-          f = fake([], '{"errors":[{"code":"already_exists"}]} (HTTP 422)');
+          f = fake([], 'gh: Validation Failed (HTTP 422)'); // what gh really prints for a label that exists
           assert.deepEqual(await realIo.labelPR('O/r', 7, 'P2', [], f.gh), { added: ['P2'], kept: null }, 'the label exists: it is just added');
           f = fake([], 'HTTP 403');
           await assert.rejects(realIo.labelPR('O/r', 7, 'P2', [], f.gh), /403/);

@@ -279,7 +279,7 @@ export async function labelPR(repo, number, priority, labels = [], gh = (args) =
     try {
       await gh(['api', '-X', 'POST', `repos/${repo}/labels`, '-f', `name=${priority}`, '-f', `color=${color}`, '-f', `description=${description}`]);
     } catch (err) {
-      if (!/already_exists/.test(err.message)) throw err;
+      if (!/\(HTTP 422\)/.test(err.message)) throw err; // it exists: gh prints only "Validation Failed (HTTP 422)"
     }
   }
   await gh(['api', '-X', 'POST', `repos/${repo}/issues/${number}/labels`, ...add.flatMap((n) => ['-f', `labels[]=${n}`])]);

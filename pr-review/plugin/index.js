@@ -1,8 +1,9 @@
 /* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
    GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
-   Review now (POST run) queues one PR, Apply from session (POST apply) writes the
+   each row's ⋯ menu holds its actions: Review now (POST run) queues one PR, Apply from session (POST apply) writes the
    newest review block from its session, shown inline in the row, and Publish (POST publish)
-   submits a PR's open draft, marked as AI-written, after a confirmation. Open PRs are grouped per repo: waiting,
+   submits a PR's open draft, marked as AI-written, after a confirmation. The chevron left of a row opens its
+   summary; one at a time. Open PRs are grouped per repo: waiting,
    pending-review, published-review, approved, then drafts, each group by the agent's priority (P0 first,
    none last), then the newest PR first; merged and closed ones from every repo go last, newest end first. Every string from the server goes in via textContent: PR titles and details
    are written by other people.
@@ -32,15 +33,30 @@ const CSS = `
   h3 .count { font-weight: 400; color: var(--muted-foreground, #9198a1); }
   section .empty { margin: 0; padding: 5px 10px; border-top: 1px solid var(--border, #2f2f2f); }
   .wrap { container-type: inline-size; }
-  /* GitHub's list: the icon in its own column, the title and pills as flowing text, the meta line under them,
-     the actions on the right; on a narrow panel the actions drop under the meta line. */
-  .row { padding: 6px 10px; border-top: 1px solid var(--border, #2f2f2f); display: grid;
-    grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: start; }
-  svg.state { grid-column: 1; margin-top: 2px; }
-  .main { grid-column: 2; min-width: 0; }
-  .acts { grid-column: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
-  .row > :not(svg):not(.main):not(.acts) { grid-column: 2 / -1; }
-  @container (max-width: 560px) { .acts { grid-column: 2 / -1; justify-content: flex-start; margin: 2px 0 0 -6px; } }
+  /* GitHub's list: the expand chevron and the state icon in their own columns, the title and pills as flowing
+     text, the meta line under them, and the actions in a ⋯ menu on the right. Details and panels go below. */
+  .row { padding: 6px 10px 6px 4px; border-top: 1px solid var(--border, #2f2f2f); display: grid;
+    grid-template-columns: 18px 16px minmax(0, 1fr) auto; column-gap: 6px; align-items: start; }
+  .exp { grid-column: 1; width: 18px; height: 18px; padding: 0; margin-top: 1px; border: 0; border-radius: 4px; background: none;
+    color: var(--muted-foreground, #9198a1); cursor: pointer; display: grid; place-items: center; }
+  .exp:hover { color: var(--foreground, inherit); background: var(--muted, rgba(127,127,127,.12)); }
+  .exp svg { transition: transform .12s; }
+  .exp[aria-expanded="true"] svg { transform: rotate(90deg); }
+  span.exp { cursor: default; }
+  svg.state { grid-column: 2; margin-top: 2px; }
+  .main { grid-column: 3; min-width: 0; }
+  .menu { grid-column: 4; position: relative; }
+  .menu > summary { list-style: none; cursor: pointer; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; line-height: 20px;
+    color: var(--muted-foreground, #9198a1); font-weight: 700; letter-spacing: 1px; user-select: none; }
+  .menu > summary::-webkit-details-marker { display: none; }
+  .menu > summary:hover, .menu[open] > summary { border-color: var(--border, #2f2f2f); color: var(--foreground, inherit); }
+  .items { position: absolute; right: 0; top: calc(100% + 2px); z-index: 10; min-width: 170px; padding: 4px; display: flex; flex-direction: column;
+    background: var(--popover, var(--background, #1e1e1e)); border: 1px solid var(--border, #2f2f2f); border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+  .items .act { display: block; text-align: left; padding: 4px 8px; white-space: nowrap; }
+  .items .act:hover:not(:disabled) { background: var(--muted, rgba(127,127,127,.12)); border-color: transparent; }
+  .row > .sub, .row > .summary, .row > pre { grid-column: 3 / -1; }
+  @container (max-width: 560px) { .row > .sub, .row > .summary, .row > pre { grid-column: 2 / -1; } }
   a.title { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; margin-right: 4px; }
   a.title:hover { text-decoration: underline; color: var(--primary, #2eaadc); }
   .head .pill { display: inline-block; vertical-align: 1px; margin: 1px 4px 1px 0; }
@@ -143,12 +159,15 @@ function build(root, host) {
   const wrap = el('div', { class: 'wrap' });
   shadow.append(el('style', { text: CSS }), wrap);
   const openLogs = new Map(); // key -> log text, so a refresh keeps panels open
-  const openSummaries = new Set();
+  let expanded = null; // the one PR whose summary is open
+  let openMenu = null; // the PR whose ⋯ menu is open, kept across refreshes
+  let last = null; // the last status, to re-render without a fetch
   const applied = new Map(); // key -> the last Apply from session's result or error, kept across refreshes
   let notice = ''; // the last button's error, shown until the next click
 
   // A button's RPC, then a re-render. A refusal comes back as `{error}`.
   async function act(button, busy, what, call) {
+    openMenu = null; // the re-render closes the menu
     button.disabled = true;
     button.textContent = busy;
     notice = '';
@@ -190,16 +209,18 @@ function build(root, host) {
     panel.append(el('div', { class: 'sub hint', text: 'Posted as the review body, under the AI disclosure line, when the review is published.' }), box, copy);
   }
 
-  function toggleSummary(p, tr) {
-    const open = tr.querySelector('.summary');
-    if (open) {
-      open.remove();
-      openSummaries.delete(p.key);
-    } else {
-      showSummary(tr, p);
-      openSummaries.add(p.key);
-    }
+  // One summary open at a time: opening one closes the other.
+  function toggleSummary(p) {
+    expanded = expanded === p.key ? null : p.key;
+    if (last) wrap.replaceChildren(...render(last));
   }
+
+  const chevron = () => {
+    const i = svg('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 2,
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+    i.append(svg('path', { d: 'M6 3.5l4.5 4.5L6 12.5' }));
+    return i;
+  };
 
   async function toggleLog(key, tr) {
     const open = tr.querySelector('pre.log');
@@ -243,23 +264,36 @@ function build(root, host) {
     if (p.mode === 'auto') line.append(el('span', { class: 'pill tag', text: 'auto' }));
     if (p.imported) line.append(el('span', { class: 'pill tag', text: 'imported' }));
     line.append(el('span', { class: `pill run ${runClass(p.status)}`.trim(), text: p.status }));
-    const acts = el('span', { class: 'acts' });
-    if (p.sessionId) acts.append(action('a', 'Session', 'Open session', { href: `/session/${encodeURIComponent(p.sessionId)}` }));
-    if (p.earlierSessionId) acts.append(action('a', 'Earlier', 'Earlier session', { href: `/session/${encodeURIComponent(p.earlierSessionId)}` }));
-    if (p.summary || p.brief) {
-      const b = action('button', 'Summary', 'Summary', { type: 'button' });
-      b.addEventListener('click', () => toggleSummary(p, tr));
-      acts.append(b);
+    // The summary behind a chevron, the actions behind ⋯.
+    const hasSummary = !!(p.summary || p.brief);
+    let exp = el('span', { class: 'exp' });
+    if (hasSummary) {
+      const label = expanded === p.key ? 'Hide summary' : 'Show summary';
+      exp = el('button', { class: 'exp', type: 'button', title: label, 'aria-label': label, 'aria-expanded': String(expanded === p.key) }, chevron());
+      exp.addEventListener('click', () => toggleSummary(p));
     }
+    const acts = el('div', { class: 'items' });
+    const menu = el('details', { class: 'menu' }, el('summary', { title: 'Actions', 'aria-label': `Actions for #${p.number}` }, '⋯'), acts);
+    if (openMenu === p.key) menu.open = true;
+    menu.addEventListener('toggle', () => {
+      if (menu.open) {
+        openMenu = p.key;
+        for (const m of wrap.querySelectorAll('details.menu[open]')) if (m !== menu) m.open = false;
+      } else if (openMenu === p.key) openMenu = null;
+    });
+    if (p.sessionId) acts.append(action('a', 'Open session', 'Open session', { href: `/session/${encodeURIComponent(p.sessionId)}` }));
+    if (p.earlierSessionId) acts.append(action('a', 'Earlier session', 'Earlier session', { href: `/session/${encodeURIComponent(p.earlierSessionId)}` }));
     if (p.liranChanges > 0) {
-      const b = action('button', `Log (${p.liranChanges})`, `${p.liranChanges} of your comments changed`, { type: 'button' });
-      b.addEventListener('click', () => toggleLog(p.key, tr));
+      const label = `${p.liranChanges} of your comments changed`;
+      const b = action('button', `Log: ${label}`, label, { type: 'button' });
+      b.addEventListener('click', () => { menu.open = false; toggleLog(p.key, tr); });
       acts.append(b);
     }
     if (p.sessionId && !ended(p)) {
-      const b = action('button', 'Apply', 'Apply from session', { type: 'button' });
+      const b = action('button', 'Apply from session', 'Apply from session', { type: 'button' });
       b.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
       b.addEventListener('click', async () => {
+        openMenu = null;
         b.disabled = true;
         b.textContent = 'Applying…';
         let r;
@@ -275,7 +309,7 @@ function build(root, host) {
     }
     if (p.publishable && !ended(p)) {
       // The open draft goes out under Liran's account, so he confirms it, naming the PR.
-      const pub = action('button', 'Publish', 'Publish to GitHub', { type: 'button' });
+      const pub = action('button', 'Publish to GitHub', 'Publish to GitHub', { type: 'button' });
       pub.disabled = /^(running|slow|queued)/.test(p.status);
       pub.addEventListener('click', () => {
         if (!confirm(`${p.repo}#${p.number}: ${p.title}\n\nPublish this review to GitHub from your account, with the bot marks?`)) return;
@@ -298,11 +332,11 @@ function build(root, host) {
       now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
       acts.append(now);
     }
-    tr.append(stateIcon(ended(p) ? p.status : p.draft ? 'draft' : 'open'), el('div', { class: 'main' }, line, info), acts);
+    tr.append(exp, stateIcon(ended(p) ? p.status : p.draft ? 'draft' : 'open'), el('div', { class: 'main' }, line, info), menu);
     if (p.statusDetail) tr.append(el('div', { class: 'sub', text: p.statusDetail }));
     const a = applied.get(p.key);
     if (a) tr.append(el('div', { class: a.error ? 'sub err applied' : 'sub applied', text: a.error ?? a.text }));
-    if ((p.summary || p.brief) && openSummaries.has(p.key)) showSummary(tr, p);
+    if (hasSummary && expanded === p.key) showSummary(tr, p);
     if (openLogs.has(p.key)) showLog(p.key, tr, openLogs.get(p.key));
     return tr;
   }
@@ -346,14 +380,31 @@ function build(root, host) {
   async function load() {
     let kids;
     try {
-      kids = render(await host.rpc('GET', 'status'));
+      last = await host.rpc('GET', 'status');
+      kids = render(last);
     } catch (e) {
       kids = [el('p', { class: 'err', text: `could not load status: ${e?.message || e}` })];
     }
     if (timer !== null) wrap.replaceChildren(...kids); // not after unmount
   }
+  // A click outside the open ⋯ menu, or Esc, closes it.
+  const onClick = (e) => {
+    const m = wrap.querySelector('details.menu[open]');
+    if (m && !e.composedPath().includes(m)) m.open = false;
+  };
+  const onKey = (e) => {
+    const m = wrap.querySelector('details.menu[open]');
+    if (e.key === 'Escape' && m) { m.open = false; m.querySelector('summary').focus(); }
+  };
+  document.addEventListener('click', onClick);
+  document.addEventListener('keydown', onKey);
   timer = setInterval(load, REFRESH_MS);
-  return { ready: load(), destroy() { clearInterval(timer); timer = null; } };
+  return { ready: load(), destroy() {
+    clearInterval(timer);
+    timer = null;
+    document.removeEventListener('click', onClick);
+    document.removeEventListener('keydown', onKey);
+  } };
 }
 
 // Parked on the container: the host re-imports this module per mount.
