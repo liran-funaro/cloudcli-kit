@@ -885,7 +885,8 @@ the priority it had.
 The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
 progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR
 to run next, past the per-PR interval once, and asks the agent even when nothing changed; it is off
-for rows that are running, merged, closed or skipped, and the row says `queued` until its run starts. It
+for rows that are running, merged or closed, and the row says `queued` until its run starts. A
+skipped row has **Review anyway** instead (below). It
 also re-runs a PR held by a partial write. The buttons refuse while a `--once` is reviewing.
 
 When you keep talking to the agent in the PR's session and it ends a reply with a new review block,
@@ -974,7 +975,9 @@ The PR is untrusted input, so:
   `Bash` stays denied in that worktree until you edit its `.claude/settings.local.json`.
 - **A PR that touches `.claude` or `.mcp.json` is skipped**, whoever wrote it, because its
   hooks would run in the session. The check reads the commit checked out in the worktree, before
-  the plugin writes anything there.
+  the plugin writes anything there. The row's **Review anyway** overrules it after a confirmation
+  that names the files: the PR is reviewed with its own Claude files, at the commit it was skipped
+  at only. A new push is skipped again, and so is a worktree held behind by uncommitted changes.
 - **The plugin is the only writer to GitHub, and only to the pending review.** The agent produces
   text; it is told never to touch GitHub, the worktree denies it `gh` (the repos' own `pr-review`
   skills, which the prompt asks it to use, end by posting with `gh`), and nothing is ever

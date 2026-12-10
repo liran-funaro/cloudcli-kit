@@ -271,7 +271,11 @@ PR's files are the session's project files.
    Otherwise the session would load the PR author's hooks, which run commands
    in any mode, or their permission rules. A `CLAUDE.md` change is allowed: it
    is text, which is prompt injection that rule 3 contains. Liran can still
-   open the worktree and review such a PR by hand.
+   open the worktree and review such a PR by hand, or overrule the rule with
+   the row's **Review anyway** (POST `/run` with `allowClaude: true`, after a
+   confirmation naming the files). That records `claudeAllowedSha`, the head
+   the skip recorded, and the check lets the PR run only while the worktree
+   is clean at that commit: a new push is skipped again.
 3. **The agent only produces text for the review; the plugin is the only
    writer of the review.** The prompt says never to touch GitHub (no `gh`
    writes, no pushes). Auto mode's classifier backs that up, and the plugin

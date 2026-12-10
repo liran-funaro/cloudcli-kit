@@ -452,7 +452,11 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // Rule 2 on the commit actually checked out (a dirty worktree stays behind the head), before
   // anything is written into it: our own write of a tracked file would make it dirty and pin it there.
   const hits = L.touchesClaudeConfig(await io.changedFiles(wt.path, `refs/pr-review/${n}-base`));
-  if (hits.length) {
+  // Liran's "Review anyway" approves the changes at one commit only: a new push is skipped again. The
+  // commit checked out must be that one, so a worktree pinned behind by uncommitted changes doesn't count.
+  const allowed = hits.length && e.claudeAllowedSha === head && !wt.dirty;
+  if (allowed) run.details.push(`its Claude settings changes were allowed by Liran at ${head.slice(0, 8)}: ${hits.join(', ')}`);
+  if (hits.length && !allowed) {
     stop({ status: 'skipped', statusDetail: `PR changes Claude settings: ${hits.join(', ')}`, worktree: wt.path,
       lastReviewedSha: head, lastEventAt, needsRun: false, reasons: [] });
   }
@@ -749,10 +753,13 @@ async function tick(deps) {
 }
 
 // "Review now": the PR runs next, once past the hourly limit, and asks the agent even if nothing changed.
-function reviewNow(deps, key) {
+// With `allowClaude`, "Review anyway" on a PR skipped by rule 2: the commit it was skipped at may run.
+function reviewNow(deps, key, allowClaude = false) {
   const e = stateOf(deps).prs[key];
   if (!e) return { error: `${key} is not a watched PR` };
-  if ([...BUSY, ...L.TERMINAL, 'skipped'].includes(e.status)) return { error: `${key} is ${e.status}` };
+  if (allowClaude && e.status !== 'skipped') return { error: `${key} is ${e.status}, not skipped` };
+  if ([...BUSY, ...L.TERMINAL, ...(allowClaude ? [] : ['skipped'])].includes(e.status)) return { error: `${key} is ${e.status}` };
+  if (allowClaude) e.claudeAllowedSha = e.lastReviewedSha; // the head the skip recorded
   Object.assign(e, { needsRun: true, manual: true });
   save(deps);
   sched.skip.delete(key);
@@ -884,7 +891,7 @@ export async function handle(deps, method, target, body) {
     await pollNow(deps);
     return statusJson(deps);
   }
-  if (method === 'POST' && url.pathname === '/run') return reviewNow(deps, String(body?.key ?? ''));
+  if (method === 'POST' && url.pathname === '/run') return reviewNow(deps, String(body?.key ?? ''), body?.allowClaude === true);
   if (method === 'POST' && url.pathname === '/apply') return applyFromSession(deps, String(body?.key ?? ''));
   return null;
 }

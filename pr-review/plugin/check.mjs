@@ -570,7 +570,20 @@ if (domAt >= 0) {
   const statusOf = (n) => liveRow(n).querySelector('.pill.run').textContent;
   const reviewNow = (n) => buttons(liveRow(n), 'Review now')[0];
   assert.equal(statusOf(25), 'merged', 'a merged PR says merged');
-  for (const n of [20, 21, 22, 23, 24, 25]) assert.equal(reviewNow(n).disabled, true, `Review now is off for ${statusOf(n)}`);
+  for (const n of [20, 21, 22, 24, 25]) assert.equal(reviewNow(n).disabled, true, `Review now is off for ${statusOf(n)}`);
+  assert.equal(reviewNow(23), undefined, 'a skipped PR has no Review now');
+  const anyway = () => buttons(liveRow(23), 'Review anyway')[0];
+  assert.equal(anyway().disabled, false, 'but Review anyway');
+  let asked = '';
+  globalThis.confirm = (m) => { asked = m; return false; };
+  anyway().click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(asked, /changes Claude's own files/, 'it asks first');
+  assert.equal(posts.length, 0, 'and a no posts nothing');
+  globalThis.confirm = () => true;
+  anyway().click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(posts.splice(0), [['run', { key: 'Chaguar/committer#23', allowClaude: true }]], 'a yes posts run with allowClaude');
   assert.equal(reviewNow(7).disabled, false, 'a failed PR can be reviewed now');
   const statusReads = calls.filter((p) => p === 'status').length;
   reviewNow(933).click();
@@ -1075,6 +1088,33 @@ for (const [name, fn] of tests) {
       assert.equal(w.calls.runAgent, undefined);
       assert.deepEqual(w.calls.changedFiles, [w.wt, 'refs/pr-review/1-base']);
       assert.ok(!fs.existsSync(path.join(w.wt, '.claude', 'settings.local.json')), 'nothing written into a skipped worktree');
+    }],
+    ['run: Review anyway allows a skipped PR\'s Claude changes at that commit only', async () => {
+      let head = 'h1', dirty = false;
+      const w = world({ replies: [block({ body: 'x', comments: [] })], io: {
+        fetchHead: async () => head,
+        ensureWorktree: async (c, num) => { const p = `${c}.pr-review.${num}`; fs.mkdirSync(p, { recursive: true }); return { path: p, moved: true, dirty }; },
+        changedFiles: async () => ['.claude/skills/pr-review/SKILL.md'] } });
+      w.deps.config.requiredSkills = [];
+      await S.runOne(K, w.deps);
+      assert.equal(w.pr1().status, 'skipped');
+      assert.match((await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: 'yes' })).error, /is skipped/, 'only a literal true allows');
+      assert.equal(w.pr1().claudeAllowedSha, undefined);
+      assert.equal((await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: true })).error, undefined);
+      assert.equal(w.pr1().claudeAllowedSha, 'h1', 'the commit it was skipped at');
+      await S.settled();
+      assert.equal(w.pr1().status, 'reviewed', `reviewed with its Claude files: ${w.pr1().statusDetail}`);
+      assert.match(w.pr1().statusDetail, /Claude settings changes were allowed by Liran at h1/);
+      assert.match((await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: true })).error, /not skipped/, 'Review anyway is for a skipped PR');
+      head = 'h2'; // a new push
+      Object.assign(w.pr1(), { needsRun: true, manual: true });
+      await S.runOne(K, w.deps);
+      assert.equal(w.pr1().status, 'skipped', 'a new commit is skipped again');
+      head = 'h1'; dirty = true; // allowed, but the worktree may be pinned behind by uncommitted changes
+      Object.assign(w.pr1(), { needsRun: true, manual: true, claudeAllowedSha: 'h1' });
+      await S.runOne(K, w.deps);
+      assert.equal(w.pr1().status, 'skipped', 'a dirty worktree does not count');
+      assert.equal(w.calls.runAgent.length, 1, 'the agent ran once, at the allowed commit');
     }],
     ['run: rule 2 holds against the dirty-worktree swap (A tracks hooks, B reverts them)', async () => {
       // A fake git: commits and the files each changes; the worktree is dirty when the plugin's settings.local.json

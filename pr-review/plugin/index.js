@@ -264,10 +264,21 @@ function build(root, host) {
       });
       acts.append(b);
     }
-    const now = action('button', 'Review now', 'Review now', { type: 'button' });
-    now.disabled = /^(running|slow|merged|closed|skipped|queued)/.test(p.status);
-    now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
-    acts.append(now);
+    if (p.status === 'skipped') {
+      // Rule 2 skipped it: its own Claude files would load in the session. Liran may allow them, for this commit only.
+      const files = p.statusDetail.replace(/^PR changes Claude settings: /, '');
+      const any = action('button', 'Review anyway', 'Review anyway', { type: 'button' }); // the dialog names the files
+      any.addEventListener('click', () => {
+        if (!confirm(`This PR changes Claude's own files: ${files}\n\nThe review session would load the PR's versions (instructions, and any hooks or permissions in them). Allow them for this commit and review it?`)) return;
+        act(any, 'Review anyway', 'queue the review', () => host.rpc('POST', 'run', { key: p.key, allowClaude: true }));
+      });
+      acts.append(any);
+    } else {
+      const now = action('button', 'Review now', 'Review now', { type: 'button' });
+      now.disabled = /^(running|slow|merged|closed|queued)/.test(p.status);
+      now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
+      acts.append(now);
+    }
     tr.append(stateIcon(ended(p) ? p.status : p.draft ? 'draft' : 'open'), el('div', { class: 'main' }, line, info), acts);
     if (p.statusDetail) tr.append(el('div', { class: 'sub', text: p.statusDetail }));
     const a = applied.get(p.key);
