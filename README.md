@@ -996,12 +996,12 @@ The PR is untrusted input, so:
   the plugin writes anything there. The row's **Review anyway** overrules it after a confirmation
   that names the files: the PR is reviewed with its own Claude files, at the commit it was skipped
   at only. A new push is skipped again, and so is a worktree held behind by uncommitted changes.
-- **The plugin is the only writer to GitHub, and only to its own pending review and the PR's priority label.** The agent produces
+- **The plugin is the only writer to GitHub, and only to its own pending review and the PR's labels.** The agent produces
   text; it is told never to touch GitHub, and the worktree denies it `gh` (the repos' own
   `pr-review` skills, which the prompt asks it to use, end by posting with `gh`). The plugin
   writes the draft's comments, then submits that review as a `COMMENT`, with the agent's text
-  marked (see [Publishing](#publishing)). On a PR's first published review it adds the priority
-  label, unless the PR has one. It never approves, requests changes or posts anything else.
+  marked (see [Publishing](#publishing)). On a PR's first published review it adds labels: the
+  priority one, unless the PR has one, and those the agent picked from the repo's own. It never approves, requests changes or posts anything else.
 - **A secret scan before every write.** The API key and the `gh` token must not appear in the
   draft or either summary, nor in the review body and comments a publish posts, nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
   whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8
@@ -1056,11 +1056,14 @@ earlier reviews may be published, that their comments are now in the discussion 
 with the 🤖 mark, not to repeat them, and that the PR summary covers only what is new since the last
 published review.
 
-The first published review also labels the PR with its priority: `P0` (red), `P1` (orange), `P2`
-(yellow) or `P3` (grey), the tab's pill colours, each with the scale's meaning as its description.
-The plugin creates a missing label in the repo. A PR that already has a priority label keeps it, so
-yours or anyone's choice stands, and the plugin never relabels a PR after that. A failed label leaves
-the review published (the detail says `label failed: …`), and the next publish tries again.
+The first published review also labels the PR. Its priority label is `P0` (red), `P1` (orange),
+`P2` (yellow) or `P3` (grey), the tab's pill colours, each with the scale's meaning as its
+description; the plugin creates a missing one in the repo. The other labels are the agent's pick
+from the repo's own (it gets them, with their descriptions, as `labels.md`): the PR's kind and the
+components it touches. A name the repo lacks is dropped; the plugin never creates one. A PR that
+already has a priority label keeps it, so yours or anyone's choice stands, no label is ever removed,
+and the plugin never labels a PR again after that. A failed label leaves the review published (the
+detail says `label failed: …`), and the next publish tries again.
 
 ## Checks
 

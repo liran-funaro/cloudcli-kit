@@ -299,9 +299,9 @@ PR's files are the session's project files.
    writes only its own pending review, and submits that review as a
    `COMMENT` (never `APPROVE` or `REQUEST_CHANGES`), with every comment of
    the agent's marked and the body opening with the AI disclosure (see
-   Publishing). Its one other write is the PR's priority label, on the
-   first published review, chosen from four fixed labels and never over a
-   label the PR has. A hijacked agent can at worst publish bad text, marked as
+   Publishing). Its one other write is the PR's labels, on the first
+   published review: a priority from four fixed labels (never over one the
+   PR has), and labels the repo already has; it never removes one. A hijacked agent can at worst publish bad text, marked as
    AI-generated, in a comment review that approves nothing; a read-only
    PR's review, the one whose author is untrusted, is never published
    without Liran's **Publish**.
@@ -711,12 +711,18 @@ AI-written message clearly marked as from a bot.
   one, so the status stays `published-review`.
 - **Existing drafts** are not published when this loads: only a run that
   writes, or Liran's Publish, publishes.
-- **The priority label.** After the first publish that succeeds, the
-  plugin labels the PR with `e.priority` (`io.labelPriority`): a PR that
-  has any `P0`–`P3` label keeps it (the plugin never relabels); a missing
-  label is created in the repo from `PRIORITY_LABELS` (logic.mjs: the
-  tab's pill colours, descriptions from the scale), and `already_exists`
-  is ignored. The entry records `priorityLabel`, and no later publish
+- **Labels.** After the first publish that succeeds, the plugin labels
+  the PR (`io.labelPR`, one add call, never a removal):
+  - the priority, `e.priority`, unless the PR has any `P0`–`P3` label
+    (that one stands). A missing priority label is created in the repo
+    from `PRIORITY_LABELS` (logic.mjs: the tab's pill colours,
+    descriptions from the scale); `already_exists` is ignored;
+  - the block's optional `labels`: the agent's pick from `labels.md`, the
+    repo's labels with their descriptions (the priority ones aside),
+    written to the context on every run. `write` keeps only names the
+    repo has, in `e.labels`; the plugin never creates one of them, and
+    never adds a second priority.
+  The entry records `labeled` (the names added), and no later publish
   labels again. A failed label leaves the review published, says `label
   failed: …` in the detail, and the next publish retries.
 

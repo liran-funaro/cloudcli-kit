@@ -287,6 +287,7 @@ function shapeErrors(d, saved) {
   const errs = [];
   if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
   if (!(saved && d.priority === undefined)) errs.push(...priorityErrors(d));
+  if (d.labels !== undefined && !(Array.isArray(d.labels) && d.labels.every((x) => typeof x === 'string'))) errs.push('"labels" must be an array of label names');
   if (d.brief !== undefined && typeof d.brief !== 'string') errs.push('"brief" must be a string');
   else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for Liran, in the sections the prompt names');
   d.comments.forEach((e, i) => {

@@ -509,7 +509,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
     comments: tagged.comments, liranDeleted: tagged.deleted.map((x) => ({ ...x, origin: 'liran-deleted' })),
   });
   fs.writeFileSync(path.join(ctx, 'pr.md'), prMd(pr, head, wt.path, mode, notes));
-  return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), events, lastEventAt, mode };
+  // The labels the agent may pick, the priority ones aside (the plugin adds those from `priority`).
+  const labels = (await io.repoLabels(e.repo)).filter((l) => !L.PRIORITIES.includes(l.name.toUpperCase()));
+  fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
+  return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name) };
 }
 
 const excluded = new Set(); // clones whose .git/info/exclude this process has already checked
@@ -684,6 +687,7 @@ async function write(e, c, v, deps, me, answerFile) {
       + `Check the draft, then re-run: node ${path.join(HERE, 'server.mjs')} --once ${e.key}` });
   }
   if (block.priority) Object.assign(e, { priority: block.priority, priorityWhy: block.priorityWhy, priorityScale: SCALE_ID });
+  if (block.labels) e.labels = block.labels.filter((n) => c.labels.includes(n)); // a name the repo lacks is dropped
   fs.rmSync(answerFile, { force: true });
   logChanges(plan, label);
   const liranChanges = plan.liranChanges.length;
@@ -736,14 +740,15 @@ async function publish(e, deps, p, secrets) {
   fs.rmSync(path.join(dir, 'posted.json'), { force: true });
   fs.writeFileSync(path.join(dir, 'summary.md'), '');
   const fields = { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId };
-  // The first published review labels the PR with its priority. A failure leaves the review published,
-  // and the next publish tries again.
+  // The first published review labels the PR: its priority, and the labels the agent picked. A failure
+  // leaves the review published, and the next publish tries again.
   let note = 'published';
-  if (!e.priorityLabel && L.PRIORITIES.includes(e.priority)) {
+  if (!e.labeled && (L.PRIORITIES.includes(e.priority) || e.labels?.length)) {
     try {
-      const r = await deps.io.labelPriority(e.repo, e.number, e.priority);
-      fields.priorityLabel = r.label;
-      note += r.added ? `, labelled ${r.label}` : `, kept its label ${r.label}`;
+      const r = await deps.io.labelPR(e.repo, e.number, L.PRIORITIES.includes(e.priority) ? e.priority : null, e.labels ?? []);
+      fields.labeled = r.added;
+      if (r.added.length) note += `, labelled ${r.added.join(', ')}`;
+      if (r.kept) note += `, kept its label ${r.kept}`;
     } catch (err) {
       console.error(`pr-review: ${e.key}: label failed: ${err.message}`);
       note += `, label failed: ${err.message}`.slice(0, 300);

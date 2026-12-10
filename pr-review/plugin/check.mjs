@@ -248,6 +248,8 @@ const tests = [
   }],
   ['the agent\'s body is the summary, whatever the live body', () => {
     const r = L.validateDesired({ ...PRIO, body: 'hello', comments: [] }, L.tagOrigins(null, null), new Set(), new Map());
+    for (const labels of ['bug', [1]]) assert.deepEqual(L.validateDesired({ ...PRIO, labels, comments: [] }, L.tagOrigins(null, null), new Set(), new Map()).errors, ['"labels" must be an array of label names']);
+    assert.deepEqual(L.validateDesired({ ...PRIO, labels: ['bug'], comments: [] }, L.tagOrigins(null, null), new Set(), new Map()).ok, true);
     assert.equal(r.ok, true);
     assert.equal(r.plan.summary, 'hello');
     assert.ok(!('body' in r.plan) && !('bodyChange' in r.plan));
@@ -883,7 +885,8 @@ for (const [name, fn] of tests) {
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
       applyPlan: async (a) => { log('applyPlan', a); return 'R1'; },
       publishReview: async (a) => { log('publishReview', a); return a.reviewId; },
-      labelPriority: async (repo, num, p) => { log('labelPriority', [num, p]); return { label: p, added: true }; },
+      repoLabels: async () => [{ name: 'bug', description: "Something isn't working" }, { name: 'vc', description: '' }, { name: 'P1', description: 'High' }],
+      labelPR: async (repo, num, p, labels) => { log('labelPR', [num, p, labels]); return { added: [p, ...labels].filter(Boolean), kept: null }; },
       prMerged: async (repo, num) => { log('prMerged', num); return false; },
       archiveSession: async (a) => { log('archiveSession', [a.sessionId, a.archived]); log('order', 'archive'); return { status: 200 }; },
       moveSession: async (a) => { log('moveSession', [a.sessionId, a.folder]); log('order', 'move'); return { status: 200 }; },
@@ -2110,23 +2113,24 @@ for (const [name, fn] of tests) {
           assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`], 'each marked once');
           assert.deepEqual([w.pr1().status, w.pr1().published, w.pr1().statusDetail], ['reviewed', true, 'published, labelled P2']);
         }],
-        ['publish: the first published review labels the PR with its priority; a failed label retries on the next publish, then never again', async () => {
-          const { w, g } = mk();
+        ['publish: the first published review labels the PR with its priority and the agent\'s labels; a failed label retries on the next publish, then never again', async () => {
+          const { w, g } = mk({ replies: [answer({ labels: ['bug', 'nope'] })] });
           const draft = structuredClone(g.live);
-          const real = w.io.labelPriority;
-          w.io.labelPriority = async () => { throw new Error('gh: HTTP 403'); };
+          const real = w.io.labelPR;
+          w.io.labelPR = async () => { throw new Error('gh: HTTP 403'); };
           await quiet(() => S.runOne(K, w.deps));
-          assert.deepEqual([g.submits.length, w.pr1().published, w.pr1().priorityLabel, w.pr1().statusDetail],
-            [1, true, undefined, 'published, label failed: gh: HTTP 403'], 'the review stands without its label');
-          w.io.labelPriority = real;
+          assert.equal(fs.readFileSync(path.join(w.ctx, 'labels.md'), 'utf8'), "- `bug`: Something isn't working\n- `vc`\n", 'the agent sees the repo\'s labels, the priority ones aside');
+          assert.deepEqual([g.submits.length, w.pr1().published, w.pr1().labeled, w.pr1().labels, w.pr1().statusDetail],
+            [1, true, undefined, ['bug'], 'published, label failed: gh: HTTP 403'], 'the review stands without its labels; a name the repo lacks is dropped');
+          w.io.labelPR = real;
           g.live = structuredClone(draft);
           assert.deepEqual(await publishRpc(w), { result: 'published' });
-          assert.deepEqual([w.calls.labelPriority, w.pr1().priorityLabel, w.pr1().statusDetail], [[[1, 'P2']], 'P2', 'published, labelled P2']);
+          assert.deepEqual([w.calls.labelPR, w.pr1().labeled, w.pr1().statusDetail], [[[1, 'P2', ['bug']]], ['P2', 'bug'], 'published, labelled P2, bug']);
           g.live = structuredClone(draft);
           assert.deepEqual(await publishRpc(w), { result: 'published' });
-          assert.deepEqual([w.calls.labelPriority.length, w.pr1().statusDetail], [1, 'published'], 'only the first');
+          assert.deepEqual([w.calls.labelPR.length, w.pr1().statusDetail], [1, 'published'], 'only the first');
         }],
-        ['labelPriority: keeps a priority label the PR has, creates a missing label with its colour and description, and tolerates one that exists', async () => {
+        ['labelPR: keeps a priority label the PR has, adds the missing ones in one call, creates a missing priority label, and never removes one', async () => {
           const fake = (labels, failCreate) => {
             const calls = [];
             const gh = async (args) => {
@@ -2137,19 +2141,24 @@ for (const [name, fn] of tests) {
             };
             return { calls, gh };
           };
-          let f = fake(['bug', 'p1']);
-          assert.deepEqual(await realIo.labelPriority('O/r', 7, 'P3', f.gh), { label: 'p1', added: false });
-          assert.equal(f.calls.length, 1, 'no write when a priority label is there');
-          f = fake(['bug']);
-          assert.deepEqual(await realIo.labelPriority('O/r', 7, 'P0', f.gh), { label: 'P0', added: true });
+          let f = fake(['Bug', 'p1']);
+          assert.deepEqual(await realIo.labelPR('O/r', 7, 'P3', ['bug', 'P0'], f.gh), { added: [], kept: 'p1' });
+          assert.equal(f.calls.length, 1, 'no write when it has them all; another priority from the agent is never added');
+          f = fake(['bug', 'P1']);
+          assert.deepEqual(await realIo.labelPR('O/r', 7, 'P3', ['bug', 'vc'], f.gh), { added: ['vc'], kept: 'P1' });
+          assert.deepEqual(f.calls.slice(1), [['api', '-X', 'POST', 'repos/O/r/issues/7/labels', '-f', 'labels[]=vc']], 'no label is created for one it does not add');
+          f = fake(['docs']);
+          assert.deepEqual(await realIo.labelPR('O/r', 7, 'P0', ['bug'], f.gh), { added: ['P0', 'bug'], kept: null });
           assert.deepEqual(f.calls.slice(1), [
             ['api', '-X', 'POST', 'repos/O/r/labels', '-f', 'name=P0', '-f', 'color=da3633', '-f', `description=${L.PRIORITY_LABELS.P0.description}`],
-            ['api', '-X', 'POST', 'repos/O/r/issues/7/labels', '-f', 'labels[]=P0']]);
+            ['api', '-X', 'POST', 'repos/O/r/issues/7/labels', '-f', 'labels[]=P0', '-f', 'labels[]=bug']]);
           f = fake([], '{"errors":[{"code":"already_exists"}]} (HTTP 422)');
-          assert.deepEqual(await realIo.labelPriority('O/r', 7, 'P2', f.gh), { label: 'P2', added: true }, 'the label exists: it is just added');
+          assert.deepEqual(await realIo.labelPR('O/r', 7, 'P2', [], f.gh), { added: ['P2'], kept: null }, 'the label exists: it is just added');
           f = fake([], 'HTTP 403');
-          await assert.rejects(realIo.labelPriority('O/r', 7, 'P2', f.gh), /403/);
+          await assert.rejects(realIo.labelPR('O/r', 7, 'P2', [], f.gh), /403/);
           assert.equal(f.calls.length, 2, 'and nothing after a real failure');
+          f = fake([]);
+          assert.deepEqual(await realIo.labelPR('O/r', 7, null, ['bug'], f.gh), { added: ['bug'], kept: null }, 'no priority: the agent\'s labels still go on');
           for (const [p, d] of Object.entries(L.PRIORITY_LABELS)) assert.ok(d.description.length <= 100 && /^[0-9a-f]{6}$/.test(d.color), `${p} fits GitHub's limits`);
         }],
         ['publish: the secret scan covers the review body and the comments as they are now', async () => {

@@ -248,20 +248,29 @@ export async function publishReview({ reviewId, marks, body, send = gql }) {
   return d?.submitPullRequestReview?.pullRequestReview?.id ?? reviewId;
 }
 
-// Gives the PR its priority label unless it has one (Liran's or anyone's choice stands), creating the label
-// in the repo when it is missing. Returns `{ label, added }`. `gh` runs a gh command (check.mjs passes a fake).
-export async function labelPriority(repo, number, priority, gh = (args) => run('gh', args)) {
+// The repo's labels, `[{name, description}]`, for the agent to choose from.
+export const repoLabels = async (repo) => (await rest(`repos/${repo}/labels?per_page=100`)).map((l) => ({ name: l.name, description: l.description ?? '' }));
+
+// Adds the priority label unless the PR has one (Liran's or anyone's choice stands), creating it in the repo
+// when it is missing, and each of `labels` the PR lacks. It never removes a label. Returns `{ added, kept }`:
+// the names added, and the priority label the PR already had (or null). `gh` runs a gh command (check.mjs passes a fake).
+export async function labelPR(repo, number, priority, labels = [], gh = (args) => run('gh', args)) {
   const have = JSON.parse(await gh(['api', `repos/${repo}/issues/${number}/labels`, '--jq', '[.[].name]']));
-  const kept = have.find((n) => PRIORITIES.includes(n.toUpperCase()));
-  if (kept) return { label: kept, added: false };
-  const { color, description } = PRIORITY_LABELS[priority];
-  try {
-    await gh(['api', '-X', 'POST', `repos/${repo}/labels`, '-f', `name=${priority}`, '-f', `color=${color}`, '-f', `description=${description}`]);
-  } catch (err) {
-    if (!/already_exists/.test(err.message)) throw err;
+  const has = new Set(have.map((n) => n.toLowerCase()));
+  const kept = have.find((n) => PRIORITIES.includes(n.toUpperCase())) ?? null;
+  const add = [...new Set([...(kept || !priority ? [] : [priority]), ...labels])]
+    .filter((n) => !has.has(n.toLowerCase()) && !(PRIORITIES.includes(n.toUpperCase()) && n !== priority));
+  if (!add.length) return { added: [], kept };
+  if (add.includes(priority)) {
+    const { color, description } = PRIORITY_LABELS[priority];
+    try {
+      await gh(['api', '-X', 'POST', `repos/${repo}/labels`, '-f', `name=${priority}`, '-f', `color=${color}`, '-f', `description=${description}`]);
+    } catch (err) {
+      if (!/already_exists/.test(err.message)) throw err;
+    }
   }
-  await gh(['api', '-X', 'POST', `repos/${repo}/issues/${number}/labels`, '-f', `labels[]=${priority}`]);
-  return { label: priority, added: true };
+  await gh(['api', '-X', 'POST', `repos/${repo}/issues/${number}/labels`, ...add.flatMap((n) => ['-f', `labels[]=${n}`])]);
+  return { added: add, kept };
 }
 
 // ---- git
