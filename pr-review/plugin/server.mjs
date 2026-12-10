@@ -1,4 +1,4 @@
-// The PR review plugin's backend: polls the watched repos, runs one review at a time, serves /status, /log, /poll, /run and /apply.
+// The PR review plugin's backend: polls the watched repos, runs one review at a time, serves /status, /log, /poll, /run, /apply and /publish.
 //
 //   node server.mjs                        the CloudCLI plugin server (prints {"ready":true,"port":N})
 //   node server.mjs --once Owner/repo#N    review that PR now (ignores the hourly limit, not safety rule 2)
@@ -21,6 +21,7 @@ const DEFAULTS = {
   repos: {}, apiKey: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], promptFile: null,
   secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, requiredSkills: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'],
+  autoPublish: true,
 };
 const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
@@ -33,7 +34,7 @@ export const settingsLocal = (mode) =>
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
-const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for Liran: the sections the prompt names) and `body` (the PR summary for the author, `""` when it would change nothing the author does) cover the whole review as it now stands; include both every time. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
+const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for Liran: the sections the prompt names) covers the whole review as it now stands. Its `body` (the review body for the author) covers only what is new since the last published review, `""` when there is nothing new for the author. Include both every time. Never write the 🤖 mark yourself: the plugin adds it when it publishes. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
@@ -378,9 +379,10 @@ async function review(e, cfg, deps, run) {
       continue;
     }
     const liranChanges = await write(e, c, v, deps, me, files.answer);
+    const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
-      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], published: false,
+      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], published: false, ...pub,
     };
   }
 }
@@ -516,8 +518,11 @@ const excluded = new Set(); // clones whose .git/info/exclude this process has a
 const fillIn = (s, vars) => s.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 const draftText = (d) => JSON.stringify(d && d.comments.map((x) => [x.id, x.body])); // the body is Liran's, never written
 
-// posted.json: the draft as the plugin left it, each comment marked `liran` unless it is the agent's.
-const postedFrom = (d, liranIds) => d && { ...d, comments: d.comments.map((x) => ({ ...x, liran: liranIds.has(x.id) })) };
+// posted.json: the draft as the plugin left it, each comment marked `liran` unless it is the agent's,
+// and `edited` when it is the agent's text that Liran changed (its mark says so when it is published).
+const postedFrom = (d, liranIds, editedIds = new Set()) => d && {
+  ...d, comments: d.comments.map((x) => ({ ...x, liran: liranIds.has(x.id), ...(editedIds.has(x.id) ? { edited: true } : {}) })),
+};
 function firstBackup(dir, io) {
   const b = path.join(dir, 'backup');
   const first = fs.existsSync(b) ? fs.readdirSync(b).filter((f) => f.endsWith('.json')).sort()[0] : null;
@@ -651,8 +656,9 @@ async function write(e, c, v, deps, me, answerFile) {
     if (section) fs.appendFileSync(path.join(c.dir, 'your-comments.log.md'), section + '\n');
   };
   const liran = new Set(c.tagged.comments.filter((x) => x.origin !== 'agent').map((x) => x.id));
+  const edited = new Set(c.tagged.comments.filter((x) => x.origin === 'liran-edited').map((x) => x.id));
   const savePosted = (d) => {
-    io.writeJsonAtomic(path.join(c.dir, 'posted.json'), { ...postedFrom(d, liran), block });
+    io.writeJsonAtomic(path.join(c.dir, 'posted.json'), { ...postedFrom(d, liran, edited), block });
     delete e.rebuildPosted;
   };
   let reviewId;
@@ -696,6 +702,60 @@ async function write(e, c, v, deps, me, answerFile) {
   }
   savePosted(final);
   return liranChanges;
+}
+
+// Step 6: publish. The pending review is submitted as a COMMENT review (never an approval or a change
+// request), after the plugin marks each comment with AI text in it, and with the disclosure as its body.
+// What it would post, or null when there is nothing to publish (no draft, or no comments and no PR summary).
+async function toPublish(e, deps, me) {
+  const { io } = deps;
+  const dir = recordDir(deps, e.repo, e.number);
+  const live = await io.pendingReview(e.repo, e.number, me);
+  const summary = io.readText(path.join(dir, 'summary.md'), '');
+  if (!live || (!live.comments.length && !summary.trim())) return null;
+  const tagged = L.tagOrigins(live, io.readJson(path.join(dir, 'posted.json'), null));
+  const marks = live.comments.map((x, i) => ({ id: x.id, body: L.withMark(x.body, tagged.comments[i].origin) }))
+    .filter((m, i) => m.body !== live.comments[i].body);
+  return { reviewId: live.id, marks, body: L.reviewBody(summary, live.body), texts: live.comments.map((x) => x.body) };
+}
+
+// Publishes what toPublish found: `{fields}` for the entry, or `{error}` with the draft left as it was
+// (a mark that landed before a failed submit is harmless: marking is idempotent). Once submitted, the draft
+// is gone from GitHub, so posted.json goes (else the next run would read the agent's comments as ones
+// Liran deleted), and so does the summary, which is now the review body.
+async function publish(e, deps, p, secrets) {
+  const dir = recordDir(deps, e.repo, e.number);
+  const leaked = L.findSecrets([p.body, ...p.texts, ...p.marks.map((m) => m.body)].join('\n'), secrets);
+  if (leaked) return { error: `publish failed: secret in review (value of ${leaked})` };
+  try {
+    await deps.io.publishReview({ reviewId: p.reviewId, marks: p.marks, body: p.body });
+  } catch (err) {
+    console.error(`pr-review: ${e.key}: publish failed: ${err.message}`);
+    return { error: `publish failed: ${err.message}`.slice(0, 500) };
+  }
+  fs.rmSync(path.join(dir, 'posted.json'), { force: true });
+  fs.writeFileSync(path.join(dir, 'summary.md'), '');
+  return { fields: { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId } };
+}
+
+// After a run that wrote the draft. A read-only run is always held for Liran's Publish, and so is every
+// run when `autoPublish` is false. The outcome goes in the run's details.
+async function publishAfterRun(e, cfg, deps, me, secrets, run) {
+  let p;
+  try {
+    p = await toPublish(e, deps, me);
+  } catch (err) { // the write landed: the run stands, and Publish or the next run tries again
+    run.details.push(`publish failed: ${err.message}`.slice(0, 500));
+    return {};
+  }
+  if (!p) return {};
+  if (e.mode !== 'auto' || !cfg.autoPublish) {
+    run.details.push(`held: ${e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
+    return {};
+  }
+  const r = await publish(e, deps, p, secrets);
+  run.details.push(r.error ?? 'published');
+  return r.fields ?? {};
 }
 
 // ---- The process: poll loop, queue, RPC
@@ -837,6 +897,33 @@ async function applyFromSession(deps, key) {
   }
 }
 
+// "Publish": Liran publishes the open draft himself, a held one or any other, through the same step as a run.
+// It never calls the agent, and it is refused while the PR is busy, queued, ended or skipped.
+async function publishNow(deps, key) {
+  const e = stateOf(deps).prs[key];
+  if (!e) return { error: `${key} is not a watched PR` };
+  if (e.manual) return { error: `${key} is queued` };
+  if (sched.running === key) return { error: `${key} is running` };
+  if ([...BUSY, ...L.TERMINAL, 'skipped'].includes(e.status) || e.ended) return { error: `${key} is ${e.status}` };
+  if (!deps.config) return { error: 'the config is not loaded yet' };
+  const cfg = normalizeConfig(deps.config);
+  const before = { status: e.status, statusDetail: e.statusDetail };
+  Object.assign(e, { status: 'running', statusDetail: 'publishing', runStartedAt: deps.now() });
+  save(deps);
+  let r;
+  try {
+    const p = await toPublish(e, deps, await login(deps));
+    r = p ? await publish(e, deps, p, await secretsFor(cfg, deps)) : { error: 'nothing to publish: the draft has no comments and no PR summary' };
+  } catch (err) {
+    r = { error: `publish failed: ${err.message}`.slice(0, 500) };
+  }
+  Object.assign(e, before, r.fields ?? {}, r.fields ? { statusDetail: 'published' } : /^publish failed/.test(r.error) ? { statusDetail: r.error } : {});
+  e.updatedAt = deps.now();
+  save(deps);
+  startNext(deps); // a run held back while this one published
+  return r.fields ? { result: 'published' } : r;
+}
+
 // "applied: 2 new comments, 1 edit, summary updated"
 function applied(plan, had) {
   const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : '');
@@ -856,6 +943,8 @@ export function statusJson(deps) {
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
+      publishable: e.status === 'reviewed' && !e.published, // the stored status: a queued or ranking row shows Publish, off
+      publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
       ...(sched.ranking && sched.running === e.key ? { status: 'running', statusDetail: 'ranking' }
         : { status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e) }),
@@ -889,13 +978,14 @@ export async function handle(deps, method, target, body) {
     const e = stateOf(deps).prs[url.searchParams.get('key')];
     return { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' };
   }
-  if (method === 'POST' && ['/poll', '/run', '/apply'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
+  if (method === 'POST' && ['/poll', '/run', '/apply', '/publish'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
   if (method === 'POST' && url.pathname === '/poll') {
     await pollNow(deps);
     return statusJson(deps);
   }
   if (method === 'POST' && url.pathname === '/run') return reviewNow(deps, String(body?.key ?? ''), body?.allowClaude === true);
   if (method === 'POST' && url.pathname === '/apply') return applyFromSession(deps, String(body?.key ?? ''));
+  if (method === 'POST' && url.pathname === '/publish') return publishNow(deps, String(body?.key ?? ''));
   return null;
 }
 

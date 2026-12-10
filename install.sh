@@ -179,6 +179,7 @@ if [[ $PR_REVIEW == 1 ]]; then
   "promptFile": null,
   "secretFiles": ["~/.config/secrets.sh"],
   "requiredSkills": ["pr-review", "development", "tests", "ponytail:ponytail-review"],
+  "autoPublish": true,
   "repos": {
     "Chaguar/committer": "$HOME/workspace/chaguar-committer",
     "Chaguar/common": "$HOME/workspace/chaguar-common"

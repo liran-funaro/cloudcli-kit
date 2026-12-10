@@ -827,10 +827,11 @@ unattended job, an explicit ask), not every mention of Slack.
 A plugin tab that reviews other people's open PRs on the repos you watch, so a pending review is
 waiting for you in the morning. It polls GitHub, and for each PR that is new or has changed it
 makes a worktree at the PR head, opens a CloudCLI session in it, and has the agent write a draft.
-The plugin then puts that draft's comments on GitHub as a **pending** review, visible only to you.
-It never submits one. Open the session from the tab to talk to the agent, edit the draft in GitHub
-as you like, and submit it yourself. Your edits are kept: the plugin tells yours from the agent's and
-merges on the next run. The review sessions are listed in the sidebar's [Reviews tab](#the-reviews-tab), not in Conversations.
+The plugin then puts that draft's comments on GitHub as a **pending** review under your account, and
+at the end of the run [publishes it](#publishing) as a comment review, with every AI-written comment
+marked as such. A review of a PR by an outside contributor is held until you press **Publish**. Open
+the session from the tab to talk to the agent, and edit a held draft in GitHub as you like. Your
+edits are kept: the plugin tells yours from the agent's and merges on the next run. The review sessions are listed in the sidebar's [Reviews tab](#the-reviews-tab), not in Conversations.
 
 Every finding is a review comment, so nothing meaningful lives only in a summary: on its line, or,
 for a general point, a file-level comment at the top of the most relevant file. A comment on a line
@@ -838,17 +839,18 @@ that isn't in the diff becomes a file-level comment on that file, starting `(lin
 outside the PR is refused, and the agent's one retry is told to move it to the most relevant file
 in the diff.
 
-The agent writes two summaries, and neither goes to GitHub. The **brief** is for you alone: what
+The agent writes two summaries. The **brief** is for you alone, and never goes to GitHub: what
 the PR does and why, how it is put together and where to start reading, what to look at closely
 when you review it yourself, and what it checked against the `development` and `tests` skills, with
 the commands it ran and their results, or that the run was read-only. The **PR summary** is for the
-author: short, and only what they can act on (what to change, or a decision to make). It is empty
-when it would change nothing the author does, which is often. GitHub won't set the body of a
-pending review that has none, and drops an API-set body on submit (community discussions #188646,
-#213043, #213044), so the plugin never writes the review body; a body you started by hand is left
-as it is. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The tab's
-**Summary** opens them: "For you", then "For the PR" with a **Copy** button for "Finish your review"
-when you submit, or "No PR summary needed: the comments say it all".
+author: short, and only what they can act on (what to change, or a decision to make), and only what
+is new since the last published review. It is empty when it would change nothing the author does,
+which is often. GitHub won't set the body of a pending review that has none, and drops an API-set
+body on submit (community discussions #188646, #213043, #213044), so the plugin never writes the
+draft's body: the PR summary becomes the review's body when it is published, passed to the submit
+itself. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The tab's
+**Summary** opens them: "For you", then "For the PR" with a **Copy** button, or "No PR summary
+needed: the comments say it all".
 
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
 merged, closed), the title, its number and author, pills for the priority, `Approved`, the merge
@@ -861,7 +863,8 @@ empty), when a reviewer's latest review approves and none asks for changes (one 
 query per repo per poll). The same query tells a reviewed PR's
 `pending-review` (a draft of yours with something in it is open, or you never submitted a review)
 from `published-review` (no draft is open and you have submitted one); a run that adds comments
-opens a draft, so it is pending again. A re-run that changes only the summaries stays published.
+opens a draft, so it is pending again until that draft is published. A re-run that changes only the
+summaries stays published.
 Each repo lists waiting PRs first, then pending-review, published-review, approved, and drafts last.
 Approval and publishing only change the display: new commits or discussion still get reviewed.
 
@@ -900,7 +903,8 @@ progress isn't started twice; the button says `polling…`). Each row's **Review
 to run next, past the per-PR interval once, and asks the agent even when nothing changed; it is off
 for rows that are running, merged or closed, and the row says `queued` until its run starts. A
 skipped row has **Review anyway** instead (below). It
-also re-runs a PR held by a partial write. The buttons refuse while a `--once` is reviewing.
+also re-runs a PR held by a partial write. A row with an open draft has **Publish** (below). The
+buttons refuse while a `--once` is reviewing.
 
 When you keep talking to the agent in the PR's session and it ends a reply with a new review block,
 the row's **Apply from session** writes that block (the newest one in the transcript) to the
@@ -977,6 +981,7 @@ seeds it once and never overwrites it:
 | `promptFile` | `null`: a replacement for [`review-prompt.md`](pr-review/plugin/review-prompt.md) |
 | `secretFiles` | `~/.config/secrets.sh`: `KEY=VALUE` files whose secret-named values join the secret scan |
 | `requiredSkills` | `pr-review`, `development`, `tests`, `ponytail:ponytail-review`: the skills a run checks the agent invoked; `[]` turns the check off |
+| `autoPublish` | `true`: publish a trusted run's review when it ends; `false` holds every review for **Publish**. A read-only review is always held |
 
 The PR is untrusted input, so:
 
@@ -991,12 +996,14 @@ The PR is untrusted input, so:
   the plugin writes anything there. The row's **Review anyway** overrules it after a confirmation
   that names the files: the PR is reviewed with its own Claude files, at the commit it was skipped
   at only. A new push is skipped again, and so is a worktree held behind by uncommitted changes.
-- **The plugin is the only writer to GitHub, and only to the pending review.** The agent produces
-  text; it is told never to touch GitHub, the worktree denies it `gh` (the repos' own `pr-review`
-  skills, which the prompt asks it to use, end by posting with `gh`), and nothing is ever
-  submitted.
+- **The plugin is the only writer to GitHub, and only to its own pending review.** The agent produces
+  text; it is told never to touch GitHub, and the worktree denies it `gh` (the repos' own
+  `pr-review` skills, which the prompt asks it to use, end by posting with `gh`). The plugin
+  writes the draft's comments, then submits that review as a `COMMENT`, with the agent's text
+  marked (see [Publishing](#publishing)). It never approves, requests changes or posts anything
+  else.
 - **A secret scan before every write.** The API key and the `gh` token must not appear in the
-  draft or either summary (you will paste one), nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
+  draft or either summary, nor in the review body and comments a publish posts, nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
   whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8
   characters or more). A hit fails the run as `secret in review (value of <KEY>)`.
 - **The plugin's record of the draft is outside the agent's reach**, in
@@ -1005,12 +1012,49 @@ The PR is untrusted input, so:
   session has no such deny file, so there the scan is the backstop.
 
 To review one PR now, run `node ~/.claude-code-ui/plugins/pr-review/server.mjs --once
-<owner/repo>#<n>`. It needs the config, ignores the per-PR interval, and still obeys the skip
-rule. Only one process reviews at a time: `--once` refuses while the plugin's poller runs (turn
+<owner/repo>#<n>`. It needs the config, ignores the per-PR interval, still obeys the skip
+rule, and publishes as a run does. Only one process reviews at a time: `--once` refuses while the plugin's poller runs (turn
 PR Reviews off in Settings > Plugins first), and the poller skips its polls while a `--once` runs.
 
 Checks: `node pr-review/plugin/check.mjs` is offline; `--live` adds read-only calls to GitHub, git
 and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom install will do.
+
+### Publishing
+
+The review goes out under your account, so everything the agent wrote is marked as AI-written:
+
+- each comment or reply the agent wrote ends with the line `<sub>🤖 AI-generated</sub>`, and one of
+  the agent's that you edited with `<sub>🤖 AI-generated, edited by Liran</sub>`. Your own comments
+  get no mark. The agent never writes the mark: the plugin adds it, by editing the comment just
+  before the submit. It is never added twice, and one variant replaces the other when the origin
+  changed;
+- the review body opens with `🤖 This review was written by an AI agent (Claude) and posted
+  automatically from Liran's account. Comments marked 🤖 are AI-generated.`, followed by the PR
+  summary, and by any body you started by hand. With no PR summary, the body is that line.
+
+At the end of a run that wrote the draft, the plugin submits it as a `COMMENT` review, never an
+approval or a change request. A run whose draft has no comments and no PR summary publishes
+nothing. A **read-only** run (an author outside `trustedAssociations`) is always held: the row says
+`held: read-only review, press Publish`. With `autoPublish` set to `false`, every review is held
+(`held: autoPublish is off, press Publish`). A draft that was open before this change, or that you
+started yourself, is published only when its next run writes it, or when you press **Publish**:
+loading the plugin publishes nothing. **Publish** (POST `/publish`) asks first, naming the PR ("Publish
+this review to GitHub from your account, with the bot marks?"), and goes through the same step as a
+run, without the agent. It is off while the row runs or is queued, and refused for a merged, closed
+or skipped PR.
+
+The secret scan runs again over the review body and every comment as they stand just before the
+publish, since your edits since the run are published too. A failed publish loses nothing: the
+draft stays pending as it was, the row says `publish failed: …` with the reason, and **Publish** or
+the next run tries again (a mark that landed before the failure is not added again). Once
+published, the draft is gone from GitHub, so the plugin drops the PR's `posted.json` (the draft as
+it last left it), or the next run would take the agent's published comments for comments you
+deleted. It also clears `summary.md`, so a later block without a PR summary can't post it twice,
+and records `publishedAt` and the review's id on the PR's entry. The row shows `published-review`
+at once, as the next poll does. The next run starts a fresh draft: the prompt tells the agent that
+earlier reviews may be published, that their comments are now in the discussion under your account
+with the 🤖 mark, not to repeat them, and that the PR summary covers only what is new since the last
+published review.
 
 ## Checks
 

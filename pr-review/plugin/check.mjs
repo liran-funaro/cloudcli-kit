@@ -194,6 +194,32 @@ const tests = [
     assert.deepEqual(t.comments.map((x) => x.origin), ['liran-added', 'agent']);
     assert.deepEqual(t.deleted.map((x) => x.id), ['c3']);
   }],
+  ['the bot mark: added to AI text only, never twice, and the variant follows the origin', () => {
+    const A = '<sub>🤖 AI-generated</sub>';
+    const E = '<sub>🤖 AI-generated, edited by Liran</sub>';
+    assert.equal(L.withMark('a point', 'agent'), `a point\n\n${A}`);
+    assert.equal(L.withMark('a point', 'liran-edited'), `a point\n\n${E}`);
+    assert.equal(L.withMark('his point', 'liran-added'), 'his point', "Liran's own comment gets none");
+    assert.equal(L.withMark(`his ${A} copy`, 'liran-added'), `his ${A} copy`, 'and his text is left exactly as it is');
+    for (const o of ['agent', 'liran-edited']) assert.equal(L.withMark(L.withMark('x\n', o), o), L.withMark('x\n', o), `idempotent: ${o}`);
+    assert.equal(L.withMark(`a point\n\n${A}`, 'liran-edited'), `a point\n\n${E}`, 'one variant replaces the other');
+    assert.equal(L.withMark(`a point\r\n\r\n${E}`, 'agent'), `a point\n\n${A}`, 'also after a web edit (CRLF)');
+    assert.equal(L.withMark(`a\n\n${A}\n\nmore\n\n${A}`, 'agent'), `a\n\nmore\n\n${A}`, 'a mark in the middle is not kept twice');
+    assert.equal(L.stripMark(`a point\n\n${E}`), 'a point');
+    assert.equal(L.stripMark('no mark'), 'no mark');
+    assert.equal(L.reviewBody('Please split it.'), `${L.DISCLOSURE}\n\nPlease split it.`);
+    assert.equal(L.reviewBody(''), L.DISCLOSURE, 'an empty PR summary leaves the disclosure alone');
+    assert.equal(L.reviewBody('', 'his own words'), `${L.DISCLOSURE}\n\nhis own words`, 'a body Liran started by hand is kept');
+    assert.match(L.DISCLOSURE, /^🤖 This review was written by an AI agent \(Claude\) and posted automatically from Liran's account\. Comments marked 🤖 are AI-generated\.$/);
+  }],
+  ['origins: the mark is invisible to tagging, and an agent comment Liran edited stays liran-edited', () => {
+    const c = (id, body, extra = {}) => ({ id, threadId: 't' + id, path: 'x.go', line: 1, body, ...extra });
+    const posted = { id: 'r', body: '', comments: [c('c1', 'mine'), c('c2', 'his edit', { liran: true, edited: true }), c('c3', 'his', { liran: true }), c('c4', 'his old', { liran: true })] };
+    const live = { id: 'r', body: '', comments: [c('c1', 'mine\n\n<sub>🤖 AI-generated</sub>'), c('c2', 'his edit'), c('c3', 'his'), c('c4', 'his new')] };
+    const t = L.tagOrigins(live, posted);
+    assert.deepEqual(t.comments.map((x) => [x.id, x.origin, x.body]), [['c1', 'agent', 'mine'], ['c2', 'liran-edited', 'his edit'], ['c3', 'liran-added', 'his'], ['c4', 'liran-added', 'his new']],
+      'a marked agent comment is still the agent\'s, shown without the mark; an edit of his own comment is still his');
+  }],
   ['origins: a file-level comment is tagged by id and body like any other', () => {
     const f = (id, body) => ({ id, threadId: 't' + id, path: 'x.go', line: null, side: 'RIGHT', startLine: null, startSide: null, originalLine: null, subjectType: 'FILE', body });
     const t = L.tagOrigins({ id: 'r', body: '', comments: [f('f1', 'a'), f('f2', 'B')] }, { id: 'r', body: '', comments: [f('f1', 'a'), f('f2', 'b'), f('f3', 'c')] });
@@ -468,12 +494,13 @@ if (domAt >= 0) {
       { key: 'Chaguar/committer#7', repo: 'Chaguar/committer', number: 7, title: 'Second', author: 'bob', draft: false, approved: true, mode: 'auto',
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '', priority: 'P1', priorityWhy: 'a race' },
-      mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve', mergeState: 'DIRTY' }),
+      mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve', mergeState: 'DIRTY', publishable: true, mode: 'default',
+        statusDetail: 'held: read-only review, press Publish' }),
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         liranChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
         endedAt: /^(merged|closed)$/.test(st) ? Date.now() - (i + 1) * 3600000 : null, removeAt: /^(merged|closed)$/.test(st) ? Date.now() + 4.5 * 86400000 : null,
-        ...[{ priority: 'P2', priorityWhy: 'normal' }, { priority: 'P1', priorityWhy: 'a bug' }, {}, { priority: 'P0', priorityWhy: evil }, {}, { priority: 'P0', priorityWhy: 'was urgent' }][i] })),
+        ...[{ priority: 'P2', priorityWhy: 'normal', publishable: true }, { priority: 'P1', priorityWhy: 'a bug' }, {}, { priority: 'P0', priorityWhy: evil }, { publishable: true }, { priority: 'P0', priorityWhy: 'was urgent' }][i] })),
       { key: 'Chaguar/empty#40', repo: 'Chaguar/empty', number: 40, title: 'gone', author: 'carol', draft: false, mode: 'auto', status: 'closed',
         statusDetail: 'worktree kept: uncommitted changes', nextRunAt: null, lastRunAt: null, liranChanges: 0, sessionId: null, earlierSessionId: null,
         imported: false, prUrl: 'https://github.com/Chaguar/empty/pull/40', summary: '', endedAt: Date.now() - 60000, removeAt: Date.now() - 1000 },
@@ -592,7 +619,7 @@ if (domAt >= 0) {
   assert.ok(panel.querySelector('textarea.brief').hasAttribute('readonly'), 'read-only');
   assert.equal(box.value, `Looks good.\n${evil}`, 'the summary is shown as text');
   assert.equal(shadow.querySelectorAll('img').length, 0, 'the summary is not parsed as HTML');
-  assert.match(panel.textContent, /Finish your review/, 'the panel says where to paste it');
+  assert.match(panel.textContent, /Posted as the review body, under the AI disclosure line, when the review is published\./, 'the panel says where it goes');
   assert.equal(panel.querySelectorAll('button').length, 1, 'one Copy, for the PR summary');
   const nav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const copied = [];
@@ -689,6 +716,30 @@ if (domAt >= 0) {
   await tick();
   assert.equal(liveRow(933).querySelector('.applied.err').textContent, 'comment c2 changed since that answer <img src=x onerror=alert(1)>', 'an error shows in the row, as text');
   assert.equal(shadow.querySelectorAll('img').length, 0);
+  // Publish: on a row with an open draft, off while it runs or is queued, after a confirmation naming the PR.
+  const publishBtn = (n) => buttons(liveRow(n), 'Publish to GitHub')[0];
+  assert.equal(liveRow(30).querySelector('.sub').textContent, 'held: read-only review, press Publish', 'a held review says so, and how to publish it');
+  for (const n of [31, 32, 34, 7, 23, 25]) assert.equal(publishBtn(n), undefined, `no Publish on #${n} (${statusOf(n)}): no draft to publish`);
+  for (const n of [20, 24]) assert.equal(publishBtn(n).disabled, true, `Publish is off while ${statusOf(n)}`);
+  assert.equal(publishBtn(30).disabled, false);
+  post = async (p) => (p === 'publish' ? { result: 'published' } : status);
+  asked = '';
+  globalThis.confirm = (m) => { asked = m; return false; };
+  const sentBefore = posts.length;
+  publishBtn(30).click();
+  await tick();
+  assert.equal(asked, 'Chaguar/committer#30: pending-review\n\nPublish this review to GitHub from your account, with the bot marks?', 'it asks first, naming the PR');
+  assert.equal(posts.length, sentBefore, 'a no posts nothing');
+  globalThis.confirm = () => true;
+  const pb = publishBtn(30);
+  pb.click();
+  assert.deepEqual([pb.textContent, pb.disabled], ['Publishing…', true], 'it says Publishing… while it runs');
+  await tick();
+  assert.deepEqual(posts.at(-1), ['publish', { key: 'Chaguar/committer#30' }], 'a yes posts publish with the key');
+  post = async () => ({ error: 'publish failed: gh: HTTP 502 <b>' });
+  publishBtn(30).click();
+  await tick();
+  assert.equal(shadow.querySelector('p.err').textContent, 'publish failed: gh: HTTP 502 <b>', 'a failure shows inline, as text');
   post = async () => status;
   assert.equal(intervals.size, 1, 'one refresh timer while mounted');
   tab.unmount(c);
@@ -831,6 +882,7 @@ for (const [name, fn] of tests) {
       sessionRows: async () => [],
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
       applyPlan: async (a) => { log('applyPlan', a); return 'R1'; },
+      publishReview: async (a) => { log('publishReview', a); return a.reviewId; },
       prMerged: async (repo, num) => { log('prMerged', num); return false; },
       archiveSession: async (a) => { log('archiveSession', [a.sessionId, a.archived]); log('order', 'archive'); return { status: 200 }; },
       moveSession: async (a) => { log('moveSession', [a.sessionId, a.folder]); log('order', 'move'); return { status: 200 }; },
@@ -1087,6 +1139,7 @@ for (const [name, fn] of tests) {
     ['run: a good review is written and recorded, and Liran keeps his comments', async () => {
       const his = { id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body: 'his point' };
       const w = world({ io: { pendingReview: async () => ({ id: 'R', body: '', comments: [his] }) } });
+      w.deps.config.autoPublish = false; // posted.json is what this checks: a publish would drop it
       await S.runOne(K, w.deps);
       const e = w.pr1();
       assert.deepEqual([e.status, e.lastReviewedSha, e.lastRunAt, e.needsRun, e.sessionId, e.sessionFolder], ['reviewed', 'h1', T, false, 's-new', w.wt]);
@@ -1127,8 +1180,8 @@ for (const [name, fn] of tests) {
       await S.runOne(K, w.deps);
       assert.deepEqual([w.pr1().status, w.pr1().lastRunAt, w.pr1().needsRun], ['waiting', T - 120 * min, true]);
       assert.match(w.calls.runAgent[0].message, /^PR O\/r#1 changed: new commits\. Context refreshed in /);
-      assert.match(w.calls.runAgent[0].message, /Every finding is a comment, on its line or at the top of the most relevant file\. Its `brief` \(for Liran.*\) and `body` \(the PR summary for the author, `""` when it would change nothing the author does\) .*include both every time\./,
-        'the short update asks for both summaries');
+      assert.match(w.calls.runAgent[0].message, /Every finding is a comment, on its line or at the top of the most relevant file\. Its `brief` \(for Liran.*\) covers the whole review as it now stands\. Its `body` \(the review body for the author\) covers only what is new since the last published review, `""` when there is nothing new for the author\. Include both every time\. Never write the 🤖 mark yourself/,
+        'the short update asks for both summaries, the body only for what is new since the last publish, and no mark');
     }],
     ['run: a session briefed with an older prompt gets the new one in full, then the short update', async () => {
       const w = world({ entries: entry({ lastRunAt: T - 120 * min, sessionId: 's-old', briefed: true, promptId: 'old' }),
@@ -1481,6 +1534,7 @@ for (const [name, fn] of tests) {
           const { w, g } = fake(live, [block({ body: 's', comments: [{ id: 'n1' }] })], {
             entries: entry({ status: 'failed', needsRun: true, statusDetail: 'write failed, nothing written (retried on a later poll): update body failed after 0 successful mutation(s): gh: x' }),
           });
+          w.deps.config.autoPublish = false;
           fs.mkdirSync(path.join(w.record, 'backup'), { recursive: true });
           fs.writeFileSync(path.join(w.record, 'backup', '2026-12-07T07-35-57.806Z.json'), JSON.stringify({ id: 'R', body: '', comments: [thread('c1', { body: 'his' })] }));
           fs.writeFileSync(path.join(w.record, 'backup', '2026-12-07T07-36-57.319Z.json'), JSON.stringify(live));
@@ -1514,6 +1568,7 @@ for (const [name, fn] of tests) {
       const w = world({ replies: [block({ body: '', comments: [{ path: 'a.go', body: 'general' }, { path: 'a.go', line: 40, body: 'far' }] }),
         block({ body: '', comments: [{ id: 'f1' }, { id: 'f2', body: 'sharper' }] })],
       io: { diff: async () => patch, pendingReview: async () => structuredClone(live), applyPlan: (a) => realIo.applyPlan({ ...a, send }) } });
+      w.deps.config.autoPublish = false;
       await S.runOne(K, w.deps);
       assert.deepEqual(inputs, [['AddPullRequestReviewThread', { pullRequestReviewId: 'R', path: 'a.go', body: 'general', subjectType: 'FILE' }],
         ['AddPullRequestReviewThread', { pullRequestReviewId: 'R', path: 'a.go', body: '(line 40) far', subjectType: 'FILE' }]], 'no line or side');
@@ -1927,6 +1982,173 @@ for (const [name, fn] of tests) {
         }],
       ];
     })(),
+    ...(() => {
+      // Publishing. A fake GitHub: the real applyPlan and publishReview over a GraphQL fake that lands threads and
+      // edits in `live`, and on submit records it and drops the draft (as GitHub does), unless `g.failSubmit`.
+      // c1 is the agent's, c2 the agent's that Liran edited, c3 his own; the agent keeps all three and adds one.
+      const A = '<sub>🤖 AI-generated</sub>';
+      const E = '<sub>🤖 AI-generated, edited by Liran</sub>';
+      const cm = (id, body) => ({ id, threadId: 't' + id, path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, subjectType: 'LINE', body });
+      const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
+      const answer = (o = {}) => block({ body: 'Please split it.', comments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { path: 'a.go', line: 2, body: 'new point' }], ...o });
+      const mk = ({ replies = [answer()], association = 'MEMBER', body = '', entries = entry() } = {}) => {
+        const g = { live: { id: 'R', body, comments: [cm('c1', 'mine'), cm('c2', 'his edit'), cm('c3', 'his')] }, sent: [], submits: [], failSubmit: null };
+        const send = async (query, { input }) => {
+          const name = /mutation\(\$input:(\w+)Input/.exec(query)[1];
+          g.sent.push([name, input]);
+          if (name === 'AddPullRequestReviewThread') g.live.comments.push(cm('n' + g.live.comments.length, input.body));
+          if (name === 'UpdatePullRequestReviewComment') g.live.comments.find((x) => x.id === input.pullRequestReviewCommentId).body = input.body;
+          if (name === 'SubmitPullRequestReview') {
+            if (g.failSubmit) throw new Error(g.failSubmit);
+            g.submits.push({ input, comments: g.live.comments.map((x) => [x.id, x.body]) });
+            g.live = null;
+            return { submitPullRequestReview: { pullRequestReview: { id: input.pullRequestReviewId } } };
+          }
+          return {};
+        };
+        const w = world({ replies, entries, prs: { [REPO]: [mkPr(1, { association })] }, io: {
+          diff: async () => patch, pendingReview: async () => structuredClone(g.live),
+          applyPlan: (a) => realIo.applyPlan({ ...a, send }), publishReview: (a) => realIo.publishReview({ ...a, send }) } });
+        w.deps.config.requiredSkills = [];
+        fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+        fs.mkdirSync(w.record, { recursive: true });
+        fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'mine, first')] }));
+        return { w, g };
+      };
+      const posted = (w) => path.join(w.record, 'posted.json');
+      const quiet = async (f) => { const l = console.error; console.error = () => {}; try { return await f(); } finally { console.error = l; } };
+      const publishRpc = (w) => S.handle(w.deps, 'POST', '/publish', { key: K });
+      return [
+        ['publish: a trusted run submits a COMMENT review, marks the AI text only, and opens with the disclosure', async () => {
+          const { w, g } = mk({ replies: [answer(), block({ body: '', comments: [] })] });
+          await S.runOne(K, w.deps);
+          assert.equal(g.submits.length, 1, 'submitted once');
+          const { input, comments } = g.submits[0];
+          assert.deepEqual(input, { pullRequestReviewId: 'R', event: 'COMMENT', body: `${L.DISCLOSURE}\n\nPlease split it.` }, 'a COMMENT, with the disclosure and the PR summary');
+          assert.deepEqual(comments, [['c1', `mine\n\n${A}`], ['c2', `his edit\n\n${E}`], ['c3', 'his'], ['n3', `new point\n\n${A}`]],
+            'the agent\'s comments are marked, the one Liran edited says so, and his own is untouched');
+          assert.ok(!g.sent.some(([n, i]) => n === 'SubmitPullRequestReview' && i.event !== 'COMMENT'), 'never APPROVE or REQUEST_CHANGES');
+          assert.deepEqual(g.sent.slice(-4).map(([n]) => n), ['UpdatePullRequestReviewComment', 'UpdatePullRequestReviewComment', 'UpdatePullRequestReviewComment', 'SubmitPullRequestReview'], 'the marks, then the submit');
+          const e = w.pr1();
+          assert.deepEqual([e.status, e.statusDetail, e.published, e.publishedAt, e.publishedReviewId], ['reviewed', 'published', true, T, 'R']);
+          assert.ok(!fs.existsSync(posted(w)), 'posted.json is reset: the draft is gone from GitHub');
+          assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), '', 'and the summary, now the review body, is not posted again');
+          const row = S.statusJson(w.deps).prs[0];
+          assert.deepEqual([row.status, row.publishable, row.publishedAt], ['published-review', false, T]);
+          // The next poll: no draft open, and his account submitted a review: published-review stands.
+          w.io.listOpenPRs = async () => [mkPr(1, { myPending: false, mySubmittedAt: T })];
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.pr1().published, S.statusJson(w.deps).prs[0].status], [true, 'published-review'], 'the poll agrees');
+          // The next run starts a fresh draft: none of the published comments reads as one Liran deleted.
+          w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h2' })];
+          w.io.fetchHead = async () => 'h2';
+          await S.pollOnce(w.deps);
+          await S.runOne(K, w.deps);
+          const pending = JSON.parse(fs.readFileSync(path.join(w.ctx, 'pending-review.json'), 'utf8'));
+          assert.deepEqual([pending.reviewId, pending.comments, pending.liranDeleted], [null, [], []], 'no false liranDeleted');
+          assert.match(w.calls.runAgent[1].message, /covers only what is new since the last published review/);
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, g.submits.length], ['reviewed', '', 1], 'nothing new: nothing more is published');
+        }],
+        ['publish: without a reset, the next run would take every published comment for one Liran deleted', () => {
+          const was = { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('n1', 'new point')] };
+          assert.deepEqual(L.tagOrigins(null, was).deleted.map((x) => x.id), ['c1', 'n1'], 'why posted.json goes');
+          assert.deepEqual(L.tagOrigins(null, null).deleted, []);
+        }],
+        ['publish: a read-only run is held, and Publish posts it through the same step', async () => {
+          const { w, g } = mk({ association: 'FIRST_TIME_CONTRIBUTOR' });
+          await S.runOne(K, w.deps);
+          assert.deepEqual([g.submits.length, w.pr1().status, w.pr1().statusDetail, w.pr1().published], [0, 'reviewed', 'held: read-only review, press Publish', false]);
+          assert.ok(!g.sent.some(([n]) => n === 'UpdatePullRequestReviewComment'), 'not even marked yet');
+          assert.ok(fs.existsSync(posted(w)));
+          assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].publishable], ['pending-review', true], 'the tab offers Publish');
+          assert.deepEqual(await publishRpc(w), { result: 'published' });
+          assert.equal(g.submits.length, 1);
+          assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`]);
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.pr1().published, w.pr1().publishedReviewId], ['reviewed', 'published', true, 'R']);
+          assert.ok(!fs.existsSync(posted(w)));
+          assert.equal(w.calls.runAgent.length, 1, 'Publish never calls the agent');
+        }],
+        ['publish: autoPublish false holds every review; only Publish posts', async () => {
+          const { w, g } = mk();
+          w.deps.config.autoPublish = false;
+          await S.runOne(K, w.deps);
+          assert.deepEqual([g.submits.length, w.pr1().statusDetail], [0, 'held: autoPublish is off, press Publish']);
+          assert.equal(S.normalizeConfig({}).autoPublish, true, 'on by default');
+          assert.deepEqual(await publishRpc(w), { result: 'published' });
+          assert.equal(g.submits.length, 1);
+        }],
+        ['publish: a draft with no comments and no PR summary publishes nothing', async () => {
+          const { w, g } = mk({ replies: [block({ body: '', comments: [] })] });
+          g.live.comments = [];
+          await S.runOne(K, w.deps);
+          assert.deepEqual([g.submits.length, g.sent.length, w.pr1().status, w.pr1().statusDetail], [0, 0, 'reviewed', ''], 'no empty review is submitted');
+          assert.match((await publishRpc(w)).error, /^nothing to publish/);
+          const none = mk({ replies: [block({ body: 'sum', comments: [] })] });
+          none.g.live = null;
+          await S.runOne(K, none.w.deps);
+          assert.deepEqual([none.g.sent.length, none.w.pr1().statusDetail], [0, ''], 'nor without a draft');
+        }],
+        ['publish: a failure keeps the draft and says why, and Publish tries again without marking twice', async () => {
+          const { w, g } = mk();
+          g.failSubmit = 'gh: HTTP 502';
+          await quiet(() => S.runOne(K, w.deps));
+          const e = w.pr1();
+          assert.deepEqual([e.status, e.statusDetail, e.published, e.publishedAt], ['reviewed', 'publish failed: gh: HTTP 502', false, undefined]);
+          assert.ok(g.live && fs.existsSync(posted(w)), 'the draft and posted.json stay');
+          assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'Please split it.', 'and the summary');
+          assert.deepEqual(g.live.comments.map((x) => x.body), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`], 'the marks that landed');
+          assert.deepEqual(L.tagOrigins(g.live, JSON.parse(fs.readFileSync(posted(w), 'utf8'))).comments.map((x) => x.origin), ['agent', 'liran-edited', 'liran-added', 'agent'],
+            'a marked comment of the agent\'s is still the agent\'s');
+          assert.deepEqual(S.statusJson(w.deps).prs[0].publishable, true);
+          assert.match((await quiet(() => publishRpc(w))).error, /^publish failed: gh: HTTP 502/, 'Publish says why too');
+          assert.equal(w.pr1().statusDetail, 'publish failed: gh: HTTP 502');
+          g.failSubmit = null;
+          const before = g.sent.length;
+          assert.deepEqual(await publishRpc(w), { result: 'published' });
+          assert.deepEqual(g.sent.slice(before).map(([n]) => n), ['SubmitPullRequestReview'], 'the marks are there already: only the submit');
+          assert.deepEqual(g.submits[0].comments.map((x) => x[1]), [`mine\n\n${A}`, `his edit\n\n${E}`, 'his', `new point\n\n${A}`], 'each marked once');
+          assert.deepEqual([w.pr1().status, w.pr1().published, w.pr1().statusDetail], ['reviewed', true, 'published']);
+        }],
+        ['publish: the secret scan covers the review body and the comments as they are now', async () => {
+          const { w, g } = mk({ body: 'his note: cloudcli-key-123456' });
+          await S.runOne(K, w.deps);
+          assert.deepEqual([g.submits.length, w.pr1().status, w.pr1().statusDetail], [0, 'reviewed', 'publish failed: secret in review (value of apiKey)']);
+          assert.ok(!g.sent.some(([n]) => n === 'UpdatePullRequestReviewComment'), 'nothing is marked either');
+          assert.ok(!JSON.stringify(w.state()).includes('cloudcli-key-123456'));
+          g.live.body = '';
+          g.live.comments[2].body = 'his, with gho_faketoken_123456'; // Liran's edit after the run
+          assert.equal((await publishRpc(w)).error, 'publish failed: secret in review (value of gh token)');
+          assert.equal(g.submits.length, 0);
+        }],
+        ['publish: an existing draft is not published when the plugin loads, polls or ranks', async () => {
+          const { w, g } = mk({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, lastRunAt: T - 10 * min,
+            sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO }) });
+          w.io.sessionRows = async () => [{ session_id: 's1', project_path: w.wt, created_at: '2026-12-06 01:00:00' }];
+          w.io.listOpenPRs = async () => [mkPr(1, { myPending: true })];
+          await S.handle(w.deps, 'POST', '/poll');
+          await S.settled();
+          assert.deepEqual([g.sent, w.calls.publishReview, w.pr1().status], [[], undefined, 'reviewed'], 'nothing is written or submitted');
+          assert.equal(S.statusJson(w.deps).prs[0].status, 'pending-review');
+        }],
+        ['publish: POST /publish is refused while busy, queued, ended or skipped, for an unknown PR, and under a --once', async () => {
+          const { w, g } = mk({ entries: entry({ status: 'reviewed', needsRun: false }) });
+          S.statusJson(w.deps); // loads the state
+          for (const [over, re] of [[{ status: 'running' }, /is running/], [{ status: 'merged' }, /is merged/], [{ status: 'closed' }, /is closed/],
+            [{ manual: true }, /is queued/], [{ status: 'skipped' }, /is skipped/], [{ ended: { moved: {} } }, /is reviewed/]]) {
+            const prev = { ...w.deps.state.prs[K] };
+            Object.assign(w.deps.state.prs[K], over);
+            assert.match((await publishRpc(w)).error, re, JSON.stringify(over));
+            w.deps.state.prs[K] = prev;
+          }
+          assert.match((await S.handle(w.deps, 'POST', '/publish', { key: 'O/r#9' })).error, /not a watched PR/);
+          fs.writeFileSync(path.join(w.tmp, 'run.lock'), String(process.ppid));
+          assert.match((await publishRpc(w)).error, /--once/);
+          fs.rmSync(path.join(w.tmp, 'run.lock'));
+          assert.equal(g.sent.length, 0, 'nothing reached GitHub');
+          assert.deepEqual([w.pr1().status, w.pr1().statusDetail ?? ''], ['reviewed', ''], 'and the entry is as it was');
+        }],
+      ];
+    })(),
     ['one process reviews at a time: a live owner keeps the lock, a dead one frees it', () => {
       const lock = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'prr-lock-')), 'run.lock');
       assert.equal(S.takeLock(lock), true, 'free');
@@ -2016,6 +2238,14 @@ if (process.argv.includes('--live')) {
       const first = prs[0];
       assert.equal(first.myPending, !!(await io.pendingReview(repo, first.number, 'liran-funaro')), 'myPending matches pendingReview');
       console.log(`  ${prs.filter((p) => p.myPending).length} with a pending review, ${prs.filter((p) => p.mySubmittedAt).length} with a submitted one, of ${prs.length}`);
+    }],
+    ['live: the publish mutations take the inputs publishReview sends (schema introspection, read-only)', async () => {
+      const fields = async (t) => (await io.ghJson(['api', 'graphql', '-f', `query={__type(name:"${t}"){inputFields{name} enumValues{name}}}`])).data.__type;
+      const submit = (await fields('SubmitPullRequestReviewInput')).inputFields.map((f) => f.name);
+      for (const f of ['pullRequestReviewId', 'event', 'body']) assert.ok(submit.includes(f), `SubmitPullRequestReviewInput.${f}`);
+      assert.ok((await fields('PullRequestReviewEvent')).enumValues.some((v) => v.name === 'COMMENT'), 'PullRequestReviewEvent.COMMENT');
+      const update = (await fields('UpdatePullRequestReviewCommentInput')).inputFields.map((f) => f.name);
+      for (const f of ['pullRequestReviewCommentId', 'body']) assert.ok(update.includes(f), `UpdatePullRequestReviewCommentInput.${f}`);
     }],
     ['live: session rows', async () => {
       const rows = await io.sessionRows();

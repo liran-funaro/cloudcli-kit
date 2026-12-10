@@ -14,7 +14,9 @@
 //     DeletePullRequestReviewCommentInput{id}, UpdatePullRequestReviewCommentInput{pullRequestReviewCommentId, body},
 //     AddPullRequestReviewThreadInput{pullRequestReviewId, path, line, side, startLine, startSide, subjectType, body}
 //       (subjectType FILE takes no line or side),
-//     AddPullRequestReviewThreadReplyInput{pullRequestReviewId, pullRequestReviewThreadId, body}
+//     AddPullRequestReviewThreadReplyInput{pullRequestReviewId, pullRequestReviewThreadId, body},
+//     SubmitPullRequestReviewInput{pullRequestReviewId, pullRequestId, event (non-null PullRequestReviewEvent:
+//       COMMENT, APPROVE, REQUEST_CHANGES, DISMISS), body}; its payload has pullRequestReview{id}
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -189,7 +191,7 @@ export class PartialWriteError extends Error {
   }
 }
 
-// The only writes in this module. Additive first, destructive last, so a failure part-way loses nothing:
+// The draft's writes (publishReview below is the other). Additive first, destructive last, so a failure part-way loses nothing:
 // review, new threads, replies, edits, deletes. `done` labels are
 // `create review`, `thread <path>:<line>` (`thread <path>` on a whole file), `reply <thread>`, `edit <id>`, `delete <id>`.
 // The review body is never written: GitHub refuses to set the body of a pending review that has none, and
@@ -231,6 +233,19 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql 
     await step(`delete ${id}`, 'mutation($input:DeletePullRequestReviewCommentInput!){deletePullRequestReviewComment(input:$input){clientMutationId}}', { id });
   }
   return reviewId;
+}
+
+// The publish: the bot marks first (each an edit of one comment's body), then the submit, always as a
+// COMMENT review with the disclosure body. A mark that lands before a failed submit is harmless: the marks
+// are idempotent and the draft stays pending. `send` is the GraphQL call (check.mjs passes a fake).
+export async function publishReview({ reviewId, marks, body, send = gql }) {
+  for (const m of marks) {
+    await send('mutation($input:UpdatePullRequestReviewCommentInput!){updatePullRequestReviewComment(input:$input){clientMutationId}}',
+      { input: { pullRequestReviewCommentId: m.id, body: m.body } });
+  }
+  const d = await send('mutation($input:SubmitPullRequestReviewInput!){submitPullRequestReview(input:$input){pullRequestReview{id}}}',
+    { input: { pullRequestReviewId: reviewId, event: 'COMMENT', body } });
+  return d?.submitPullRequestReview?.pullRequestReview?.id ?? reviewId;
 }
 
 // ---- git

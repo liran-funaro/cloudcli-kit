@@ -24,8 +24,10 @@ keep working in it.
   change.
 - **Liran can keep working in that session** after the plugin starts it. The
   plugin's later runs resume the same session alongside his turns.
-- The review is posted as a **pending (unsubmitted) GitHub review**, which only
-  Liran can see. The plugin never submits a review.
+- The review is written as a **pending GitHub review** under Liran's account,
+  and published when the run ends as a `COMMENT` review, with every AI-written
+  message marked as from a bot (see Publishing). A read-only run is held for
+  Liran's **Publish**.
 - On an update, the agent **reads the existing pending draft, including
   Liran's edits, and merges it with its new findings** into one draft. It may
   amend his comments, and **every change to one of his comments is logged** in
@@ -40,7 +42,7 @@ keep working in it.
 
 ## Non-goals
 
-- Submitting, approving or requesting changes. Liran always submits.
+- Approving or requesting changes. A publish is always a `COMMENT` review.
 - Pushing, publishing comments, labelling, or any GitHub write other than the
   pending review.
 - Running code from PRs by authors outside the repo's org or collaborators in
@@ -187,14 +189,16 @@ edits apply without a restart:
   "ignoreAuthors": ["coveralls"],
   "promptFile": null,
   "secretFiles": ["~/.config/secrets.sh"],
-  "requiredSkills": ["pr-review", "development", "tests", "ponytail:ponytail-review"]
+  "requiredSkills": ["pr-review", "development", "tests", "ponytail:ponytail-review"],
+  "autoPublish": true
 }
 ```
 
 Each repo maps to Liran's local clone, which the worktrees are made from.
 `promptFile` null means the shipped `review-prompt.md`. `secretFiles` are
 shell-style env files whose values join the secret scan (Safety rule 4). `requiredSkills` are the skills a run checks the agent
-invoked (step 3); an empty list turns the check off. If the file or the key
+invoked (step 3); an empty list turns the check off. `autoPublish` false holds
+every review for **Publish** (a read-only one is always held). If the file or the key
 is missing, the tab says how to fix it and nothing runs.
 
 ### On disk
@@ -217,12 +221,15 @@ is missing, the tab says how to fix it and nothing runs.
   `~/.local/share/cloudcli-pr-review/prs/<owner>__<repo>/<N>/`. The plugin
   owns the bookkeeping of Liran's edits, so it can't sit in the agent's cwd.
   - `posted.json`: the draft exactly as the plugin last left it, with each
-    comment's node id and body. This is how Liran's edits are told apart from
-    the agent's.
+    comment's node id and body, `liran: true` on his comments and `edited:
+    true` on the agent's that he changed. This is how Liran's edits are told
+    apart from the agent's. It is deleted when the review is published: the
+    draft is gone from GitHub, and the next run's draft is a new one.
   - `your-comments.log.md`: the log of every change the agent made to one of
     Liran's comments (below). The tab's `/log` reads it from here.
   - `summary.md`: the PR summary from the last run (its `body`, for the
-    author; empty when the author needs none), replaced each run.
+    author; empty when the author needs none), replaced each run, and
+    emptied once it is published as the review body.
   - `brief.md`: the brief from the last run (its `brief`, for Liran alone),
     replaced each run. A block without `brief` keeps the previous one.
     `/status` carries both to the tab, as `summary` and `brief`.
@@ -288,9 +295,14 @@ PR's files are the session's project files.
    is clean at that commit: a new push is skipped again.
 3. **The agent only produces text for the review; the plugin is the only
    writer of the review.** The prompt says never to touch GitHub (no `gh`
-   writes, no pushes). Auto mode's classifier backs that up, and the plugin
-   writes only the pending review. A hijacked agent can at worst put bad text
-   into a draft that Liran reads before submitting.
+   writes, no pushes). Auto mode's classifier backs that up. The plugin
+   writes only its own pending review, and submits that review as a
+   `COMMENT` (never `APPROVE` or `REQUEST_CHANGES`), with every comment of
+   the agent's marked and the body opening with the AI disclosure (see
+   Publishing). A hijacked agent can at worst publish bad text, marked as
+   AI-generated, in a comment review that approves nothing; a read-only
+   PR's review, the one whose author is untrusted, is never published
+   without Liran's **Publish**.
 4. **Secrets.** The worktree's `.claude/settings.local.json` denies `Read` on
    `~/.ssh/**`, `~/.config/**`, `~/.claude/**`, `~/.claude-code-ui/**` and
    `~/.cloudcli/**`. It also denies `AskUserQuestion` and `ExitPlanMode`, which
@@ -312,6 +324,12 @@ PR's files are the session's project files.
    `/TOKEN|KEY|SECRET|PASS|CRED|AUTH|URL|HOST/i` and the value is at least 8
    characters: plain values (a database type, a locale) appear in ordinary
    code and would fail every review.
+
+   The publish scans again, over the review body (the disclosure, the PR
+   summary, and any body Liran started) and every comment as it stands just
+   before the submit, since edits Liran made after the run go out too. A
+   hit publishes nothing and marks it `publish failed: secret in review
+   (value of <KEY>)`.
 
    Imported sessions run without this deny file, since the plugin doesn't own
    their folder. For them the record dir's protection is partial (only the
@@ -633,11 +651,65 @@ a new session in a new worktree, and import never runs again for that repo.
 5. **Record.** Set `lastRunAt` (only when the agent was called),
    `lastReviewedSha` and `lastEventAt` to the answered values (what the
    agent saw), and status `reviewed`.
+6. **Publish** (see Publishing), in the same run, after the write.
 
-If Liran has already **submitted** his previous review, there is no pending
-draft. The update run writes a fresh review of what changed since his
-submitted review (which is in `discussion.md`), and that becomes the new
-pending draft.
+If the previous review was **published** (by the plugin, or submitted by
+Liran), there is no pending draft. The update run writes a fresh review of
+what changed since then (the published review is in `discussion.md`, under
+Liran's account, its AI comments carrying the 🤖 mark), and that becomes the
+new pending draft. The prompt says so, says not to repeat them, and says the
+`body` covers only what is new since the last published review (`""` when
+nothing is new for the author).
+
+### Publishing
+
+The owner's call: publishing is automated, under Liran's account, with every
+AI-written message clearly marked as from a bot.
+
+- **When.** At the end of a run that wrote the draft (step 6), the plugin
+  submits the pending review with `submitPullRequestReview(input:
+  {pullRequestReviewId, event: COMMENT, body})`. Never `APPROVE` or
+  `REQUEST_CHANGES`. Apply from session doesn't publish; the row's Publish
+  does.
+- **Nothing to publish.** No pending review, or one with no comments and an
+  empty PR summary: nothing is submitted, so no empty review is posted.
+- **The hold.** A read-only run (mode `default`, an untrusted author) is
+  never published automatically: the detail says `held: read-only review,
+  press Publish`. With `autoPublish: false`, every run is held (`held:
+  autoPublish is off, press Publish`).
+- **The marks.** Agent text only, as a footer line after a blank line, added
+  by the plugin just before the submit (the agent never writes it): each
+  comment or reply whose origin is `agent` ends with `<sub>🤖
+  AI-generated</sub>`, one whose origin is `liran-edited` with `<sub>🤖
+  AI-generated, edited by Liran</sub>`, and a `liran-added` one is left
+  exactly as he wrote it. `withMark` (logic.mjs) strips any mark first, so it
+  is never added twice and one variant replaces the other. Each mark is an
+  `updatePullRequestReviewComment` on a comment whose body changes.
+  `tagOrigins` compares bodies without the mark, and hands them to the agent
+  without it, so a marked draft (a publish that failed after marking) keeps
+  its origins.
+- **The body.** `🤖 This review was written by an AI agent (Claude) and
+  posted automatically from Liran's account. Comments marked 🤖 are
+  AI-generated.`, then the PR summary (`summary.md`), then any body Liran
+  started by hand in the draft; with neither, just that line. It goes in the
+  submit's own `body` (`SubmitPullRequestReviewInput.body`, "the text field
+  to set on the Pull Request Review"), never on the pending review. Not yet
+  seen on a real submit: check the first published review.
+- **The scan.** The secret scan runs over the body and every comment as they
+  are now (Safety rule 4).
+- **A failure** loses nothing. The pending review stays as it was, the status
+  stays `reviewed` with the detail `publish failed: <reason>`, and Publish (or
+  the next run that writes) tries again. Marks that landed before a failed
+  submit are idempotent.
+- **After a publish.** `posted.json` is deleted (else `tagOrigins` would list
+  every published comment of the agent's as `liran-deleted` on the next
+  run), `summary.md` is emptied (else a later block without `body` would
+  post it again), and the entry gets `published: true`, `publishedAt` and
+  `publishedReviewId`. The next poll sees no pending review and a submitted
+  one, so the status stays `published-review`.
+- **Existing drafts** are not published when this loads: only a run that
+  writes, or Liran's Publish, publishes.
+
 
 > Builder: verify what happens to an existing pending comment after the PR
 > gets new commits. Can it still be edited, and does a new thread in the same
@@ -705,8 +777,8 @@ worktree, importable (open at first watch), imported (it got an imported
 session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
-recoverFrom, manual, published, approved, priority, priorityWhy,
-rankFailedAt}`, plus
+recoverFrom, manual, published, publishedAt, publishedReviewId, approved,
+priority, priorityWhy, rankFailedAt}`, plus
 `importedAt` per repo. `priority` and `priorityWhy` come from the last block
 written, survive a merge or close, and are in `/status`.
 
@@ -718,7 +790,7 @@ Status is one of:
 - `reviewed`, shown as `pending-review` or `published-review`: published
   when the poll sees no pending review of Liran's with anything in it, and
   at least one review he submitted (a re-run that only changes the summary
-  stays published). The
+  stays published), and set at once by a publish. The
   stored status stays `reviewed`, and publishing never affects runs;
 - `skipped`: Safety rule 2, with the files shown;
 - `failed`;
@@ -749,17 +821,20 @@ order, newest end first. Each row shows:
   parts, rendered as text only. "For you" shows the brief read-only ("No
   brief yet" for a review from before it). "For the PR" shows the PR summary
   with a "Copy" button (it selects the text instead when the clipboard isn't
-  available) that copies the PR summary only, saying to paste it into
-  "Finish your review" when he submits, or, when it is empty, "No PR summary
-  needed: the comments say it all", with no Copy;
+  available) that copies the PR summary only, saying it is posted as the
+  review body, under the AI disclosure line, when the review is published,
+  or, when it is empty, "No PR summary needed: the comments say it all",
+  with no Copy;
 - "Open session", plus "imported" or "Earlier session" where they apply.
 - "Apply from session", for an open PR with a session, with its last result
   or error shown in the row.
+- "Publish", on a row whose draft is open (`publishable`: stored status
+  `reviewed`, not published), off while it runs or is queued.
 
 The tab also shows the times of the last and next poll, and a banner when
 there is a config problem or when the launcher patch isn't applied (the
 plugin detects that from a 400 on `auto`). While open, it reads `/rpc/status`
-every 30 s. Three buttons act:
+every 30 s. Four buttons act:
 
 - **Refresh** (`POST /rpc/poll`) runs a poll now, as the timer does, and
   re-renders when it returns. A poll already in progress is not started
@@ -793,6 +868,14 @@ every 30 s. Three buttons act:
   never reapplies it), and the status detail is "applied from session". The
   reply says what was applied, for example "applied: 2 new comments, 1 edit,
   summary updated, brief updated".
+
+- **Publish** per row (`POST /rpc/publish` with `{key}`), after a
+  `confirm()` naming the PR ("Publish this review to GitHub from your
+  account, with the bot marks?"), runs the same publish step as a run,
+  without the agent. It is refused while the entry is `running`, `slow`,
+  `queued`, `merged`, `closed` or `skipped`, or a `--once` holds the lock,
+  and says "nothing to publish" when there is nothing. A failure shows inline
+  and in the row's detail.
 
 The routes hold the run lock already (they are in the poller); while a
 `--once` holds it they refuse. A refusal is a 200 `{error}`, since the host's

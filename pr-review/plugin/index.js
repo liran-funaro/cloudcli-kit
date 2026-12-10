@@ -1,7 +1,8 @@
 /* PR Reviews tab: shows what the pr-review backend (server.mjs) knows. Renders
    GET status every 30 s while mounted; Refresh (POST poll) polls GitHub now, and
-   Review now (POST run) queues one PR, and Apply from session (POST apply) writes the
-   newest review block from its session, shown inline in the row. Open PRs are grouped per repo: waiting,
+   Review now (POST run) queues one PR, Apply from session (POST apply) writes the
+   newest review block from its session, shown inline in the row, and Publish (POST publish)
+   submits a PR's open draft, marked as AI-written, after a confirmation. Open PRs are grouped per repo: waiting,
    pending-review, published-review, approved, then drafts, each group by the agent's priority (P0 first,
    none last), then the newest PR first; merged and closed ones from every repo go last, newest end first. Every string from the server goes in via textContent: PR titles and details
    are written by other people.
@@ -166,8 +167,8 @@ function build(root, host) {
     openLogs.set(key, text);
   }
 
-  // Neither summary goes to GitHub. The brief is Liran's own; the PR summary (it would be dropped on submit)
-  // he copies into "Finish your review", and an empty one means the comments say it all.
+  // The brief is Liran's own and never goes to GitHub. The PR summary is the review body when the review is
+  // published, under the AI disclosure line; an empty one means the comments say it all.
   function showSummary(tr, p) {
     const panel = el('div', { class: 'summary' }, el('div', { class: 'part', text: 'For you' }),
       p.brief ? el('textarea', { class: 'brief', readonly: '', text: p.brief }) // a textarea, so it can be selected inside the shadow root
@@ -186,7 +187,7 @@ function build(root, host) {
         copy.textContent = 'Selected: copy it by hand';
       }
     });
-    panel.append(el('div', { class: 'sub hint', text: 'Paste this into "Finish your review" on GitHub when you submit.' }), box, copy);
+    panel.append(el('div', { class: 'sub hint', text: 'Posted as the review body, under the AI disclosure line, when the review is published.' }), box, copy);
   }
 
   function toggleSummary(p, tr) {
@@ -271,6 +272,16 @@ function build(root, host) {
         await load();
       });
       acts.append(b);
+    }
+    if (p.publishable && !ended(p)) {
+      // The open draft goes out under Liran's account, so he confirms it, naming the PR.
+      const pub = action('button', 'Publish', 'Publish to GitHub', { type: 'button' });
+      pub.disabled = /^(running|slow|queued)/.test(p.status);
+      pub.addEventListener('click', () => {
+        if (!confirm(`${p.repo}#${p.number}: ${p.title}\n\nPublish this review to GitHub from your account, with the bot marks?`)) return;
+        act(pub, 'Publishing…', 'publish', () => host.rpc('POST', 'publish', { key: p.key }));
+      });
+      acts.append(pub);
     }
     if (p.status === 'skipped') {
       // Rule 2 skipped it: its own Claude files would load in the session. Liran may allow them, for this commit only.

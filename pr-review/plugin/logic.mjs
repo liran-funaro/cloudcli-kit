@@ -187,18 +187,35 @@ export function statusFor(entry, now) {
  * @typedef {{id:string, body:string, comments:Comment[]}} Draft
  */
 
+// The bot mark the plugin puts at the foot of the AI text it publishes, and the line the review body opens with.
+const MARK_TEXT = { agent: '🤖 AI-generated', 'liran-edited': '🤖 AI-generated, edited by Liran' };
+const MARK_RE = /(?:\r?\n)*<sub>🤖 AI-generated(?:, edited by Liran)?<\/sub>[ \t]*/g;
+export const DISCLOSURE = "🤖 This review was written by an AI agent (Claude) and posted automatically from Liran's account. Comments marked 🤖 are AI-generated.";
+export const stripMark = (body) => body.replace(MARK_RE, '');
+// A comment's body with the mark its origin calls for: idempotent, and the other variant is replaced.
+// Liran's own comments (`liran-added`) are left exactly as he wrote them.
+export function withMark(body, origin) {
+  const mark = MARK_TEXT[origin];
+  return mark ? `${stripMark(body).trimEnd()}\n\n<sub>${mark}</sub>` : body;
+}
+// The published review's body: the disclosure, then the agent's PR summary, then any body Liran started by hand.
+export const reviewBody = (summary, his = '') => [DISCLOSURE, summary, his].map((s) => (s ?? '').trim()).filter(Boolean).join('\n\n');
+
 // Tags each live comment by who last wrote it, comparing with what the agent last posted.
-// posted.json marks Liran's comments (`liran:true`), so ones the agent kept stay his. The review body
-// is his alone (the plugin never writes it), so it is passed through untagged.
+// posted.json marks Liran's comments (`liran:true`), so ones the agent kept stay his, and the agent's
+// that he edited (`edited:true`), so they stay `liran-edited`. Bodies are compared, and passed on,
+// without the bot mark: a publish that failed after marking leaves the draft marked. The review body
+// is his alone (the plugin never writes it to the draft), so it is passed through untagged.
 export function tagOrigins(live, posted) {
   const was = new Map((posted?.comments ?? []).map((c) => [c.id, c]));
-  const now = live?.comments ?? [];
+  const now = (live?.comments ?? []).map((c) => ({ ...c, body: stripMark(c.body) }));
   const liveIds = new Set(now.map((c) => c.id));
   const origin = (c) => {
     const p = was.get(c.id);
     if (!p) return 'liran-added';
-    if (p.body !== c.body) return 'liran-edited';
-    return p.liran ? 'liran-added' : 'agent';
+    if (p.edited) return 'liran-edited';
+    if (p.liran) return 'liran-added';
+    return stripMark(p.body) !== c.body ? 'liran-edited' : 'agent';
   };
   return {
     body: live?.body ?? '',
