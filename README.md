@@ -5,7 +5,7 @@ launcher that patches the installed package on every start (so an upgrade cannot
 anything), a Cost tab for the LiteLLM proxy behind it, and a few commands around it. One
 command installs it: `./install.sh`.
 
-Written against **CloudCLI 1.37.12** and **Claude Code 2.1.337**. Nothing here forks or vendors
+Written against **CloudCLI 1.37.13** and **Claude Code 2.1.337**. Nothing here forks or vendors
 CloudCLI. What changed between releases, and every piece the kit no longer carries with the
 reason it went, is in [history.md](history.md).
 
@@ -221,7 +221,7 @@ intended site from a coincidence. Minified names are never guessed: each comes f
 says which is which, a name that appears more than once is accepted only when every occurrence
 agrees, and an edit whose names do not resolve is skipped and reported.
 
-**The run says what it did.** On 1.37.12:
+**The run says what it did.** On 1.37.13:
 
 ```
 frontend: 24/25 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
@@ -241,7 +241,7 @@ agent api auto: applied
 agent api sessions: applied
 plugin badge: applied
 reviews feed: applied
-anchors: 5/5 ok
+anchors: 7/7 ok
 ```
 
 A patch that names upstream as its reason for not applying has stood down on purpose; see
@@ -251,7 +251,7 @@ the rest still apply and nothing is left half-edited.
 
 **The stylesheet's anchors are checked too.** Its overrides hang off things upstream happens to
 use (a Tailwind class, `--primary`, the `blue-` colours the accent rewrites). The launcher checks
-each by name (`anchors: 5/5 ok`); a `MISSING` there means a selector in `theme/ide-theme.css`
+each by name (`anchors: 7/7 ok`); a `MISSING` there means a selector in `theme/ide-theme.css`
 needs re-pointing. It only reports.
 
 **What lands when.** A browser-side patch is live on the next reload. A server-side one is in

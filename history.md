@@ -57,6 +57,25 @@ all), is in git at `2aa4773`: `git show 2aa4773:README.md`.
 
 The startup report and what moved, release by release. Patch numbers are the launcher's.
 
+### Upgrading to 1.37.13
+
+Three anchors moved; the report is otherwise the same as on 1.37.12 (frontend 24/25, the
+compaction rows standing down).
+[#1966](https://github.com/siteboon/claudecodeui/pull/1966) adds quoting part of a reply into the
+composer, and the markdown renderer takes an `onQuoteClick` after `breaks`: patch 2, *clickable
+paths*, now lets props follow it. The minifier named a parameter of the Conversations click `$r`,
+so patch 2 (16), *conversation click*, takes `$` in names and escapes them before they go into its
+second pattern. [#1956](https://github.com/siteboon/claudecodeui/pull/1956) moves a Claude session
+to its new transcript after a first-prompt edit, and resolves no provider id for that run; the
+*terminal guard* anchors on the resolve's new last line and already lets a null id through.
+`reviews-tab-check` stubbed the API client's minified names, and now takes them from the bundle.
+
+1.37.13 lists `fable` and `best` again (dropped by `CLOUDCLI_DROP_MODELS`, as before), and adds
+Bedrock's models to the pickers ([#1930](https://github.com/siteboon/claudecodeui/pull/1930)).
+The live `cloudcli-model-check` cannot read the `opus` alias out of Claude Code 2.1.346, which
+no longer carries it as a literal; that is the CLI's change, not this release's, so the README still
+names 2.1.337.
+
 ### Upgrading to 1.37.12
 
 One anchor moved; the report is otherwise the same as on 1.37.11 (frontend 22/23, the

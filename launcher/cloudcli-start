@@ -1005,15 +1005,17 @@ else:
 # {id} under whatever project is open: no summary, so the header says "New
 # Session", and the open project's path. The project whose sessions hold the id
 # is the right one, and its row carries the summary and the worktree.
-CONV = re.compile(r'onConversationResultClick:\((\w+),(\w+),(\w+),(\w+),(\w+)\)=>\{'
-                  r'const (\w+)=\3\|\|"claude",(\w+)=\1\?(\w+)\.find\((\w+)=>\9\.projectId===\1\):null,')
+# 1.37.13 minifies one of these to `$r`, so names take `$`, and are escaped
+# before they go into a second pattern.
+CONV = re.compile(r'onConversationResultClick:\(([\w$]+),([\w$]+),([\w$]+),([\w$]+),([\w$]+)\)=>\{'
+                  r'const ([\w$]+)=\3\|\|"claude",([\w$]+)=\1\?([\w$]+)\.find\(([\w$]+)=>\9\.projectId===\1\):null,')
 if '_kitOwnsIt' in s:
     missing.append('conversation click (already in place)')
-elif len(CONV.findall(s)) == 1 and kit_names(r'const (\w+)=(\w+)\(%s\)\.find\(\w+=>\w+\.id===%s\)'
-                                             % (CONV.search(s).group(7), CONV.search(s).group(2))):
+elif len(CONV.findall(s)) == 1 and kit_names(r'const ([\w$]+)=([\w$]+)\(%s\)\.find\([\w$]+=>[\w$]+\.id===%s\)'
+                                             % (re.escape(CONV.search(s).group(7)), re.escape(CONV.search(s).group(2)))):
     m = CONV.search(s)
-    lst = kit_names(r'const (\w+)=(\w+)\(%s\)\.find\(\w+=>\w+\.id===%s\)'
-                    % (m.group(7), m.group(2)))[1]
+    lst = kit_names(r'const ([\w$]+)=([\w$]+)\(%s\)\.find\([\w$]+=>[\w$]+\.id===%s\)'
+                    % (re.escape(m.group(7)), re.escape(m.group(2))))[1]
     # Parenthesised: `a?b:null||c` is `a?b:(null||c)`, which never falls back
     # when the id is there but names nothing.
     head = 'const %s=%s||"claude",%s=' % (m.group(6), m.group(3), m.group(7))
@@ -1360,7 +1362,8 @@ if links:
     # 1.37.3's renderer dropped the className prop and moved its rehype plugins
     # into a memo that swaps one array for another on the math flag, so the
     # plugin is appended to BOTH branches rather than to a single list.
-    PLUG = re.compile(r'function (\w+)\(\{children:(\w+),breaks:(\w+)=!1\}\)\{')
+    # 1.37.13 (claudecodeui#1966) adds onQuoteClick after breaks.
+    PLUG = re.compile(r'function (\w+)\(\{children:(\w+),breaks:(\w+)=!1(?:,\w+:\w+)*\}\)\{')
     ARR = re.compile(r'(f\.useMemo\(\(\)=>(\w+)\?\[)(\w+)(\]:)(\w+)(,\[\2\]\))')
     counts = (len(PLUG.findall(s)), len(ARR.findall(s)))
     if counts == (1, 1):
@@ -2720,9 +2723,11 @@ GUARD = [
      'async function queryClaudeSDK(command, options = {}, ws, context) {\n',
      KIT_HOLDER + 'async function queryClaudeSDK(command, options = {}, ws, context) {\n',
      1),
+    # 1.37.13 (claudecodeui#1956) resolves no id for a first-prompt edit, which
+    # starts a new transcript; the helper lets a null id through.
     ('terminal guard',
-     '    const providerSessionId = context.resolveProviderSessionId(sessionId);\n',
-     '    const providerSessionId = context.resolveProviderSessionId(sessionId);\n'
+     '        : context.resolveProviderSessionId(sessionId);\n',
+     '        : context.resolveProviderSessionId(sessionId);\n'
      '    // KIT: refuse, rather than start a second agent on a session a terminal has open.\n'
      '    const kitHolder = await kitTerminalHolder(providerSessionId);\n'
      '    if (kitHolder) {\n'

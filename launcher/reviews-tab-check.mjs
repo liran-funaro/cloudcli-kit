@@ -127,7 +127,11 @@ const api = (name) => src.match(new RegExp(`${name}:\\([^)]*\\)=>[\\s\\S]*?\`[^\
 const xn = (q) => { const u = new URLSearchParams(); for (const [k, v] of Object.entries(q)) if (v != null && v !== '') u.set(k, String(v)); const t = u.toString(); return t ? `?${t}` : ''; };
 const recent = api('recentConversations'); const search = api('searchConversationsUrl');
 assert.ok(recent && search, 'the API client\'s feed and search URLs are found');
-const urls = new Function('xt', 'xn', 'Pu', `return {${recent[0]},${search[0]}}`)((u) => u, xn, () => 'T');
+// The fetcher, query builder and token getter, by the names this build gave them.
+const [, fetcher] = recent[0].match(/=>([\w$]+)\(`/);
+const [, query] = recent[0].match(/\$\{([\w$]+)\(\{/);
+const [, token] = search[0].match(/token:([\w$]+)\(\)/);
+const urls = new Function(fetcher, query, token, `return {${recent[0]},${search[0]}}`)((u) => u, xn, () => 'T');
 assert.equal(urls.recentConversations({ offset: 40, kind: 'reviews' }), '/api/providers/sessions/recent?limit=40&offset=40&kind=reviews', 'the feed URL carries kind');
 assert.equal(urls.recentConversations({}), '/api/providers/sessions/recent?limit=40&offset=0', 'and leaves it out when none is given');
 assert.equal(urls.searchConversationsUrl('fix', undefined, 'conversations'), '/api/providers/search/sessions?q=fix&limit=50&kind=conversations&token=T', 'so does the search URL');
