@@ -987,6 +987,7 @@ seeds it once and never overwrites it:
 | `secretFiles` | `~/.config/secrets.sh`: `KEY=VALUE` files whose secret-named values join the secret scan |
 | `requiredSkills` | `pr-review`, `development`, `tests`, `ponytail:ponytail-review`: the skills a run checks the agent invoked; `[]` turns the check off |
 | `autoPublish` | `true`: publish a trusted run's review when it ends; `false` holds every review for **Publish**. A read-only review is always held |
+| `skipLabels` | `["go"]`: repo labels the agent never picks and the plugin never adds (`go`, Dependabot's "Pull requests that update go code", fits every PR of a Go repo) |
 
 The PR is untrusted input, so:
 
@@ -1065,8 +1066,8 @@ published review.
 The first published review also labels the PR. Its priority label is `P0` (red), `P1` (orange),
 `P2` (yellow) or `P3` (grey), the tab's pill colours, each with the scale's meaning as its
 description; the plugin creates a missing one in the repo. The other labels are the agent's pick
-from the repo's own (it gets them, with their descriptions, as `labels.md`): the PR's kind and the
-components it touches. A name the repo lacks is dropped; the plugin never creates one. A PR that
+from the repo's own (it gets them, with their descriptions, as `labels.md`, without `skipLabels`):
+the PR's kind and the components it touches. A name the repo lacks is dropped; the plugin never creates one. A PR that
 already has a priority label keeps it, so yours or anyone's choice stands, no label is ever removed,
 and the plugin never labels a PR again after that. A failed label leaves the review published (the
 detail says `label failed: …`), and every poll tries again, its error in the tab's banner. Each poll

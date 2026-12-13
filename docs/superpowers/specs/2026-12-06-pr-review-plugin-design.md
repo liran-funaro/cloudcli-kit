@@ -197,7 +197,9 @@ edits apply without a restart:
 Each repo maps to Liran's local clone, which the worktrees are made from.
 `promptFile` null means the shipped `review-prompt.md`. `secretFiles` are
 shell-style env files whose values join the secret scan (Safety rule 4). `requiredSkills` are the skills a run checks the agent
-invoked (step 3); an empty list turns the check off. `autoPublish` false holds
+invoked (step 3); an empty list turns the check off. `skipLabels` (default
+`["go"]`) are repo labels left out of `labels.md` and the rank turn's list,
+and dropped from the agent's pick when the PR is labelled. `autoPublish` false holds
 every review for **Publish** (a read-only one is always held). If the file or the key
 is missing, the tab says how to fix it and nothing runs.
 

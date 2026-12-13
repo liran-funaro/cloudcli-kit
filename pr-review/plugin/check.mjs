@@ -924,7 +924,7 @@ for (const [name, fn] of tests) {
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
       applyPlan: async (a) => { log('applyPlan', a); return 'R1'; },
       publishReview: async (a) => { log('publishReview', a); return a.reviewId; },
-      repoLabels: async () => [{ name: 'bug', description: "Something isn't working" }, { name: 'vc', description: '' }, { name: 'P1', description: 'High' }],
+      repoLabels: async () => [{ name: 'bug', description: "Something isn't working" }, { name: 'vc', description: '' }, { name: 'go', description: 'Pull requests that update go code' }, { name: 'P1', description: 'High' }],
       labelPR: async (repo, num, p, labels) => { log('labelPR', [num, p, labels]); return { added: [p, ...labels].filter(Boolean), kept: null }; },
       prMerged: async (repo, num) => { log('prMerged', num); return false; },
       archiveSession: async (a) => { log('archiveSession', [a.sessionId, a.archived]); log('order', 'archive'); return { status: 200 }; },
@@ -2204,9 +2204,9 @@ for (const [name, fn] of tests) {
           old.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: false, mySubmittedAt: T })];
           await S.pollOnce(old.w.deps);
           assert.deepEqual([old.w.pr1().published, old.w.calls.labelPR], [true, undefined], 'no labels picked yet: none added');
-          old.w.deps.state.prs[K].labels = ['vc']; // as a rank turn leaves it
+          old.w.deps.state.prs[K].labels = ['vc', 'go']; // as a rank turn leaves it, picked before go was skipped
           await S.pollOnce(old.w.deps);
-          assert.deepEqual(old.w.calls.labelPR, [[1, 'P1', ['vc']]], 'then the poll labels it');
+          assert.deepEqual(old.w.calls.labelPR, [[1, 'P1', ['vc']]], 'then the poll labels it, without a skipped label');
           const failing = mk({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, priority: 'P1', labels: [], publishedAt: T }) });
           failing.w.io.labelPR = async () => { throw new Error('gh: HTTP 403'); };
           failing.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1' })];

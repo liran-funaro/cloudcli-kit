@@ -21,7 +21,7 @@ const DEFAULTS = {
   repos: {}, apiKey: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], promptFile: null,
   secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, requiredSkills: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'],
-  autoPublish: true,
+  autoPublish: true, skipLabels: ['go'], // `go` ("Pull requests that update go code") fits every PR of a Go repo
 };
 const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
@@ -521,7 +521,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   });
   fs.writeFileSync(path.join(ctx, 'pr.md'), prMd(pr, head, wt.path, mode, notes));
   // The labels the agent may pick, the priority ones aside (the plugin adds those from `priority`).
-  const labels = (await io.repoLabels(e.repo)).filter((l) => !L.PRIORITIES.includes(l.name.toUpperCase()));
+  const labels = choosable(await io.repoLabels(e.repo), deps);
   fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
   return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name) };
 }
@@ -633,7 +633,7 @@ export async function rankOne(key, deps) {
   try {
     const rows = await deps.io.sessionRows().catch(() => []);
     if (!L.runSession(rows, { sessionId: e.sessionId })) return failed(`session ${e.sessionId} is not found`);
-    const labels = (await deps.io.repoLabels(e.repo)).filter((l) => !L.PRIORITIES.includes(l.name.toUpperCase()));
+    const labels = choosable(await deps.io.repoLabels(e.repo), deps);
     const LABELS = labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n');
     let text = await turn(fillIn(RANK, { REPO: e.repo, PR: e.number, LABELS }));
     for (let retried = false; ; retried = true) {
@@ -758,12 +758,21 @@ async function publish(e, deps, p, secrets) {
   return { fields: { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId, ...l.fields }, note: ['published', ...l.notes].join(', ') };
 }
 
+// The labels the agent may pick: the repo's, but for the priority ones (the plugin adds those from
+// `priority`) and `skipLabels`.
+function choosable(labels, deps) {
+  const skip = new Set(normalizeConfig(deps.config).skipLabels);
+  return labels.filter((l) => !L.PRIORITIES.includes(l.name.toUpperCase()) && !skip.has(l.name));
+}
+
 // The PR's first published review labels it: its priority, and the labels the agent picked. Until that
 // works, every publish and every poll tries again.
 async function labelOnce(e, deps) {
-  if (e.labeled || !(L.PRIORITIES.includes(e.priority) || e.labels?.length)) return { fields: {}, notes: [] };
+  const skip = new Set(normalizeConfig(deps.config).skipLabels);
+  const labels = (e.labels ?? []).filter((n) => !skip.has(n)); // picked before it was skipped
+  if (e.labeled || !(L.PRIORITIES.includes(e.priority) || labels.length)) return { fields: {}, notes: [] };
   try {
-    const r = await deps.io.labelPR(e.repo, e.number, L.PRIORITIES.includes(e.priority) ? e.priority : null, e.labels ?? []);
+    const r = await deps.io.labelPR(e.repo, e.number, L.PRIORITIES.includes(e.priority) ? e.priority : null, labels);
     return { fields: { labeled: r.added }, notes: [...(r.added.length ? [`labelled ${r.added.join(', ')}`] : []), ...(r.kept ? [`kept its label ${r.kept}`] : [])] };
   } catch (err) {
     console.error(`pr-review: ${e.key}: label failed: ${err.message}`);
