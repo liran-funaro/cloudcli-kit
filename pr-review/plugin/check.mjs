@@ -223,8 +223,10 @@ const tests = [
     assert.equal(L.stripMark(`${A}\n\n\`\`\`suggestion\nx\n\`\`\``), '```suggestion\nx\n```', 'the body under it is kept whole');
     assert.equal(L.stripMark('no mark'), 'no mark');
     assert.equal(L.reviewBody('Please split it.'), `${L.DISCLOSURE}\n\nPlease split it.`);
-    assert.equal(L.reviewBody(''), L.DISCLOSURE, 'an empty PR summary leaves the disclosure alone');
-    assert.equal(L.reviewBody('', 'his own words'), `${L.DISCLOSURE}\n\nhis own words`, 'a body Liran started by hand is kept');
+    assert.equal(L.reviewBody(''), '', 'no PR summary, no body: the marked comments and replies say it all');
+    assert.equal(L.reviewBody('  \n'), '');
+    assert.equal(L.reviewBody('', 'his own words'), 'his own words', 'a body Liran started by hand is kept, as his');
+    assert.equal(L.reviewBody('sum', 'his own words'), `${L.DISCLOSURE}\n\nsum\n\nhis own words`);
     assert.match(L.DISCLOSURE, /^🤖 This review was written by an AI agent \(Claude\) and posted automatically from Liran's account\. Comments marked 🤖 are AI-generated\.$/);
   }],
   ['origins: the mark is invisible to tagging, and an agent comment Liran edited stays liran-edited', () => {
@@ -2068,6 +2070,7 @@ for (const [name, fn] of tests) {
           if (name === 'UpdatePullRequestReviewComment') g.live.comments.find((x) => x.id === input.pullRequestReviewCommentId).body = input.body;
           if (name === 'SubmitPullRequestReview') {
             if (g.failSubmit) throw new Error(g.failSubmit);
+            if (g.needBody && !input.body) throw new Error("graphql failed: Body can't be blank");
             g.submits.push({ input, comments: g.live.comments.map((x) => [x.id, x.body]) });
             g.live = null;
             return { submitPullRequestReview: { pullRequestReview: { id: input.pullRequestReviewId } } };
@@ -2249,6 +2252,17 @@ for (const [name, fn] of tests) {
           assert.deepEqual([row().agentApproved, row().needsYou], [false, false], 'new commits: not until the next run judges them');
           await S.runOne(K, w.deps);
           assert.deepEqual([w.pr1().agentApproved, w.pr1().agentApprovedSha, row().agentApproved], [false, 'h2', false], 'the next run\'s verdict replaces it');
+        }],
+        ['publish: a review with no PR summary goes out with no body, its replies and comments marked; the disclosure only if GitHub insists', async () => {
+          const { w, g } = mk({ replies: [answer({ body: '' })] });
+          await S.runOne(K, w.deps);
+          assert.equal(g.submits.length, 1);
+          assert.deepEqual(g.submits[0].input, { pullRequestReviewId: 'R', event: 'COMMENT' }, 'no body at all, not the disclosure alone');
+          assert.ok(g.submits[0].comments.filter(([, b]) => b.startsWith('<sub>🤖')).length >= 2, 'the agent\'s text is still marked');
+          const strict = mk({ replies: [answer({ body: '' })] });
+          strict.g.needBody = true;
+          await S.runOne(K, strict.w.deps);
+          assert.deepEqual([strict.g.submits.length, strict.g.submits[0]?.input.body, strict.w.pr1().published], [1, L.DISCLOSURE, true], 'refused without one: sent with the disclosure');
         }],
         ['labelPR: keeps a priority label the PR has, adds the missing ones in one call, creates a missing priority label, and never removes one', async () => {
           const fake = (labels, failCreate) => {

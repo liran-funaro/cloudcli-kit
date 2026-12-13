@@ -1039,9 +1039,12 @@ The review goes out under your account, so everything the agent wrote is marked 
   plugin adds it, by editing the comment just before the submit. It is never added twice, one
   variant replaces the other when the origin changed, and a mark at the foot (comments marked before
   it moved to the top) moves up;
-- the review body opens with `🤖 This review was written by an AI agent (Claude) and posted
-  automatically from Liran's account. Comments marked 🤖 are AI-generated.`, followed by the PR
-  summary, and by any body you started by hand. With no PR summary, the body is that line.
+- a PR summary goes out as the review body, under the line `🤖 This review was written by an AI
+  agent (Claude) and posted automatically from Liran's account. Comments marked 🤖 are
+  AI-generated.`, followed by any body you started by hand. With no PR summary there is no body
+  (your own, if you started one), so a review that only replies to threads posts no empty comment:
+  the marked comments and replies say it all. Should GitHub refuse a comment review without a
+  body, it is sent again with that line.
 
 At the end of a run that wrote the draft, the plugin submits it as a `COMMENT` review, never an
 approval or a change request. A run whose draft has no comments and no PR summary publishes

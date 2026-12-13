@@ -695,13 +695,16 @@ AI-written message clearly marked as from a bot.
   `tagOrigins` compares bodies without the mark, and hands them to the agent
   without it, so a marked draft (a publish that failed after marking) keeps
   its origins.
-- **The body.** `🤖 This review was written by an AI agent (Claude) and
-  posted automatically from Liran's account. Comments marked 🤖 are
-  AI-generated.`, then the PR summary (`summary.md`), then any body Liran
-  started by hand in the draft; with neither, just that line. It goes in the
-  submit's own `body` (`SubmitPullRequestReviewInput.body`, "the text field
-  to set on the Pull Request Review"), never on the pending review. Not yet
-  seen on a real submit: check the first published review.
+- **The body.** With a PR summary (`summary.md`): `🤖 This review was
+  written by an AI agent (Claude) and posted automatically from Liran's
+  account. Comments marked 🤖 are AI-generated.`, then the summary, then
+  any body Liran started by hand in the draft. With no PR summary, only his
+  body, or none: the submit then carries no `body`, so a review of replies
+  alone posts no empty comment (Liran's call: the marked comments say it
+  all). A submit refused for a missing body is sent again with the
+  disclosure line. It goes in the submit's own `body`
+  (`SubmitPullRequestReviewInput.body`), never on the pending review; the
+  first live publishes showed it survives the submit.
 - **The scan.** The secret scan runs over the body and every comment as they
   are now (Safety rule 4).
 - **A failure** loses nothing. The pending review stays as it was, the status

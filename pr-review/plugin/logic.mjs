@@ -202,8 +202,12 @@ export function withMark(body, origin) {
   const mark = MARK_TEXT[origin];
   return mark ? `<sub>${mark}</sub>\n\n${stripMark(body).trimEnd()}` : body;
 }
-// The published review's body: the disclosure, then the agent's PR summary, then any body Liran started by hand.
-export const reviewBody = (summary, his = '') => [DISCLOSURE, summary, his].map((s) => (s ?? '').trim()).filter(Boolean).join('\n\n');
+// The published review's body: the disclosure and the agent's PR summary, when it wrote one, then any body Liran
+// started by hand. With neither it is empty: the marked comments and replies say it all.
+export const reviewBody = (summary, his = '') => {
+  const [s, h] = [summary, his].map((x) => (x ?? '').trim());
+  return [...(s ? [DISCLOSURE, s] : []), h].filter(Boolean).join('\n\n');
+};
 
 // Tags each live comment by who last wrote it, comparing with what the agent last posted.
 // posted.json marks Liran's comments (`liran:true`), so ones the agent kept stay his, and the agent's

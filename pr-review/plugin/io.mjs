@@ -22,7 +22,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { decisionOf, draftOpen, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
+import { decisionOf, draftOpen, DISCLOSURE, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
 
 // Hide only the node:sqlite ExperimentalWarning.
 const emit = process.emitWarning;
@@ -257,8 +257,15 @@ export async function publishReview({ reviewId, marks, body, send = gql }) {
     await send('mutation($input:UpdatePullRequestReviewCommentInput!){updatePullRequestReviewComment(input:$input){clientMutationId}}',
       { input: { pullRequestReviewCommentId: m.id, body: m.body } });
   }
-  const d = await send('mutation($input:SubmitPullRequestReviewInput!){submitPullRequestReview(input:$input){pullRequestReview{id}}}',
-    { input: { pullRequestReviewId: reviewId, event: 'COMMENT', body } });
+  const submit = (b) => send('mutation($input:SubmitPullRequestReviewInput!){submitPullRequestReview(input:$input){pullRequestReview{id}}}',
+    { input: { pullRequestReviewId: reviewId, event: 'COMMENT', ...(b ? { body: b } : {}) } });
+  let d;
+  try {
+    d = await submit(body); // no body when there is no PR summary
+  } catch (e) {
+    if (body || !/body/i.test(e.message)) throw e;
+    d = await submit(DISCLOSURE); // should GitHub want one after all
+  }
   return d?.submitPullRequestReview?.pullRequestReview?.id ?? reviewId;
 }
 
