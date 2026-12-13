@@ -104,6 +104,15 @@ const tests = [
     assert.equal(L.matchSession(rows.slice(0, 1), { number: 933, clonePath: clone }).session_id, 'old');
     assert.equal(L.matchSession(rows.slice(2), { number: 933, clonePath: clone }), null);
   }],
+  ['agent-approved: only at the commit it reviewed, with no run due, while Liran has not approved that commit', () => {
+    const e = { status: 'reviewed', agentApproved: true, agentApprovedSha: 'h1', lastReviewedSha: 'h1', needsRun: false, myApprovedSha: null };
+    assert.equal(L.agentApproved(e), true);
+    for (const [over, why] of [[{ agentApproved: false }, 'the agent would not'], [{ agentApproved: undefined }, 'reviewed before the verdict existed'],
+      [{ lastReviewedSha: 'h2' }, 'judged at an older commit'], [{ needsRun: true }, 'new commits wait for a run'], [{ myApprovedSha: 'h1' }, 'Liran approved it'],
+      [{ status: 'merged' }, 'merged']]) assert.equal(L.agentApproved({ ...e, ...over }), false, why);
+    assert.equal(L.agentApproved({ ...e, myApprovedSha: 'h0' }), true, 'his approval of an older commit does not count');
+    assert.deepEqual(L.validateDesired({ ...PRIO, agentApproved: 'yes', comments: [] }, L.tagOrigins(null, null), new Set(), new Map()).errors, ['"agentApproved" must be true or false']);
+  }],
   ['recover running on start', () => {
     const s = L.recoverOnStart({ repos: {}, prs: { k: { status: 'running', runStartedAt: 5 }, j: { status: 'slow', runStartedAt: 9, recoverFrom: 3 }, i: { status: 'done' } } });
     assert.equal(s.prs.k.status, 'waiting');
@@ -495,7 +504,7 @@ if (domAt >= 0) {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Chaguar/committer', 'Chaguar/empty'] },
     lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
-      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only', summary: 'Please split it.' }),
+      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only', summary: 'Please split it.', agentApproved: true, needsYou: true }),
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
         imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}`, brief: `### What it does\n${evil}` },
@@ -608,7 +617,9 @@ if (domAt >= 0) {
   assert.equal(rowOf(7).querySelector('.title').getAttribute('href'), 'https://github.com/Chaguar/committer/pull/7', 'the title links to the PR');
   assert.equal(rowOf(7).querySelectorAll('.sub').length, 1, 'the status detail is a second line');
   assert.equal(rowOf(20).querySelectorAll('.sub').length, 0, 'only when there is one');
-  assert.deepEqual([...shadow.querySelectorAll('.dot')].map((d) => d.closest('.row').querySelector('.num').textContent), ['#30'], 'the dot marks what the badge counts, and only that');
+  assert.deepEqual([...shadow.querySelectorAll('.dot')].map((d) => d.closest('.row').querySelector('.num').textContent).sort(), ['#30', '#31'], 'the dot marks what the badge counts, and only that');
+  assert.deepEqual([...shadow.querySelectorAll('.pill.agentok')].map((x) => [x.closest('.row').querySelector('.num').textContent, x.textContent]), [['#31', 'agent-approved']], 'the agent\'s verdict is a pill');
+  assert.match(rowOf(31).querySelector('.pill.agentok').getAttribute('title'), /the plugin never approves/);
   assert.deepEqual([rowOf(30).querySelector('.head').firstChild.className, rowOf(30).querySelector('.dot').getAttribute('aria-label')], ['dot', 'Needs you'], 'before the title, with a label');
   for (const b of shadow.querySelectorAll('.act')) assert.ok(b.getAttribute('title') && b.getAttribute('title') === b.getAttribute('aria-label'), 'each action has a tooltip and a label');
   const earlier = shadow.querySelector('a[aria-label="Earlier session"]');
@@ -1028,6 +1039,15 @@ for (const [name, fn] of tests) {
       assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'an open draft keeps it pending');
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 30 * min }), ['reviewed', false, true, 'published-review', true], 'submitted, no draft open');
       assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 0 }, 'nor a published one');
+      // The agent would approve it: it needs Liran again, until he approves that commit himself.
+      w.deps.state.prs[K].agentApproved = true;
+      w.deps.state.prs[K].agentApprovedSha = 'h1';
+      let row = (await S.handle(w.deps, 'GET', '/status')).prs[0];
+      assert.deepEqual([row.status, row.agentApproved, row.needsYou, (await S.handle(w.deps, 'GET', '/badge')).count], ['published-review', true, true, 1], 'agent-approved counts');
+      await see({ myPending: false, mySubmittedAt: T - 30 * min, myApprovedSha: 'h1' });
+      row = (await S.handle(w.deps, 'GET', '/status')).prs[0];
+      assert.deepEqual([row.agentApproved, row.needsYou, (await S.handle(w.deps, 'GET', '/badge')).count], [false, false, 0], 'until he approves that commit');
+      await see({ myPending: false, mySubmittedAt: T - 30 * min, myApprovedSha: null });
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: T - 90 * min }), ['reviewed', false, true, 'published-review', true],
         'a re-run after his submit that added no comments (as #933 after its approval) is still published');
       assert.equal(L.needsRun(w.pr1(), open[0], mine, { me: 'liran-funaro' }).needed, false, 'needsRun ignores his own review');
@@ -1225,7 +1245,7 @@ for (const [name, fn] of tests) {
       await S.runOne(K, w.deps);
       assert.deepEqual([w.pr1().status, w.pr1().lastRunAt, w.pr1().needsRun], ['waiting', T - 120 * min, true]);
       assert.match(w.calls.runAgent[0].message, /^PR O\/r#1 changed: new commits\. Context refreshed in /);
-      assert.match(w.calls.runAgent[0].message, /Every finding is a comment, on its line or at the top of the most relevant file\. Its `brief` \(for Liran.*\) covers the whole review as it now stands\. Its `body` \(the review body for the author\) covers only what is new since the last published review, `""` when there is nothing new for the author\. Include both every time\. Never write the 🤖 mark yourself/,
+      assert.match(w.calls.runAgent[0].message, /Every finding is a comment, on its line or at the top of the most relevant file\. Its `brief` \(for Liran.*\) covers the whole review as it now stands\. Its `body` \(the review body for the author\) covers only what is new since the last published review, `""` when there is nothing new for the author\. Include both every time, and `agentApproved`, judged again at this head\. Never write the 🤖 mark yourself/,
         'the short update asks for both summaries, the body only for what is new since the last publish, and no mark');
     }],
     ['run: a session briefed with an older prompt gets the new one in full, then the short update', async () => {
@@ -2217,6 +2237,18 @@ for (const [name, fn] of tests) {
           held.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', association: 'FIRST_TIME_CONTRIBUTOR', myPending: true, mySubmittedAt: null })];
           await S.pollOnce(held.w.deps);
           assert.equal(held.w.calls.labelPR, undefined, 'a held review is not labelled before it is published');
+        }],
+        ['agent-approved: a review block\'s verdict is kept with its head, and a published PR the agent would approve still needs Liran', async () => {
+          const { w } = mk({ replies: [answer({ agentApproved: true }), block({ body: '', comments: [], agentApproved: false })] });
+          await S.runOne(K, w.deps);
+          const row = () => S.statusJson(w.deps).prs[0];
+          assert.deepEqual([w.pr1().agentApproved, w.pr1().agentApprovedSha, row().status, row().agentApproved, row().needsYou], [true, 'h1', 'published-review', true, true]);
+          w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h2' })];
+          w.io.fetchHead = async () => 'h2';
+          await S.pollOnce(w.deps);
+          assert.deepEqual([row().agentApproved, row().needsYou], [false, false], 'new commits: not until the next run judges them');
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.pr1().agentApproved, w.pr1().agentApprovedSha, row().agentApproved], [false, 'h2', false], 'the next run\'s verdict replaces it');
         }],
         ['labelPR: keeps a priority label the PR has, adds the missing ones in one call, creates a missing priority label, and never removes one', async () => {
           const fake = (labels, failCreate) => {

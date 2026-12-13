@@ -344,8 +344,9 @@ URL.
   own views (Shell, Files, Git) stay. Patch 2 (22); `launcher/session-tab-check.mjs` checks it.
 - **A plugin's tab shows its count**, as a phone shows unread messages on an app's icon: a red dot
   with a bold white number on the icon's top-right corner, `99+` above 99, nothing at 0. PR
-  Reviews counts the open, non-draft PRs waiting on your review, and marks each of them in its list
-  with a blue dot before the title. Upstream's plugin API gives a tab
+  Reviews counts the open, non-draft PRs that need you (a review waiting to be published, or one the
+  agent would approve and you haven't), and marks each of them in its list with a blue dot before
+  the title. Upstream's plugin API gives a tab
   no way to say anything until it is opened. Any plugin can opt in with `"badge": "<rpc path>"` in
   its `manifest.json`: the tab bar asks `GET /api/plugins/<name>/rpc/<path>`, the route the
   plugin's own `host.rpc` uses, with the app's login, on load and every minute, and draws the
@@ -856,8 +857,11 @@ needed: the comments say it all".
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
 merged, closed), the title, its number and author, pills for the priority, `Approved`, the merge
 state, the mode, `imported` and the run status. A blue dot before the title marks a PR the tab's
-badge counts: open, not a draft, and at `pending-review` (a held review, a failed publish, or a
-draft of yours). The row's actions (Open session, the log, Apply
+badge counts: open, not a draft, and either at `pending-review` (a held review, a failed publish,
+or a draft of yours) or `agent-approved`. That green pill means the agent would approve the PR as
+it stands (its block's `agentApproved`, judged on every run): it never approves on GitHub, and
+neither does the plugin, so the PR waits for your own review and approval. It holds for the commit
+the agent judged, goes when new commits wait for a run, and clears once you approve that commit. The row's actions (Open session, the log, Apply
 from session, Publish, Review now) are in its **⋯** menu on the right, so they take no width; a
 click outside it or Esc closes it. The merge state
 is GitHub's: `needs rebase` (conflicts with the base), `behind base`, `checks failing` or `blocked`,

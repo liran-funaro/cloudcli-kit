@@ -34,7 +34,7 @@ export const settingsLocal = (mode) =>
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
-const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for Liran: the sections the prompt names) covers the whole review as it now stands. Its `body` (the review body for the author) covers only what is new since the last published review, `""` when there is nothing new for the author. Include both every time. Never write the 🤖 mark yourself: the plugin adds it when it publishes. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
+const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for Liran: the sections the prompt names) covers the whole review as it now stands. Its `body` (the review body for the author) covers only what is new since the last published review, `""` when there is nothing new for the author. Include both every time, and `agentApproved`, judged again at this head. Never write the 🤖 mark yourself: the plugin adds it when it publishes. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
@@ -159,6 +159,7 @@ export async function pollOnce(deps) {
       // Display only: no draft of his is open (a run that adds comments opens one) and he has submitted a review.
       // ponytail: a re-run that changes only the summary counts as published; time it against the run if that matters.
       e.published = e.status === 'reviewed' && !pr.myPending && pr.mySubmittedAt != null;
+      e.myApprovedSha = pr.myApprovedSha ?? null; // the commit Liran last approved, his own approval only
     });
     // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
     // `closed` without `mergeChecked`, so a later poll asks again.
@@ -703,6 +704,7 @@ async function write(e, c, v, deps, me, answerFile) {
   }
   if (block.priority) Object.assign(e, { priority: block.priority, priorityWhy: block.priorityWhy, priorityScale: SCALE_ID });
   if (block.labels) e.labels = block.labels.filter((n) => c.labels.includes(n)); // a name the repo lacks is dropped
+  if (typeof block.agentApproved === 'boolean') Object.assign(e, { agentApproved: block.agentApproved, agentApprovedSha: c.head });
   fs.rmSync(answerFile, { force: true });
   logChanges(plan, label);
   const liranChanges = plan.liranChanges.length;
@@ -997,7 +999,8 @@ export function statusJson(deps) {
       rankSoon: L.needsRank(e, now, SCALE_ID), // unranked, and a rank turn will ask for it
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''), // the PR summary, for the author
       brief: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'brief.md'), ''), // for Liran alone
-    })).map((p) => ({ ...p, needsYou: p.status === 'pending-review' && !p.draft && !p.endedAt })), // what the tab badge counts
+      agentApproved: L.agentApproved(e),
+    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && (p.status === 'pending-review' || p.agentApproved) })), // what the tab badge counts
   };
 }
 

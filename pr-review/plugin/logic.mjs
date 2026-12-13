@@ -275,6 +275,11 @@ export const PRIORITY_LABELS = {
   P3: { color: '9198a1', description: 'Low: docs, tests only, tooling, cosmetics, or a refactor with no behaviour change' },
 };
 
+// The agent would approve the PR at the commit it last reviewed, no newer commit waits for a run, and
+// Liran has not approved that commit himself. The plugin never approves: this tells him to review and approve it.
+export const agentApproved = (e) => e.agentApproved === true && e.agentApprovedSha === e.lastReviewedSha && !e.needsRun
+  && !TERMINAL.includes(e.status) && e.myApprovedSha !== e.agentApprovedSha;
+
 export const labelsErrors = (d) => (Array.isArray(d.labels) && d.labels.every((x) => typeof x === 'string') ? [] : ['"labels" must be an array of label names']);
 
 // The priority pair, in a review block or a rank turn's reply.
@@ -294,6 +299,7 @@ function shapeErrors(d, saved) {
   if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
   if (!(saved && d.priority === undefined)) errs.push(...priorityErrors(d));
   if (d.labels !== undefined) errs.push(...labelsErrors(d));
+  if (d.agentApproved !== undefined && typeof d.agentApproved !== 'boolean') errs.push('"agentApproved" must be true or false');
   if (d.brief !== undefined && typeof d.brief !== 'string') errs.push('"brief" must be a string');
   else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for Liran, in the sections the prompt names');
   d.comments.forEach((e, i) => {

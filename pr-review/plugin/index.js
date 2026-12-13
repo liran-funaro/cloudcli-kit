@@ -88,6 +88,7 @@ const CSS = `
   .pill.p1 { background: #bd561d; }
   .pill.p2 { color: #d29922; }
   .pill.conflict { color: #ff7b72; } /* 5.7:1 on #2a2a2a */
+  .pill.agentok { color: #3fb950; border-color: #238636; } /* Primer success, 5.9:1 on #2a2a2a */
   .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
     color: var(--c-muted-fg); cursor: pointer; text-decoration: none; }
   .act:hover:not(:disabled) { border-color: var(--c-border); color: var(--c-fg); }
@@ -265,6 +266,7 @@ function build(root, host) {
       line.append(el('span', { class: `pill prio ${ranked ? p.priority.toLowerCase() : 'unranked'}`, text, title: why, 'aria-label': why ? `${text}: ${why}` : text }));
     }
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
+    if (p.agentApproved) line.append(el('span', { class: 'pill agentok', text: 'agent-approved', title: 'The agent would approve it as it stands. Review it yourself before you approve: the plugin never approves.' }));
     const merge = !ended(p) && MERGE[p.mergeState];
     if (merge) line.append(el('span', { class: `pill merge ${merge[1]}`.trim(), text: merge[0], title: merge[2] }));
     if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));

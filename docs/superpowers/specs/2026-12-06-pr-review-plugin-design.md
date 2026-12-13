@@ -857,7 +857,13 @@ order, newest end first. Each row shows:
 - "Open session", plus "imported" or "Earlier session" where they apply.
 
 A blue dot before the title ("Needs you") marks a row whose `needsYou` is
-set: open, not a draft, at `pending-review`. `/badge` counts the same
+set: open, not a draft, and at `pending-review` or `agentApproved`. The
+block's optional `agentApproved` (the agent would approve it as it stands)
+is kept with the head it judged (`agentApprovedSha`); `L.agentApproved`
+holds while that is the last reviewed commit, no run is due, and Liran's
+own latest approval (`myApprovedSha`, from the per-repo GraphQL query) is
+not of that commit. The row shows a green `agent-approved` pill. Nothing
+approves on GitHub: Liran reviews it and approves it himself. `/badge` counts the same
 field, so the dots and the tab's badge always agree.
 
 The actions sit in a `<details>` **⋯** menu at the row's right ("Actions
