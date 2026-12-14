@@ -593,6 +593,7 @@ if (domAt >= 0) {
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '', priority: 'P1', priorityWhy: 'a race' },
       mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve', mergeState: 'DIRTY', publishable: true, mode: 'default', needsYou: true,
+        pending: [{ path: 'a.go', line: 3, who: 'agent', text: 'Nit <b>x</b>' }, { path: 'b.go', line: null, who: 'you', text: 'mine' }],
         statusDetail: 'held: read-only review, press Publish', doubts: [{ path: 'a.go', line: 3, why: evil }, { path: 'b.go', line: null, why: 'unclear which caller' }] }),
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
@@ -761,7 +762,7 @@ if (domAt >= 0) {
   assert.equal(chev(30)?.getAttribute('aria-label'), 'Show summary', 'doubts alone bring the chevron');
   chev(30).click(); // doubts on his comments, and no brief or PR summary
   const doubts = cur(30).querySelector('.summary');
-  assert.deepEqual([...doubts.querySelectorAll('.part')].map((x) => x.textContent), ['Doubts on your comments', 'For you', 'For the PR'], 'the doubts come first');
+  assert.deepEqual([...doubts.querySelectorAll('.part')].map((x) => x.textContent), ['Doubts on your comments', 'In your pending review', 'For you', 'For the PR'], 'the doubts come first, then what waits in the draft');
   assert.deepEqual([...doubts.querySelectorAll('ul.doubts li')].map((x) => x.textContent), [`a.go:3: ${evil}`, 'b.go: unclear which caller'], 'each as path:line: why, as text');
   assert.equal(shadow.querySelectorAll('img').length, 0, 'not parsed as HTML');
   chev(30).click();
@@ -770,6 +771,10 @@ if (domAt >= 0) {
   assert.match(cur(31).querySelector('.summary').textContent, /No brief yet: the next review writes one\..*For the PR/);
   assert.equal(cur(31).querySelector('textarea.body').value, 'Please split it.');
   chev(31).click();
+  chev(30).click();
+  assert.deepEqual([...cur(30).querySelectorAll('.summary ul.pending li')].map((x) => x.textContent), ["a.go:3 · the agent's: Nit <b>x</b>", 'b.go · yours: mine'],
+    'what waits in the draft, as text, before the rest');
+  chev(30).click();
   // The actions sit in a ⋯ menu: one open at a time, closed by an outside click or Esc.
   const menuOf = (n) => cur(n).querySelector('details.menu');
   assert.equal(menuOf(933).querySelector('summary').getAttribute('aria-label'), 'Actions for #933');
@@ -2007,7 +2012,10 @@ for (const [name, fn] of tests) {
           assert.deepEqual([plan.threads.map((x) => x.body), plan.edits, plan.deletes], [['n1', 'n2'], [{ id: 'c1', body: 'mine, sharper' }, { id: 'c2', body: 'his, sharper' }], []]);
           const e = w.pr1();
           assert.deepEqual([e.status, e.statusDetail, e.lastReviewedSha, e.lastEventAt, e.needsRun, e.lastRunAt, e.lastRunLiranChanges],
-            ['reviewed', 'applied from session', 'h1', 0, false, undefined, 1]);
+            ['reviewed', 'applied from session; not published: press Publish', 'h1', 0, false, undefined, 1]);
+          const pend = S.statusJson(w.deps).prs[0].pending;
+          assert.ok(pend.length >= 1 && pend.every((x) => ['you', 'agent'].includes(x.who) && typeof x.text === 'string' && !x.text.includes('\n')), 'the row lists what waits in the draft');
+          assert.ok(pend.some((x) => x.who === 'you') && pend.some((x) => x.who === 'agent'), 'his and the agent\'s');
           assert.equal(e.published, false, 'Apply from session ends unpublished, like a run');
           assert.deepEqual([e.priority, e.priorityWhy], ['P1', 'a bug to fix before merge'], 'the block\'s priority replaces the last');
           assert.equal(fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8'), 'new sum');

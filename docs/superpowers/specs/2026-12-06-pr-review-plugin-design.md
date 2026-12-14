@@ -882,7 +882,11 @@ order, newest end first. Each row shows:
   panel is in two parts, rendered as text only, after a first one,
   "Doubts on your comments", when `/status`'s `doubts` (`[{path, line,
   why}]`: the last audit's doubts on comments still in posted.json) has any,
-  each as `path:line: why`. "For you" shows the brief read-only ("No
+  each as `path:line: why`, and then "In your pending review", when
+  `pending` (the open draft as posted.json holds it: `[{path, line, who,
+  text}]`, `who` `you` or `agent`, `text` its first line without marks) has
+  any. Apply from session, which never publishes, ends its detail with
+  `not published: press Publish` when the draft holds something. "For you" shows the brief read-only ("No
   brief yet" for a review from before it). "For the PR" shows the PR summary
   with a "Copy" button (it selects the text instead when the clipboard isn't
   available) that copies the PR summary only, saying it is posted as the

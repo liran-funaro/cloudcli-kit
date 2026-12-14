@@ -199,8 +199,12 @@ function build(root, host) {
   // line; an empty one means the comments say it all.
   function showSummary(tr, p) {
     const doubts = p.doubts ?? [];
+    const pending = p.pending ?? [];
+    const at = (x) => `${x.path}${x.line == null ? '' : `:${x.line}`}`;
     const panel = el('div', { class: 'summary' }, ...(doubts.length ? [el('div', { class: 'part', text: 'Doubts on your comments' }),
       el('ul', { class: 'doubts' }, ...doubts.map((d) => el('li', { text: `${d.path}${d.line == null ? '' : `:${d.line}`}: ${d.why}` })))] : []),
+      ...(pending.length ? [el('div', { class: 'part', text: 'In your pending review' }),
+      el('ul', { class: 'pending' }, ...pending.map((x) => el('li', { text: `${at(x)} · ${x.who === 'you' ? 'yours' : 'the agent\'s'}: ${x.text}` })))] : []),
       el('div', { class: 'part', text: 'For you' }),
       p.brief ? el('textarea', { class: 'brief', readonly: '', text: p.brief }) // a textarea, so it can be selected inside the shadow root
         : el('div', { class: 'sub hint', text: 'No brief yet: the next review writes one.' }),
@@ -280,7 +284,7 @@ function build(root, host) {
     if (p.imported) line.append(el('span', { class: 'pill tag', text: 'imported' }));
     line.append(el('span', { class: `pill run ${runClass(p.status)}`.trim(), text: p.status }));
     // The summary behind a chevron, the actions behind ⋯.
-    const hasSummary = !!(p.summary || p.brief || p.doubts?.length);
+    const hasSummary = !!(p.summary || p.brief || p.doubts?.length || p.pending?.length);
     let exp = el('span', { class: 'exp' });
     if (hasSummary) {
       const label = expanded === p.key ? 'Hide summary' : 'Show summary';

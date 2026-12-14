@@ -934,7 +934,8 @@ async function applyFromSession(deps, key) {
     Object.assign(e, { answeredSha: c.head, answeredEventAt: c.lastEventAt });
     const liranChanges = await write(e, c, v, deps, me, answerFile);
     io.writeJsonAtomic(answerFile, { block, headSha: c.head, lastEventAt: c.lastEventAt, seen: seenOf(c), at: deps.now(), applied: true });
-    Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details].join('; '), lastReviewedSha: c.head,
+    const waits = pendingOf(e, deps).length || io.readText(path.join(c.dir, 'summary.md'), '').trim() ? ['not published: press Publish'] : []; // Apply never publishes
+    Object.assign(e, { status: 'reviewed', statusDetail: ['applied from session', ...run.details, ...waits].join('; '), lastReviewedSha: c.head,
       lastEventAt: c.lastEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], published: false });
     return { result: applied(v.plan, had) };
   } catch (err) {
@@ -1012,6 +1013,7 @@ export function statusJson(deps) {
       brief: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'brief.md'), ''), // for Liran alone
       agentApproved: L.agentApproved(e),
       doubts: doubtsOf(e, deps),
+      pending: e.status === 'reviewed' && !e.published ? pendingOf(e, deps) : [], // what the open draft holds
     })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && (p.status === 'pending-review' || p.agentApproved) })), // what the tab badge counts
   };
 }
@@ -1022,6 +1024,13 @@ function doubtsOf(e, deps) {
   if (!doubts.length) return [];
   const ids = new Set((deps.io.readJson(path.join(recordDir(deps, e.repo, e.number), 'posted.json'), null)?.comments ?? []).map((x) => x.id));
   return doubts.filter((a) => ids.has(a.id)).map(({ path: p, line, why }) => ({ path: p, line, why }));
+}
+
+// The open draft as the plugin last wrote it (posted.json): each comment's place, whose it is, and its first line.
+function pendingOf(e, deps) {
+  const posted = deps.io.readJson(path.join(recordDir(deps, e.repo, e.number), 'posted.json'), null);
+  return (posted?.comments ?? []).map((x) => ({ path: x.path, line: x.line ?? null, who: x.liran ? 'you' : 'agent',
+    text: L.ownText(x.body ?? '').trim().split('\n')[0].slice(0, 140) }));
 }
 
 // Why a waiting PR waits, when nothing else is said: what changed since the agent last reviewed it.
