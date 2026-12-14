@@ -229,6 +229,36 @@ const tests = [
     assert.equal(L.reviewBody('sum', 'his own words'), `${L.DISCLOSURE}\n\nsum\n\nhis own words`);
     assert.match(L.DISCLOSURE, /^🤖 This review was written by an AI agent \(Claude\) and posted automatically from Liran's account\. Comments marked 🤖 are AI-generated\.$/);
   }],
+  ['the AI-added context: under his text, marked, replaced each time, removed without one, and his text untouched', () => {
+    const C = '<sub>🤖 AI-added context:</sub>';
+    const his = 'We need a test for the 409 path.\n\n```go\nx := 1\n```';
+    assert.equal(L.withContext(his, 'see a.go:12'), `${his}\n\n${C}\n\nsee a.go:12`, 'his text, then the marked context');
+    assert.equal(L.withContext(L.withContext(his, 'see a.go:12'), 'see a.go:12'), L.withContext(his, 'see a.go:12'), 'idempotent');
+    assert.equal(L.withContext(L.withContext(his, 'old'), 'new'), `${his}\n\n${C}\n\nnew`, 'the new context replaces the old');
+    assert.equal(L.withContext(L.withContext(his, 'old')), his, 'none removes it');
+    assert.equal(L.withContext(L.withContext(his, 'old'), '  \n'), his, 'nor does a blank one');
+    assert.equal(L.withContext(his), his, 'and nothing to remove changes nothing');
+    assert.equal(L.stripContext(`${his}\r\n\r\n${C}\r\n\r\nold\r\nmore`), his, 'after a web edit (CRLF)');
+    assert.equal(L.withContext(`${his}\r\n\r\n${C}\r\n\r\nold`, 'new'), `${his}\n\n${C}\n\nnew`);
+    assert.equal(L.stripContext(his), his);
+    const marked = L.withMark(L.withContext('his edit', 'ctx'), 'liran-edited');
+    assert.equal(marked, `<sub>🤖 AI-generated, edited by Liran</sub>\n\nhis edit\n\n${C}\n\nctx`, 'the bot mark keeps the context');
+    assert.equal(L.withMark(L.withContext(his, 'ctx'), 'liran-added'), L.withContext(his, 'ctx'), 'his own gets no bot mark');
+    assert.equal(L.ownText(marked), 'his edit', 'his text alone: no mark, no context');
+  }],
+  ['origins: his comment with context is still his, and the agent sees it without the context', () => {
+    const C = '<sub>🤖 AI-added context:</sub>';
+    const c = (id, body, extra = {}) => ({ id, threadId: 't' + id, path: 'x.go', line: 1, body, ...extra });
+    // As write leaves posted.json after an audit: his comments marked liran, with the context in their bodies.
+    const posted = { id: 'r', body: '', comments: [c('c1', 'mine'), c('c2', `his edit\n\n${C}\n\nctx`, { liran: true, edited: true }), c('c3', `his\n\n${C}\n\nctx`, { liran: true })] };
+    const live = { id: 'r', body: '', comments: [c('c1', 'mine'), c('c2', `his edit\n\n${C}\n\nctx`), c('c3', `his\n\n${C}\n\nctx`), c('c4', `new\n\n${C}\n\nx`)] };
+    const t = L.tagOrigins(live, posted);
+    assert.deepEqual(t.comments.map((x) => [x.id, x.origin, x.body]), [['c1', 'agent', 'mine'], ['c2', 'liran-edited', 'his edit'], ['c3', 'liran-added', 'his'], ['c4', 'liran-added', 'new']]);
+    assert.equal(t.withContext.c3, `his\n\n${C}\n\nctx`, 'the body with its context is kept for the write');
+    // posted.json from before the context (the agent's comment, unmarked): the context is no edit of Liran's.
+    const before = L.tagOrigins({ id: 'r', body: '', comments: [c('c1', `mine\n\n${C}\n\nctx`)] }, { id: 'r', body: '', comments: [c('c1', 'mine')] });
+    assert.equal(before.comments[0].origin, 'agent', 'compared by its own text');
+  }],
   ['origins: the mark is invisible to tagging, and an agent comment Liran edited stays liran-edited', () => {
     const c = (id, body, extra = {}) => ({ id, threadId: 't' + id, path: 'x.go', line: 1, body, ...extra });
     const posted = { id: 'r', body: '', comments: [c('c1', 'mine'), c('c2', 'his edit', { liran: true, edited: true }), c('c3', 'his', { liran: true }), c('c4', 'his old', { liran: true })] };
@@ -336,9 +366,58 @@ const tests = [
     });
     const ids = new Set(['tc1', 'tc2', 'tc3', 'tc5']);
     const anchors = new Map([['x.go', { RIGHT: new Map([[5, 0], [6, 0], [7, 0], [20, 1]]), LEFT: new Map([[5, 0]]) }]]);
-    const v = (desired, t = tagged()) => L.validateDesired(desired && typeof desired === 'object' ? { ...PRIO, ...desired } : desired, t, ids, anchors);
+    // A block that gives no audit agrees with each of Liran's comments it leaves as they are.
+    const agreeAll = (d, t) => {
+      const touched = new Set([...(Array.isArray(d.comments) ? d.comments : []).filter((x) => x?.body !== undefined && x.body !== t.comments.find((y) => y.id === x.id)?.body).map((x) => x.id),
+        ...(Array.isArray(d.removed) ? d.removed : []).map((x) => x?.id)]);
+      return { audit: t.comments.filter((x) => x.origin !== 'agent' && !touched.has(x.id)).map((x) => ({ id: x.id, verdict: 'agree' })), ...d };
+    };
+    const v = (desired, t = tagged()) => L.validateDesired(desired && typeof desired === 'object' ? agreeAll({ ...PRIO, ...desired }, t) : desired, t, ids, anchors);
     const keepAll = [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c5' }];
     return [
+      ['the audit: one verdict for each of Liran\'s comments in a fresh block; a saved block may lack it', () => {
+        const raw = (d, o = {}) => L.validateDesired({ ...PRIO, comments: [], ...d }, tagged(), ids, anchors, '', o);
+        const errs = (d, o) => { const r = raw(d, o); assert.equal(r.ok, false, JSON.stringify(d)); return r.errors.join('\n'); };
+        const all = [{ id: 'c2', verdict: 'agree' }, { id: 'c3', verdict: 'doubt', why: 'the code retries already' }, { id: 'c5', verdict: 'agree' }];
+        const ok = raw({ audit: all });
+        assert.equal(ok.ok, true);
+        assert.deepEqual(ok.plan.audit, [{ id: 'c2', path: 'x.go', line: 5, verdict: 'agree', why: '' },
+          { id: 'c3', path: 'x.go', line: 5, verdict: 'doubt', why: 'the code retries already' }, { id: 'c5', path: 'x.go', line: 12, verdict: 'agree', why: '' }], 'with path and line');
+        assert.deepEqual([ok.plan.edits, ok.plan.liranChanges], [[], []], 'no context: nothing to write');
+        assert.match(errs({ audit: all.slice(1) }), /^"audit" needs an entry for liran-edited comment c2 \(x\.go:5\): \{"id": "c2", "verdict": "agree" or "doubt", \.\.\.\}$/, 'a missing one');
+        assert.match(errs({}), /"audit" needs an entry for liran-edited comment c2[\s\S]*liran-added comment c3[\s\S]*liran-added comment c5 \(x\.go\)/, 'no audit at all');
+        const saved = raw({}, { saved: true });
+        assert.deepEqual([saved.ok, saved.plan.audit], [true, null], 'a saved block without one: accepted, and nothing audited');
+        assert.match(errs({ audit: [...all, { id: 'c2', verdict: 'agree' }] }), /audit\[3\]: comment c2 is audited more than once/);
+        assert.match(errs({ audit: [...all, { id: 'c1', verdict: 'agree' }] }), /audit\[3\]: c1 is not one of Liran's comments/, 'an agent comment');
+        assert.match(errs({ audit: [...all, { id: 'nope', verdict: 'agree' }] }), /audit\[3\]: nope is not one of Liran's comments/, 'an unknown id');
+        assert.match(errs({ audit: [{ ...all[0], verdict: 'maybe' }, ...all.slice(1)] }), /audit\[0\]\.verdict must be "agree" or "doubt"/);
+        assert.match(errs({ audit: [all[0], { id: 'c3', verdict: 'doubt' }, all[2]] }), /audit\[1\] is a doubt, so it needs "why"/);
+        assert.match(errs({ audit: [all[0], { ...all[1], context: 'see y' }, all[2]] }), /audit\[1\]: "context" goes only on an agree/);
+        assert.match(errs({ audit: 'all good' }), /"audit" must be an array/);
+        assert.match(errs({ audit: ['c2'] }), /audit\[0\] must be an object with a string "id"/);
+        assert.match(errs({ comments: [{ id: 'c3', body: 'sharper', reason: 'r' }], audit: all }), /comment c3 is both audited and edited or removed: to add context, keep his text and put it in the audit's "context"/);
+        assert.match(errs({ removed: [{ id: 'c3', reason: 'r' }], audit: all }), /comment c3 is both audited and edited or removed/);
+        const edited = raw({ comments: [{ id: 'c3', body: 'sharper', reason: 'r' }], audit: [all[0], all[2]] });
+        assert.deepEqual([edited.ok, edited.plan.audit.map((x) => x.id)], [true, ['c2', 'c5']], 'one he edits takes no entry');
+        // An agree's context is an edit of his comment, logged; his text stays as it is.
+        const ctx = raw({ audit: [{ id: 'c2', verdict: 'agree', context: 'fails when n is 0: x.go:7' }, all[1], all[2]] });
+        assert.deepEqual(ctx.plan.edits, [{ id: 'c2', body: 'edited by L\n\n<sub>🤖 AI-added context:</sub>\n\nfails when n is 0: x.go:7' }]);
+        assert.deepEqual(ctx.plan.liranChanges.map((x) => [x.id, x.action, x.reason, x.before]), [['c2', 'edited', 'AI-added context', 'edited by L']]);
+        // The same context again writes nothing; a doubt or an agree without one removes it.
+        const had = tagged();
+        had.withContext = { c2: ctx.plan.edits[0].body };
+        const same = L.validateDesired({ ...PRIO, comments: [], audit: [{ id: 'c2', verdict: 'agree', context: 'fails when n is 0: x.go:7' }, all[1], all[2]] }, had, ids, anchors);
+        assert.deepEqual(same.plan.edits, [], 'idempotent');
+        for (const a of [{ id: 'c2', verdict: 'agree' }, { id: 'c2', verdict: 'doubt', why: 'n is never 0' }]) {
+          const gone = L.validateDesired({ ...PRIO, comments: [], audit: [a, all[1], all[2]] }, had, ids, anchors);
+          assert.deepEqual(gone.plan.edits, [{ id: 'c2', body: 'edited by L' }], `${a.verdict}: the old context goes`);
+          assert.deepEqual(gone.plan.liranChanges.map((x) => [x.reason, x.after]), [['AI-added context removed', 'edited by L']]);
+        }
+        // A saved answer's verdict was on the text the agent saw: an audited comment changed since is stale.
+        assert.deepEqual(L.staleEdits({ comments: [], audit: [{ id: 'c3', verdict: 'agree' }] }, { c3: 'added by L, before' }, tagged()), ['comment c3 changed since that answer']);
+        assert.deepEqual(L.staleEdits({ comments: [], audit: [{ id: 'c3', verdict: 'agree' }] }, { c3: 'added by L' }, tagged()), []);
+      }],
       ['omitted agent comment is deleted; omitted liran comment is kept', () => {
         const r = v({ comments: [] });
         assert.equal(r.ok, true);
@@ -514,7 +593,7 @@ if (domAt >= 0) {
         status: 'failed', statusDetail: 'partial write — backup at /x', nextRunAt: null, lastRunAt: past, liranChanges: 0, sessionId: null,
         earlierSessionId: null, imported: false, prUrl: 'https://github.com/Chaguar/committer/pull/7', summary: '', priority: 'P1', priorityWhy: 'a race' },
       mini(30, 'pending-review', { priority: 'P3', priorityWhy: 'ready to approve', mergeState: 'DIRTY', publishable: true, mode: 'default', needsYou: true,
-        statusDetail: 'held: read-only review, press Publish' }),
+        statusDetail: 'held: read-only review, press Publish', doubts: [{ path: 'a.go', line: 3, why: evil }, { path: 'b.go', line: null, why: 'unclear which caller' }] }),
       ...['running', 'slow (1h20m)', 'closed', 'skipped', 'queued', 'merged'].map((st, i) => ({ key: `Chaguar/committer#${20 + i}`, repo: 'Chaguar/committer',
         number: 20 + i, title: st, author: 'bob', draft: false, approved: st === 'slow (1h20m)' || st === 'merged', mode: 'auto', status: st, statusDetail: '', nextRunAt: null, lastRunAt: null,
         liranChanges: 0, sessionId: `sess-${20 + i}`, earlierSessionId: null, imported: false, prUrl: `https://github.com/Chaguar/committer/pull/${20 + i}`, summary: '',
@@ -679,6 +758,14 @@ if (domAt >= 0) {
   assert.deepEqual([only.querySelector('textarea.body'), only.querySelectorAll('button').length], [null, 0], 'with nothing to copy');
   chev(32).click();
   assert.deepEqual([cur(32).querySelector('.summary'), /No PR summary/.test(cur(32).textContent)], [null, false], 'and closes whole');
+  assert.equal(chev(30)?.getAttribute('aria-label'), 'Show summary', 'doubts alone bring the chevron');
+  chev(30).click(); // doubts on his comments, and no brief or PR summary
+  const doubts = cur(30).querySelector('.summary');
+  assert.deepEqual([...doubts.querySelectorAll('.part')].map((x) => x.textContent), ['Doubts on your comments', 'For you', 'For the PR'], 'the doubts come first');
+  assert.deepEqual([...doubts.querySelectorAll('ul.doubts li')].map((x) => x.textContent), [`a.go:3: ${evil}`, 'b.go: unclear which caller'], 'each as path:line: why, as text');
+  assert.equal(shadow.querySelectorAll('img').length, 0, 'not parsed as HTML');
+  chev(30).click();
+  assert.equal(cur(30).querySelector('.summary'), null);
   chev(31).click(); // reviewed before the brief existed
   assert.match(cur(31).querySelector('.summary').textContent, /No brief yet: the next review writes one\..*For the PR/);
   assert.equal(cur(31).querySelector('textarea.body').value, 'Please split it.');
@@ -897,6 +984,7 @@ for (const [name, fn] of tests) {
   const T = Date.parse('2026-12-06T02:00:00Z');
   const fence = (o) => 'Here is my review.\n```json\n' + JSON.stringify(o) + '\n```';
   const block = (o) => fence({ ...PRIO, ...o });
+  const agree = (...ids) => ids.map((id) => ({ id, verdict: 'agree' })); // the audit of Liran's comments
   const mkPr = (number, over = {}) => ({
     repo: REPO, number, nodeId: 'PR_' + number, title: 't' + number, author: 'arner', authorType: 'User', association: 'MEMBER',
     draft: false, headSha: 'h' + number, baseRef: 'main', baseSha: 'b', body: 'Fixes #12', labels: ['perf'], ...over,
@@ -1205,7 +1293,7 @@ for (const [name, fn] of tests) {
     }],
     ['run: a good review is written and recorded, and Liran keeps his comments', async () => {
       const his = { id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body: 'his point' };
-      const w = world({ io: { pendingReview: async () => ({ id: 'R', body: '', comments: [his] }) } });
+      const w = world({ replies: [block({ body: 'review', comments: [], audit: agree('c1') })], io: { pendingReview: async () => ({ id: 'R', body: '', comments: [his] }) } });
       w.deps.config.autoPublish = false; // posted.json is what this checks: a publish would drop it
       await S.runOne(K, w.deps);
       const e = w.pr1();
@@ -1247,7 +1335,7 @@ for (const [name, fn] of tests) {
       await S.runOne(K, w.deps);
       assert.deepEqual([w.pr1().status, w.pr1().lastRunAt, w.pr1().needsRun], ['waiting', T - 120 * min, true]);
       assert.match(w.calls.runAgent[0].message, /^PR O\/r#1 changed: new commits\. Context refreshed in /);
-      assert.match(w.calls.runAgent[0].message, /Every finding is a comment, on its line or at the top of the most relevant file\. Its `brief` \(for Liran.*\) covers the whole review as it now stands\. Its `body` \(the review body for the author\) covers only what is new since the last published review, `""` when there is nothing new for the author\. Include both every time, and `agentApproved`, judged again at this head\. Never write the 🤖 mark yourself/,
+      assert.match(w.calls.runAgent[0].message, /Every finding is a comment, on its line or at the top of the most relevant file\. Its `brief` \(for Liran.*\) covers the whole review as it now stands\. Its `body` \(the review body for the author\) covers only what is new since the last published review, `""` when there is nothing new for the author\. Include both every time, and `agentApproved`, judged again at this head, and `audit`, a verdict on each of Liran's pending comments\. Never write the 🤖 mark yourself/,
         'the short update asks for both summaries, the body only for what is new since the last publish, and no mark');
     }],
     ['run: a session briefed with an older prompt gets the new one in full, then the short update', async () => {
@@ -1462,12 +1550,19 @@ for (const [name, fn] of tests) {
     ['run: when only Liran\'s draft changed mid-run, the second pass applies the same answer to it', async () => {
       let i = 0;
       const his = (body) => ({ id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body });
-      const w = world({ replies: [block({ body: 'sum', comments: [] })],
-        io: { pendingReview: async () => ({ id: 'R', body: '', comments: [his(i++ ? 'his, edited' : 'his')] }) } });
+      const w = world({ replies: [block({ body: 'sum', comments: [], audit: agree('c1') })],
+        io: { pendingReview: async () => ({ id: 'R', body: '', comments: [his('his'), ...(i++ ? [{ ...his('his new'), id: 'c2' }] : [])] }) } });
       await S.runOne(K, w.deps);
       assert.deepEqual([w.pr1().status, w.calls.runAgent.length, w.calls.applyPlan.length], ['reviewed', 1, 1]);
-      assert.match(w.pr1().statusDetail, /applied the answer the agent gave before/);
+      assert.match(w.pr1().statusDetail, /applied the answer the agent gave before; held: 1 of your comments were not audited$/, 'the comment he added meanwhile holds it');
       assert.ok(!fs.existsSync(path.join(w.record, 'answer.json')), 'the answer is dropped once it lands');
+      // His edit of a comment the answer audited: the verdict was on the old text, so the agent is asked again.
+      let j = 0;
+      const e = world({ replies: [block({ body: 'sum', comments: [], audit: agree('c1') }), block({ body: 'sum', comments: [], audit: agree('c1') })],
+        io: { pendingReview: async () => ({ id: 'R', body: '', comments: [his(j++ ? 'his, edited' : 'his')] }) } });
+      await S.runOne(K, e.deps);
+      assert.equal(e.calls.runAgent.length, 2);
+      assert.match(e.calls.runAgent[1].message, /your last answer no longer fits the draft \(comment c1 changed since that answer\)/);
     }],
     ['run: a change to the review body alone is not a draft change', async () => {
       let i = 0;
@@ -1586,7 +1681,7 @@ for (const [name, fn] of tests) {
           const live = { id: 'R', body: '', comments: [thread('c2', { body: 'his' })] };
           const { w, g } = fake(live, [
             block({ body: 's', comments: [{ id: 'c2', body: 'his, sharper', reason: 'r' }, { path: 'a.go', line: 2, body: 'new point' }] }),
-            block({ body: 's', comments: [{ id: 'c2' }, { id: 'n1' }] }),
+            block({ body: 's', comments: [{ id: 'c2' }, { id: 'n1' }], audit: agree('c2') }),
           ]);
           await quiet(() => S.runOne(K, w.deps));
           assert.match(w.pr1().statusDetail, /^partial write — .*"edit c2" failed after 1 change/);
@@ -1598,7 +1693,7 @@ for (const [name, fn] of tests) {
         ['an entry held by the old "update body" bug is released, and its posted.json rebuilt from the first backup', async () => {
           // #932's shape: a first run created the review and n1, then a second run backed up that draft and failed.
           const live = { id: 'R', body: '', comments: [thread('c1', { body: 'his' }), thread('n1')] };
-          const { w, g } = fake(live, [block({ body: 's', comments: [{ id: 'n1' }] })], {
+          const { w, g } = fake(live, [block({ body: 's', comments: [{ id: 'n1' }], audit: agree('c1') })], {
             entries: entry({ status: 'failed', needsRun: true, statusDetail: 'write failed, nothing written (retried on a later poll): update body failed after 0 successful mutation(s): gh: x' }),
           });
           w.deps.config.autoPublish = false;
@@ -1743,7 +1838,8 @@ for (const [name, fn] of tests) {
     ['run: re-read failing after the write still records it', async () => {
       const his = { id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body: 'his point' };
       let i = 0;
-      const w = world({ io: { pendingReview: async () => { if (++i === 3) throw new Error('gh: HTTP 502'); return { id: 'R', body: '', comments: [his] }; } } });
+      const w = world({ replies: [block({ body: 'review', comments: [], audit: agree('c1') })],
+        io: { pendingReview: async () => { if (++i === 3) throw new Error('gh: HTTP 502'); return { id: 'R', body: '', comments: [his] }; } } });
       const errLog = console.error;
       console.error = () => {};
       try {
@@ -1762,7 +1858,7 @@ for (const [name, fn] of tests) {
     }],
     ['run: a shifted line in the re-read draft is not a change', async () => {
       let line = 3;
-      const w = world({ replies: [block({ comments: [{ id: 'c1' }] })],
+      const w = world({ replies: [block({ comments: [{ id: 'c1' }], audit: agree('c1') })],
         io: { pendingReview: async () => ({ id: 'R', body: 'b', comments: [{ id: 'c1', threadId: 't1', path: 'a.go', line: line++, body: 'x' }] }) } });
       await S.runOne(K, w.deps);
       assert.equal(w.calls.runAgent.length, 1);
@@ -1889,7 +1985,7 @@ for (const [name, fn] of tests) {
         { path: 'a.go', line: 2, body: 'n1' }, { path: 'a.go', line: 2, body: 'n2' }] };
       const mk = ({ newest = newBlock, live = { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', 'his')] }, io = {} } = {}) => {
         const w = world({ entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h0', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID, ...PRIO, priorityScale: S.SCALE_ID }),
-          io: { diff: async () => patch, pendingReview: async () => structuredClone(live), ...io } });
+          replies: [block({ body: 'review', comments: [], audit: agree('c2') })], io: { diff: async () => patch, pendingReview: async () => structuredClone(live), ...io } });
         fs.mkdirSync(w.record, { recursive: true });
         fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), { ...cm('c2', 'his'), liran: true }], block: oldBlock }));
         fs.writeFileSync(path.join(w.record, 'summary.md'), 'old sum');
@@ -1927,6 +2023,12 @@ for (const [name, fn] of tests) {
           w.deps.config.requiredSkills = []; // the skill check is its own test
           await S.runOne(K, w.deps);
           assert.deepEqual([w.calls.runAgent.length, w.calls.applyPlan.length], [1, 2]);
+        }],
+        ['POST /apply: his comment with the AI-added context is not taken for one he changed since', async () => {
+          const his = 'his\n\n<sub>🤖 AI-added context:</sub>\n\nctx';
+          const w = mk({ live: { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('c2', his)] } });
+          fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c1', 'mine'), { ...cm('c2', his), liran: true }], block: oldBlock }));
+          assert.deepEqual(await apply(w), { result: 'applied: 2 new comments, 2 edits, summary updated' });
         }],
         ['POST /apply: a block from before the priority applies, and the PR keeps its last one', async () => {
           const w = mk({ newest: { body: 'new sum', comments: [{ id: 'c1', body: 'mine, sharper' }] } });
@@ -2058,9 +2160,10 @@ for (const [name, fn] of tests) {
       // c1 is the agent's, c2 the agent's that Liran edited, c3 his own; the agent keeps all three and adds one.
       const A = '<sub>🤖 AI-generated</sub>';
       const E = '<sub>🤖 AI-generated, edited by Liran</sub>';
+      const C = '<sub>🤖 AI-added context:</sub>';
       const cm = (id, body) => ({ id, threadId: 't' + id, path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, subjectType: 'LINE', body });
       const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
-      const answer = (o = {}) => block({ body: 'Please split it.', comments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { path: 'a.go', line: 2, body: 'new point' }], ...o });
+      const answer = (o = {}) => block({ body: 'Please split it.', comments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { path: 'a.go', line: 2, body: 'new point' }], audit: agree('c2', 'c3'), ...o });
       const mk = ({ replies = [answer()], association = 'MEMBER', body = '', entries = entry() } = {}) => {
         const g = { live: { id: 'R', body, comments: [cm('c1', 'mine'), cm('c2', 'his edit'), cm('c3', 'his')] }, sent: [], submits: [], failSubmit: null };
         const send = async (query, { input }) => {
@@ -2138,6 +2241,76 @@ for (const [name, fn] of tests) {
           assert.deepEqual([w.pr1().status, w.pr1().statusDetail, w.pr1().published, w.pr1().publishedReviewId], ['reviewed', 'published, labelled P2', true, 'R']);
           assert.ok(!fs.existsSync(posted(w)));
           assert.equal(w.calls.runAgent.length, 1, 'Publish never calls the agent');
+          assert.deepEqual(w.pr1().audit.map((x) => [x.id, x.verdict]), [['c2', 'agree'], ['c3', 'agree']], 'a read-only run is audited too');
+        }],
+        ['audit: all agree on a trusted PR publishes, his comment with the marked context under his own words', async () => {
+          const ctx = 'Fails when the queue is empty: a.go:2 returns before the unlock.';
+          const { w, g } = mk({ replies: [answer({ audit: [{ id: 'c2', verdict: 'agree' }, { id: 'c3', verdict: 'agree', why: 'checked a.go', context: ctx }] })] });
+          await S.runOne(K, w.deps);
+          assert.equal(g.submits.length, 1, 'published');
+          assert.deepEqual(g.submits[0].comments, [['c1', `${A}\n\nmine`], ['c2', `${E}\n\nhis edit`], ['c3', `his\n\n${C}\n\n${ctx}`], ['n3', `${A}\n\nnew point`]],
+            'his text intact, the context under it and marked, and no AI-generated mark on his comment');
+          assert.match(w.pr1().statusDetail, /^published/);
+          const log = fs.readFileSync(path.join(w.record, 'your-comments.log.md'), 'utf8');
+          assert.match(log, /### a\.go:2 — edited\nReason: AI-added context\nBefore:\n> his\nAfter:\n> his\n> \n> <sub>🤖 AI-added context:<\/sub>/, 'logged like his other changes');
+          assert.deepEqual(S.statusJson(w.deps).prs[0].doubts, []);
+          // A secret in the context is caught before anything is written.
+          const leak = mk({ replies: [answer({ audit: [{ id: 'c2', verdict: 'agree' }, { id: 'c3', verdict: 'agree', context: 'see cloudcli-key-123456' }] })] });
+          await S.runOne(K, leak.w.deps);
+          assert.deepEqual([leak.g.sent.length, leak.w.pr1().status, leak.w.pr1().statusDetail], [0, 'failed', 'secret in review (value of apiKey)']);
+        }],
+        ['audit: one doubt holds a trusted review, shows it to Liran, and his Publish ignores it', async () => {
+          const why = 'a.go:2 already retries; the comment asks for what is there <b>';
+          const { w, g } = mk({ replies: [answer({ audit: [{ id: 'c2', verdict: 'agree' }, { id: 'c3', verdict: 'doubt', why }] })] });
+          await S.runOne(K, w.deps);
+          assert.deepEqual([g.submits.length, w.pr1().status, w.pr1().statusDetail, w.pr1().published], [0, 'reviewed', 'held: the agent doubts 1 of your comments', false]);
+          assert.ok(!g.sent.some(([n]) => n === 'UpdatePullRequestReviewComment'), 'nothing is marked');
+          const row = S.statusJson(w.deps).prs[0];
+          assert.deepEqual([row.status, row.publishable, row.needsYou, row.doubts], ['pending-review', true, true, [{ path: 'a.go', line: 2, why }]]);
+          assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 1 }, 'the tab badge counts it');
+          w.io.listOpenPRs = async () => [mkPr(1, { myPending: true, mySubmittedAt: null })];
+          await S.pollOnce(w.deps);
+          assert.equal(S.statusJson(w.deps).prs[0].needsYou, true, 'and still after a poll');
+          assert.deepEqual(await publishRpc(w), { result: 'published' }, 'his own Publish goes out anyway: he decides');
+          assert.equal(g.submits[0].comments.find(([id]) => id === 'c3')[1], 'his');
+          assert.deepEqual(S.statusJson(w.deps).prs[0].doubts, [], 'a published comment is no longer in the draft');
+        }],
+        ['audit: a comment Liran adds between the write and the publish holds the review, as not audited', async () => {
+          const { w, g } = mk();
+          const real = w.io.writeJsonAtomic;
+          w.io.writeJsonAtomic = (p, o) => { real(p, o); if (p === posted(w)) g.live.comments.push(cm('l9', 'one more of mine')); };
+          await S.runOne(K, w.deps);
+          assert.deepEqual([g.submits.length, w.pr1().statusDetail], [0, 'held: 1 of your comments were not audited']);
+          assert.equal(S.statusJson(w.deps).prs[0].needsYou, true);
+        }],
+        ['audit: a saved block without an audit applies, but holds the review: his comments were not audited', async () => {
+          const { w, g } = mk({ entries: entry({ answeredSha: 'h1', answeredEventAt: 0, lastEventAt: 0 }) });
+          const old = JSON.parse(answer().split('```json\n')[1].split('\n```')[0]);
+          delete old.audit;
+          fs.writeFileSync(path.join(w.record, 'answer.json'), JSON.stringify({ block: old, headSha: 'h1', lastEventAt: 0, seen: { c1: 'mine', c2: 'his edit', c3: 'his' }, at: T }));
+          await S.runOne(K, w.deps);
+          assert.equal(w.calls.runAgent, undefined, 'the agent is not asked');
+          assert.deepEqual([g.submits.length, w.pr1().status, w.pr1().statusDetail], [0, 'reviewed', 'applied the answer the agent gave before; held: 2 of your comments were not audited']);
+          assert.deepEqual(w.pr1().audit, []);
+        }],
+        ['audit: the next run replaces the context, never takes it for an edit of his, and an agree without one removes it', async () => {
+          const turn = (context) => answer({ comments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }], audit: [{ id: 'c2', verdict: 'agree' }, { id: 'c3', verdict: 'agree', ...(context ? { context } : {}) }] });
+          const { w, g } = mk({ replies: [turn('first'), turn('second'), turn(null)] });
+          w.deps.config.autoPublish = false;
+          const c3 = () => g.live.comments.find((x) => x.id === 'c3').body;
+          const pending = () => Object.fromEntries(JSON.parse(fs.readFileSync(path.join(w.ctx, 'pending-review.json'), 'utf8')).comments.map((x) => [x.id, [x.origin, x.body]]));
+          await S.runOne(K, w.deps);
+          assert.equal(c3(), `his\n\n${C}\n\nfirst`);
+          w.deps.state.prs[K].needsRun = true;
+          await S.runOne(K, w.deps);
+          assert.deepEqual(pending(), { c1: ['agent', 'mine'], c2: ['liran-edited', 'his edit'], c3: ['liran-added', 'his'] },
+            'his comment with its context is still his, and the agent sees it without the context');
+          assert.equal(c3(), `his\n\n${C}\n\nsecond`, 'replaced, not added twice');
+          w.deps.state.prs[K].needsRun = true;
+          await S.runOne(K, w.deps);
+          assert.equal(c3(), 'his', 'an agree without context removes it');
+          assert.deepEqual(w.pr1().lastRunLiranChanges, 1);
+          assert.match(fs.readFileSync(path.join(w.record, 'your-comments.log.md'), 'utf8'), /Reason: AI-added context removed/);
         }],
         ['publish: autoPublish false holds every review; only Publish posts', async () => {
           const { w, g } = mk();

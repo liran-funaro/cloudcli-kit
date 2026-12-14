@@ -202,6 +202,17 @@ export function withMark(body, origin) {
   const mark = MARK_TEXT[origin];
   return mark ? `<sub>${mark}</sub>\n\n${stripMark(body).trimEnd()}` : body;
 }
+// The context an agree in the agent's audit appends under Liran's comment, marked, with his text above it exactly as he wrote it.
+const CONTEXT_MARK = '<sub>🤖 AI-added context:</sub>';
+const CONTEXT = /(?:\r?\n)*<sub>🤖 AI-added context:<\/sub>[\s\S]*$/;
+export const stripContext = (body) => body.replace(CONTEXT, '');
+// His comment with this run's context, replacing any earlier one; with none, the earlier one is removed.
+export const withContext = (body, context = '') => {
+  const his = stripContext(body);
+  return context.trim() ? `${his}\n\n${CONTEXT_MARK}\n\n${context.trim()}` : his;
+};
+// A comment's own text: no bot mark, and no AI-added context. Origins are told, and the agent shown, by this.
+export const ownText = (body) => stripContext(stripMark(body));
 // The published review's body: the disclosure and the agent's PR summary, when it wrote one, then any body Liran
 // started by hand. With neither it is empty: the marked comments and replies say it all.
 export const reviewBody = (summary, his = '') => {
@@ -212,23 +223,26 @@ export const reviewBody = (summary, his = '') => {
 // Tags each live comment by who last wrote it, comparing with what the agent last posted.
 // posted.json marks Liran's comments (`liran:true`), so ones the agent kept stay his, and the agent's
 // that he edited (`edited:true`), so they stay `liran-edited`. Bodies are compared, and passed on,
-// without the bot mark: a publish that failed after marking leaves the draft marked. The review body
-// is his alone (the plugin never writes it to the draft), so it is passed through untagged.
+// without the bot mark (a publish that failed after marking leaves the draft marked) and without the
+// context an audit added. `withContext` is each body with that context kept, for the audit's write;
+// it is not shown to the agent. The review body is his alone (the plugin never writes it to the draft),
+// so it is passed through untagged.
 export function tagOrigins(live, posted) {
   const was = new Map((posted?.comments ?? []).map((c) => [c.id, c]));
-  const now = (live?.comments ?? []).map((c) => ({ ...c, body: stripMark(c.body) }));
+  const now = (live?.comments ?? []).map((c) => ({ ...c, body: ownText(c.body) }));
   const liveIds = new Set(now.map((c) => c.id));
   const origin = (c) => {
     const p = was.get(c.id);
     if (!p) return 'liran-added';
     if (p.edited) return 'liran-edited';
     if (p.liran) return 'liran-added';
-    return stripMark(p.body) !== c.body ? 'liran-edited' : 'agent';
+    return ownText(p.body) !== c.body ? 'liran-edited' : 'agent';
   };
   return {
     body: live?.body ?? '',
     comments: now.map((c) => ({ ...c, origin: origin(c) })),
     deleted: (posted?.comments ?? []).filter((c) => !liveIds.has(c.id)),
+    withContext: Object.fromEntries((live?.comments ?? []).map((c) => [c.id, stripMark(c.body)])),
   };
 }
 
@@ -295,6 +309,8 @@ export function priorityErrors(d) {
   return errs;
 }
 
+const VERDICTS = ['agree', 'doubt'];
+
 // Shape problems in the agent's block, worded so the agent can fix it on retry.
 function shapeErrors(d, saved) {
   if (!isObj(d)) return ['the review block must be a JSON object'];
@@ -328,6 +344,16 @@ function shapeErrors(d, saved) {
     if (!Array.isArray(d.removed)) errs.push('"removed" must be an array');
     else d.removed.forEach((r, i) => { if (!isObj(r) || typeof r.id !== 'string') errs.push(`removed[${i}] must be an object with a string "id"`); });
   }
+  if (d.audit !== undefined && !Array.isArray(d.audit)) errs.push('"audit" must be an array: one entry for each of Liran\'s comments');
+  else (d.audit ?? []).forEach((a, i) => {
+    const at = `audit[${i}]`;
+    if (!isObj(a) || typeof a.id !== 'string') return errs.push(`${at} must be an object with a string "id"`);
+    if (!VERDICTS.includes(a.verdict)) errs.push(`${at}.verdict must be "agree" or "doubt"`);
+    if (a.why !== undefined && typeof a.why !== 'string') errs.push(`${at}.why must be a string`);
+    if (a.context !== undefined && typeof a.context !== 'string') errs.push(`${at}.context must be a string`);
+    if (a.verdict === 'doubt' && !nonEmpty(a.why)) errs.push(`${at} is a doubt, so it needs "why": briefly, why you doubt the comment`);
+    if (a.verdict === 'doubt' && nonEmpty(a.context)) errs.push(`${at}: "context" goes only on an agree; on a doubt, say why in "why"`);
+  });
   return errs;
 }
 
@@ -338,6 +364,10 @@ function shapeErrors(d, saved) {
  * Neither summary is ever written to GitHub: `body` is the PR summary Liran pastes when he submits (`plan.summary`),
  * `brief` is for him alone (`plan.brief`). A block without one keeps the previous one.
  * `saved` lets a block given earlier (saved, recovered, or from the session) through without a priority or a brief.
+ * `audit` (`[{id, verdict:'agree'|'doubt', why?, context?}]`) judges each of Liran's comments: a fresh block has one entry
+ * for each it neither edits nor removes. `plan.audit` is the verdicts with their path and line, or null for a block
+ * without one (his comments are then not audited). An agree's `context` goes under his text (`withContext`), as an edit;
+ * an audit without it removes an earlier one.
  */
 export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '' } = {}) {
   const shape = shapeErrors(desired, saved);
@@ -347,7 +377,8 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
   const once = (id) => (seen.has(id) ? (errors.push(`comment ${id} appears more than once in comments/removed`), false) : seen.add(id));
   const byId = new Map(tagged.comments.map((c) => [c.id, c]));
   const kept = new Set();
-  const plan = { summary: '', brief: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [] };
+  const plan = { summary: '', brief: '', deletes: [], edits: [], threads: [], replies: [], liranChanges: [], audit: null };
+  const touched = new Set(); // Liran's comments the block edits or removes: those take no audit entry
   const hunkOf = (path, side, line) => anchors.get(path)?.[side]?.get(line);
   const change = (c, action, reason, after) =>
     plan.liranChanges.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, action, reason, before: c.body, after });
@@ -361,6 +392,7 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       if (e.body === undefined || e.body === c.body) continue;
       if (c.origin === 'agent') { plan.edits.push({ id: c.id, body: e.body }); continue; }
       if (!nonEmpty(e.reason)) { errors.push(`editing ${c.origin} comment ${c.id} needs a reason`); continue; }
+      touched.add(c.id);
       plan.edits.push({ id: c.id, body: e.body });
       change(c, 'edited', e.reason, e.body);
     } else if ('replyTo' in e) {
@@ -394,7 +426,35 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
     const c = byId.get(r.id);
     if (!c || c.origin === 'agent') errors.push(`removed ${r.id} is not one of Liran's comments`);
     else if (!nonEmpty(r.reason)) errors.push(`removing ${r.id} needs a reason`);
-    else { kept.add(r.id); plan.deletes.push(r.id); change(c, 'removed', r.reason, ''); }
+    else { kept.add(r.id); touched.add(r.id); plan.deletes.push(r.id); change(c, 'removed', r.reason, ''); }
+  }
+  const audit = desired.audit ?? (saved ? null : []);
+  if (audit) {
+    plan.audit = [];
+    const audited = new Set();
+    for (const [i, a] of audit.entries()) {
+      const c = byId.get(a.id);
+      if (!c || c.origin === 'agent') { errors.push(`audit[${i}]: ${a.id} is not one of Liran's comments in pending-review.json`); continue; }
+      if (audited.has(a.id)) { errors.push(`audit[${i}]: comment ${a.id} is audited more than once; give it one entry`); continue; }
+      audited.add(a.id);
+      if (touched.has(a.id)) {
+        errors.push(`comment ${a.id} is both audited and edited or removed: to add context, keep his text and put it in the audit's "context"; to change or remove his comment, give a reason and leave it out of "audit"`);
+        continue;
+      }
+      plan.audit.push({ id: c.id, path: c.path, line: c.line ?? c.originalLine, verdict: a.verdict, why: a.why ?? '' });
+      // The context goes under his text; each audit replaces the last one's, and a doubt or an agree without one removes it.
+      const now = tagged.withContext?.[c.id] ?? c.body;
+      const body = withContext(c.body, a.verdict === 'agree' ? a.context : '');
+      if (body === now) continue;
+      plan.edits.push({ id: c.id, body });
+      change({ ...c, body: now }, 'edited', body === c.body ? 'AI-added context removed' : 'AI-added context', body);
+    }
+    if (!saved) {
+      for (const c of tagged.comments) {
+        if (c.origin === 'agent' || audited.has(c.id) || touched.has(c.id)) continue;
+        errors.push(`"audit" needs an entry for ${c.origin} comment ${c.id} (${c.path}${c.line == null ? '' : `:${c.line}`}): {"id": "${c.id}", "verdict": "agree" or "doubt", ...}`);
+      }
+    }
   }
   // Omitted agent comments are deleted; omitted liran-* comments are left alone.
   for (const c of tagged.comments) if (c.origin === 'agent' && !kept.has(c.id)) plan.deletes.push(c.id);
@@ -410,7 +470,9 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
 // agent saw them (`seen`: id -> body), or the answer would overwrite what Liran wrote since.
 export function staleEdits(desired, seen, tagged) {
   const live = new Map(tagged.comments.map((c) => [c.id, c.body]));
-  const ids = [...desired.comments.filter((x) => 'id' in x && x.body !== undefined).map((x) => x.id), ...(desired.removed ?? []).map((x) => x.id)];
+  // An audited comment too: its verdict was on the text the agent saw.
+  const ids = [...desired.comments.filter((x) => 'id' in x && x.body !== undefined).map((x) => x.id), ...(desired.removed ?? []).map((x) => x.id),
+    ...(desired.audit ?? []).map((x) => x.id)];
   return ids.filter((id) => live.has(id) && live.get(id) !== seen?.[id]).map((id) => `comment ${id} changed since that answer`);
 }
 

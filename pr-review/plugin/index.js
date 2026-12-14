@@ -99,6 +99,7 @@ const CSS = `
   .meta button { margin-right: 10px; }
   .applied { margin: 2px 0 0; }
   .summary .hint { margin-top: 6px; }
+  .summary .doubts { margin: 4px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
   .summary .part { margin-top: 10px; font-weight: 600; }
   .summary button { margin-top: 4px; }
   .summary textarea { box-sizing: border-box; width: 100%; height: 240px; resize: vertical; color: inherit; border: 0; }
@@ -193,10 +194,14 @@ function build(root, host) {
     openLogs.set(key, text);
   }
 
-  // The brief is Liran's own and never goes to GitHub. The PR summary is the review body when the review is
-  // published, under the AI disclosure line; an empty one means the comments say it all.
+  // The agent's doubts on Liran's own pending comments come first: they hold the review. The brief is Liran's own and
+  // never goes to GitHub. The PR summary is the review body when the review is published, under the AI disclosure
+  // line; an empty one means the comments say it all.
   function showSummary(tr, p) {
-    const panel = el('div', { class: 'summary' }, el('div', { class: 'part', text: 'For you' }),
+    const doubts = p.doubts ?? [];
+    const panel = el('div', { class: 'summary' }, ...(doubts.length ? [el('div', { class: 'part', text: 'Doubts on your comments' }),
+      el('ul', { class: 'doubts' }, ...doubts.map((d) => el('li', { text: `${d.path}${d.line == null ? '' : `:${d.line}`}: ${d.why}` })))] : []),
+      el('div', { class: 'part', text: 'For you' }),
       p.brief ? el('textarea', { class: 'brief', readonly: '', text: p.brief }) // a textarea, so it can be selected inside the shadow root
         : el('div', { class: 'sub hint', text: 'No brief yet: the next review writes one.' }),
       el('div', { class: 'part', text: 'For the PR' }));
@@ -275,7 +280,7 @@ function build(root, host) {
     if (p.imported) line.append(el('span', { class: 'pill tag', text: 'imported' }));
     line.append(el('span', { class: `pill run ${runClass(p.status)}`.trim(), text: p.status }));
     // The summary behind a chevron, the actions behind ⋯.
-    const hasSummary = !!(p.summary || p.brief);
+    const hasSummary = !!(p.summary || p.brief || p.doubts?.length);
     let exp = el('span', { class: 'exp' });
     if (hasSummary) {
       const label = expanded === p.key ? 'Hide summary' : 'Show summary';

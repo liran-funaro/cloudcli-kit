@@ -34,7 +34,7 @@ export const settingsLocal = (mode) =>
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
-const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for Liran: the sections the prompt names) covers the whole review as it now stands. Its `body` (the review body for the author) covers only what is new since the last published review, `""` when there is nothing new for the author. Include both every time, and `agentApproved`, judged again at this head. Never write the 🤖 mark yourself: the plugin adds it when it publishes. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
+const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{CONTEXT}}. Review what changed since your last review, merge with pending-review.json under the same rules, and end with the review block. Every finding is a comment, on its line or at the top of the most relevant file. Its `brief` (for Liran: the sections the prompt names) covers the whole review as it now stands. Its `body` (the review body for the author) covers only what is new since the last published review, `""` when there is nothing new for the author. Include both every time, and `agentApproved`, judged again at this head, and `audit`, a verdict on each of Liran\'s pending comments. Never write the 🤖 mark yourself: the plugin adds it when it publishes. Keep the pr-review skill\'s format. If the four skills are no longer in your context, invoke them again with the Skill tool.';
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
@@ -429,7 +429,8 @@ async function secretsFor(cfg, deps) {
   return L.secretsToScan([['apiKey', cfg.apiKey], ['gh token', await deps.io.ghToken()]],
     [...Object.entries(env), ...cfg.secretFiles.flatMap((f) => L.envFileEntries(deps.io.readText(f, '')))]);
 }
-const leakIn = (plan, secrets) => L.findSecrets([plan.summary, plan.brief, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body)].join('\n'), secrets);
+const leakIn = (plan, secrets) => L.findSecrets([plan.summary, plan.brief, ...[...plan.edits, ...plan.threads, ...plan.replies].map((x) => x.body),
+  ...(plan.audit ?? []).map((x) => x.why)].join('\n'), secrets);
 
 // After a restart mid-run: the Agent API run went on inside CloudCLI, so its answer may be in the session's
 // transcript (read-only). Found, it becomes the saved answer. Not found, the run asks, and a session still
@@ -705,6 +706,7 @@ async function write(e, c, v, deps, me, answerFile) {
   if (block.priority) Object.assign(e, { priority: block.priority, priorityWhy: block.priorityWhy, priorityScale: SCALE_ID });
   if (block.labels) e.labels = block.labels.filter((n) => c.labels.includes(n)); // a name the repo lacks is dropped
   if (typeof block.agentApproved === 'boolean') Object.assign(e, { agentApproved: block.agentApproved, agentApprovedSha: c.head });
+  e.audit = plan.audit ?? []; // a block without an audit leaves his comments unaudited
   fs.rmSync(answerFile, { force: true });
   logChanges(plan, label);
   const liranChanges = plan.liranChanges.length;
@@ -737,7 +739,8 @@ async function toPublish(e, deps, me) {
   const tagged = L.tagOrigins(live, io.readJson(path.join(dir, 'posted.json'), null));
   const marks = live.comments.map((x, i) => ({ id: x.id, body: L.withMark(x.body, tagged.comments[i].origin) }))
     .filter((m, i) => m.body !== live.comments[i].body);
-  return { reviewId: live.id, marks, body: L.reviewBody(summary, live.body), texts: live.comments.map((x) => x.body) };
+  return { reviewId: live.id, marks, body: L.reviewBody(summary, live.body), texts: live.comments.map((x) => x.body),
+    liran: tagged.comments.filter((x) => x.origin !== 'agent').map((x) => x.id) };
 }
 
 // Publishes what toPublish found: `{fields}` for the entry, or `{error}` with the draft left as it was
@@ -783,7 +786,8 @@ async function labelOnce(e, deps) {
 }
 
 // After a run that wrote the draft. A read-only run is always held for Liran's Publish, and so is every
-// run when `autoPublish` is false. The outcome goes in the run's details.
+// run when `autoPublish` is false, and every one where a comment of his in the draft as it is now has no
+// agree from the last block's audit (a doubt, or no verdict). The outcome goes in the run's details.
 async function publishAfterRun(e, cfg, deps, me, secrets, run) {
   let p;
   try {
@@ -795,6 +799,13 @@ async function publishAfterRun(e, cfg, deps, me, secrets, run) {
   if (!p) return {};
   if (e.mode !== 'auto' || !cfg.autoPublish) {
     run.details.push(`held: ${e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
+    return {};
+  }
+  const verdict = new Map((e.audit ?? []).map((a) => [a.id, a.verdict]));
+  const doubts = p.liran.filter((id) => verdict.get(id) === 'doubt').length;
+  const unaudited = p.liran.filter((id) => !verdict.has(id)).length;
+  if (doubts || unaudited) {
+    run.details.push(doubts ? `held: the agent doubts ${doubts} of your comments` : `held: ${unaudited} of your comments were not audited`);
     return {};
   }
   const r = await publish(e, deps, p, secrets);
@@ -901,7 +912,7 @@ async function applyFromSession(deps, key) {
   const saved = io.readJson(answerFile, null);
   const same = (b) => b != null && JSON.stringify(b) === JSON.stringify(block);
   if (same(posted?.block) || same(saved?.block)) return { result: 'nothing new in the session' };
-  const seen = saved && !saved.applied ? saved.seen : Object.fromEntries((posted?.comments ?? []).map((x) => [x.id, x.body]));
+  const seen = saved && !saved.applied ? saved.seen : Object.fromEntries((posted?.comments ?? []).map((x) => [x.id, L.ownText(x.body)]));
   const before = { status: e.status, statusDetail: e.statusDetail };
   Object.assign(e, { status: 'running', statusDetail: 'applying from session', runStartedAt: deps.now() });
   save(deps);
@@ -1000,8 +1011,17 @@ export function statusJson(deps) {
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''), // the PR summary, for the author
       brief: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'brief.md'), ''), // for Liran alone
       agentApproved: L.agentApproved(e),
+      doubts: doubtsOf(e, deps),
     })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && (p.status === 'pending-review' || p.agentApproved) })), // what the tab badge counts
   };
+}
+
+// The last audit's doubts on Liran's comments that are still in the draft (posted.json: the draft as the plugin left it; gone once published).
+function doubtsOf(e, deps) {
+  const doubts = (e.audit ?? []).filter((a) => a.verdict === 'doubt');
+  if (!doubts.length) return [];
+  const ids = new Set((deps.io.readJson(path.join(recordDir(deps, e.repo, e.number), 'posted.json'), null)?.comments ?? []).map((x) => x.id));
+  return doubts.filter((a) => ids.has(a.id)).map(({ path: p, line, why }) => ({ path: p, line, why }));
 }
 
 // Why a waiting PR waits, when nothing else is said: what changed since the agent last reviewed it.

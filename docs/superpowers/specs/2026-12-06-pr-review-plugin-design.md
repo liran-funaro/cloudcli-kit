@@ -478,7 +478,7 @@ a new session in a new worktree, and import never runs again for that repo.
    - Later runs: a short update message that names what changed (new commits,
      new comments) and says to merge with `pending-review.json`, that every
      finding is a comment, to include both `brief` and `body` (`""` when it
-     would change nothing the author does), to keep the `pr-review` skill's
+     would change nothing the author does) and `audit`, to keep the `pr-review` skill's
      format, and to invoke the skills again if they are no longer in context.
      A session briefed with an older prompt (its `promptId` differs) gets the
      whole new prompt instead, which says a point an earlier run put only in
@@ -531,7 +531,8 @@ a new session in a new worktree, and import never runs again for that repo.
       {"path": "...", "body": "..."},
       {"replyTo": "<thread id from discussion.md>", "body": "..."}
     ],
-    "removed": [{"id": "<one of Liran's comment ids>", "reason": "..."}]}
+    "removed": [{"id": "<one of Liran's comment ids>", "reason": "..."}],
+    "audit": [{"id": "<one of Liran's comment ids>", "verdict": "agree", "why": "...", "context": "..."}]}
    ```
    - An entry with an `id` and an unchanged body keeps that comment.
    - An entry with an `id` and a different body edits it. Editing a
@@ -553,6 +554,25 @@ a new session in a new worktree, and import never runs again for that repo.
      the safe default.
    - **Every finding is a comment**, ponytail-review, development, tests and
      general points included: nothing meaningful lives only in a summary.
+   - `audit` judges each `liran-*` comment, which would otherwise be
+     published with the review (Liran's draft comments share the one
+     pending review): `agree` (right and worth posting) or `doubt` (wrong,
+     unclear, unverified, contradicted by the code, or not confirmable;
+     `why` required). `context` is allowed on an agree only: short help for
+     the author, which `withContext` (logic.mjs) appends as `<his
+     text>\n\n<sub>🤖 AI-added context:</sub>\n\n<context>`, an edit
+     logged with the reason "AI-added context". It strips any earlier
+     context first, so each audit replaces the last; a doubt or an agree
+     without context removes it. `validateDesired` checks each id is a
+     `liran-*` comment in the draft, ids don't repeat, the verdict is one of
+     the two, and no comment is both audited and edited or removed (an edit
+     with a reason, as before, takes no entry). A fresh block needs one entry
+     for every other `liran-*` comment; a block given earlier may lack
+     `audit`, and then none is audited. `tagOrigins` compares, and shows the
+     agent, bodies without the context (`ownText`), so a comment with context
+     stays `liran-added`; the stale-edits guard covers audited comments, and
+     compares posted.json's bodies the same way. `write` keeps the verdicts,
+     with path and line, as `e.audit`.
    - `brief` (required) is the summary for Liran alone, in the `pr-review`
      skill's format, as `### What it does` (what and why), `### How it is
      built` (and where to start reading), `### Look closely at` (what to
@@ -681,7 +701,13 @@ AI-written message clearly marked as from a bot.
 - **The hold.** A read-only run (mode `default`, an untrusted author) is
   never published automatically: the detail says `held: read-only review,
   press Publish`. With `autoPublish: false`, every run is held (`held:
-  autoPublish is off, press Publish`).
+  autoPublish is off, press Publish`). A run is also held unless every
+  `liran-*` comment in the draft as `toPublish` reads it has an agree in
+  `e.audit`, compared by id: `held: the agent doubts N of your comments`,
+  or `held: N of your comments were not audited` (added since, edited by
+  the agent, or from a block without `audit`). A held draft is
+  `pending-review`, so `needsYou` counts it. Liran's Publish ignores the
+  audit.
 - **The marks.** Agent text only, as the first line, then a blank line
   (Liran's call: the author sees it before the text), added by the plugin
   just before the submit (the agent never writes it): each comment or reply
@@ -795,7 +821,10 @@ with `promptFile`. It must:
   convention names it. Ask for the two summaries: the `brief` for Liran, in
   its four sections, and the `body` for the author, empty when it would
   change nothing they do.
-- Carry the rules on his comments and his existing reviews above.
+- Carry the rules on his comments and his existing reviews above, and ask
+  for the audit of his pending comments: what agree and doubt mean, that any
+  doubt holds the review, that context goes under his text, marked, never by
+  rewording it, and that the brief lists the doubts under `### Your comments`.
 - Ask it to answer new discussion with replies (`replyTo`) where a reply in
   the review is useful.
 - Specify the output block format exactly.
@@ -847,10 +876,13 @@ order, newest end first. Each row shows:
   or `skipped`, the elapsed time for `slow`;
 - the last run time;
 - "N of your comments changed", which opens the log;
-- a chevron, left of the state icon, when the last run left a brief or a
-  PR summary ("Show summary" / "Hide summary", `aria-expanded`). Only one
+- a chevron, left of the state icon, when the last run left a brief, a
+  PR summary or doubts ("Show summary" / "Hide summary", `aria-expanded`). Only one
   PR's summary is open at a time: opening one closes the other. The
-  panel is in two parts, rendered as text only. "For you" shows the brief read-only ("No
+  panel is in two parts, rendered as text only, after a first one,
+  "Doubts on your comments", when `/status`'s `doubts` (`[{path, line,
+  why}]`: the last audit's doubts on comments still in posted.json) has any,
+  each as `path:line: why`. "For you" shows the brief read-only ("No
   brief yet" for a review from before it). "For the PR" shows the PR summary
   with a "Copy" button (it selects the text instead when the clipboard isn't
   available) that copies the PR summary only, saying it is posted as the

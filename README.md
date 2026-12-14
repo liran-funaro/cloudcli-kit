@@ -851,8 +851,9 @@ which is often. GitHub won't set the body of a pending review that has none, and
 body on submit (community discussions #188646, #213043, #213044), so the plugin never writes the
 draft's body: the PR summary becomes the review's body when it is published, passed to the submit
 itself. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The chevron left of a
-PR's row opens them, one PR at a time: "For you", then "For the PR" with a **Copy** button, or "No PR summary
-needed: the comments say it all".
+PR's row opens them, one PR at a time: "Doubts on your comments" when the agent doubts any of yours
+(see [Publishing](#publishing)), as `path:line: why`, then "For you", then "For the PR" with a **Copy**
+button, or "No PR summary needed: the comments say it all".
 
 The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
 merged, closed), the title, its number and author, pills for the priority, `Approved`, the merge
@@ -1056,6 +1057,22 @@ loading the plugin publishes nothing. **Publish** (POST `/publish`) asks first, 
 this review to GitHub from your account, with the bot marks?"), and goes through the same step as a
 run, without the agent. It is off while the row runs or is queued, and refused for a merged, closed
 or skipped PR.
+
+Your own draft comments sit in the same pending review, so they would go out with it. So every run
+(new commits, new discussion, or **Review now**; your draft never starts one) also audits each of
+your pending comments, in the block's `audit`: **agree** (right and worth posting) or **doubt**
+(wrong, unclear, unverified or contradicted by the code, with a short `why`). An agree may carry
+`context` for the author (evidence, a `file:line`, a failing scenario), which the plugin appends
+under your text as `<sub>🤖 AI-added context:</sub>` and the context, leaving your words as you
+wrote them. Each run replaces it, an agree without one removes it, it is logged in
+`your-comments.log.md` as "AI-added context", and the agent is shown your comments without it.
+A run publishes only when every comment of yours in the draft, as it stands at the publish, has an
+agree from the latest block; otherwise it is held, on a trusted PR too: `held: the agent doubts N of
+your comments`, or `held: N of your comments were not audited` (one you added since, one the agent
+edited, or a block from before the audit). A held draft is `pending-review`, so the dot and the
+badge count it, and the doubts show in the row's summary and the brief. **Publish** ignores the
+audit: you decide. A fresh block needs one verdict for each of your comments it neither edits nor
+removes, or the agent is asked again.
 
 The secret scan runs again over the review body and every comment as they stand just before the
 publish, since your edits since the run are published too. A failed publish loses nothing: the
