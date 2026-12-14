@@ -160,6 +160,7 @@ export async function pollOnce(deps) {
       // ponytail: a re-run that changes only the summary counts as published; time it against the run if that matters.
       e.published = e.status === 'reviewed' && !pr.myPending && pr.mySubmittedAt != null;
       e.myApprovedSha = pr.myApprovedSha ?? null; // the commit Liran last approved, his own approval only
+      Object.assign(e, { myPending: !!pr.myPending, mySubmitted: pr.mySubmittedAt != null }); // for why a row is pending-review
     });
     // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
     // `closed` without `mergeChecked`, so a later poll asks again.
@@ -394,7 +395,7 @@ async function review(e, cfg, deps, run) {
     const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
-      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], published: false, ...pub,
+      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], ...pub, // `published` stands when nothing was left to publish
     };
   }
 }
@@ -794,23 +795,23 @@ async function publishAfterRun(e, cfg, deps, me, secrets, run) {
     p = await toPublish(e, deps, me);
   } catch (err) { // the write landed: the run stands, and Publish or the next run tries again
     run.details.push(`publish failed: ${err.message}`.slice(0, 500));
-    return {};
+    return { published: false };
   }
-  if (!p) return {};
+  if (!p) return {}; // no draft, or nothing in it: what is on GitHub is unchanged
   if (e.mode !== 'auto' || !cfg.autoPublish) {
     run.details.push(`held: ${e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
-    return {};
+    return { published: false };
   }
   const verdict = new Map((e.audit ?? []).map((a) => [a.id, a.verdict]));
   const doubts = p.liran.filter((id) => verdict.get(id) === 'doubt').length;
   const unaudited = p.liran.filter((id) => !verdict.has(id)).length;
   if (doubts || unaudited) {
     run.details.push(doubts ? `held: the agent doubts ${doubts} of your comments` : `held: ${unaudited} of your comments were not audited`);
-    return {};
+    return { published: false };
   }
   const r = await publish(e, deps, p, secrets);
   run.details.push(r.error ?? r.note);
-  return r.fields ?? {};
+  return r.fields ?? { published: false };
 }
 
 // ---- The process: poll loop, queue, RPC
@@ -1003,7 +1004,7 @@ export function statusJson(deps) {
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
       ...(sched.ranking && sched.running === e.key ? { status: 'running', statusDetail: 'ranking' }
-        : { status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e) }),
+        : { status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
@@ -1024,6 +1025,14 @@ function doubtsOf(e, deps) {
   if (!doubts.length) return [];
   const ids = new Set((deps.io.readJson(path.join(recordDir(deps, e.repo, e.number), 'posted.json'), null)?.comments ?? []).map((x) => x.id));
   return doubts.filter((a) => ids.has(a.id)).map(({ path: p, line, why }) => ({ path: p, line, why }));
+}
+
+// Why a reviewed, unpublished PR is pending-review, when its detail says nothing (a held or failed publish says why).
+function pendingWhy(e, deps) {
+  if (L.statusFor(e, deps.now()) !== 'pending-review') return '';
+  if (pendingOf(e, deps).length) return 'not published: press Publish';
+  if (e.myPending) return 'a draft of yours is open on GitHub';
+  return e.mySubmitted === false ? 'nothing published yet: no review of yours on GitHub' : 'not published yet: the next poll checks GitHub';
 }
 
 // The open draft as the plugin last wrote it (posted.json): each comment's place, whose it is, and its first line.

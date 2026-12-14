@@ -851,9 +851,11 @@ which is often. GitHub won't set the body of a pending review that has none, and
 body on submit (community discussions #188646, #213043, #213044), so the plugin never writes the
 draft's body: the PR summary becomes the review's body when it is published, passed to the submit
 itself. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The chevron left of a
-PR's row opens them, one PR at a time. A pending-review row's detail says why it is not published
-(`held: …`, `publish failed: …`, or after Apply from session, which never publishes, `not published:
-press Publish`). The panel holds: "Doubts on your comments" when the agent doubts any of yours
+PR's row opens them, one PR at a time. A pending-review row's detail always says why it is not published:
+`held: …`, `publish failed: …`, `not published: press Publish` (something waits in the draft, as
+after Apply from session, which never publishes), `a draft of yours is open on GitHub`, or `nothing
+published yet: no review of yours on GitHub`. A run that leaves nothing to publish keeps a published
+PR published. The panel holds: "Doubts on your comments" when the agent doubts any of yours
 (see [Publishing](#publishing)), as `path:line: why`, then "In your pending review" while a draft
 waits to be published (each comment's `path:line`, whose it is and its first line), then "For you",
 then "For the PR" with a **Copy**

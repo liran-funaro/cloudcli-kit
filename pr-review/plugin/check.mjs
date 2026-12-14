@@ -2445,6 +2445,25 @@ for (const [name, fn] of tests) {
           await S.runOne(K, strict.w.deps);
           assert.deepEqual([strict.g.submits.length, strict.g.submits[0]?.input.body, strict.w.pr1().published], [1, L.DISCLOSURE, true], 'refused without one: sent with the disclosure');
         }],
+        ['publish: a run with nothing to publish keeps the PR published (#968), and a pending-review row always says why', async () => {
+          const { w, g } = mk({ replies: [answer(), block({ body: '', comments: [] })] });
+          await S.runOne(K, w.deps);
+          assert.equal(g.submits.length, 1);
+          await S.handle(w.deps, 'POST', '/run', { key: K });
+          await S.settled();
+          const row = () => S.statusJson(w.deps).prs[0];
+          assert.deepEqual([w.calls.runAgent.length, g.submits.length, w.pr1().published, row().status], [2, 1, true, 'published-review'],
+            'a re-run that left nothing to publish does not drop it back to pending-review');
+          const why = (over) => { Object.assign(w.deps.state.prs[K], { statusDetail: '', published: false, ...over }); return row().statusDetail; };
+          fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c9', 'a point')] }));
+          assert.equal(why({}), 'not published: press Publish', 'something waits in the draft');
+          fs.rmSync(path.join(w.record, 'posted.json'));
+          assert.equal(why({ myPending: true }), 'a draft of yours is open on GitHub');
+          assert.equal(why({ myPending: false, mySubmitted: false }), 'nothing published yet: no review of yours on GitHub');
+          assert.equal(why({ myPending: false, mySubmitted: true }), 'not published yet: the next poll checks GitHub');
+          assert.equal(why({ statusDetail: 'held: read-only review, press Publish' }), 'held: read-only review, press Publish', 'a detail that says why stands');
+          assert.equal(why({ published: true }), '', 'a published row needs none');
+        }],
         ['labelPR: keeps a priority label the PR has, adds the missing ones in one call, creates a missing priority label, and never removes one', async () => {
           const fake = (labels, failCreate) => {
             const calls = [];
