@@ -208,11 +208,12 @@ BJS=""
 if [[ -n ${ENTRY:-} && $FRONTEND == 1 ]]; then
   TD="$(mktemp -d)"
   # .mjs so `node --check` parses it as a module regardless of where it sits.
-  if python3 - "$ENTRY" "$TD/entry.mjs" "$STEER" "$LINKS" <<'PY'
+  if python3 - "$ENTRY" "$TD/entry.mjs" "$STEER" "$LINKS" "${CLOUDCLI_AUTONOMY:-1}" <<'PY'
 import re, sys
 
 src, out = sys.argv[1], sys.argv[2]
 steer, links = sys.argv[3] == '1', sys.argv[4] == '1'
+autonomy = sys.argv[5] == '1'
 s = open(src).read()
 applied, missing = [], []
 
@@ -761,15 +762,18 @@ KIT_AUT_HELPERS = (
     # The armed set, polled the way the cost chip polls its report. The API needs
     # the app's own token, which lives in localStorage under "auth-token".
     'function kitAutTok(){try{return localStorage.getItem("auth-token")||""}catch{return ""}}\n'
-    # The clock is always drawn, faint when the session is not armed: a chip that
-    # renders nothing until it is armed can only be armed from the CLI, which
-    # defeats having it.
+    # The clock is drawn only while the session is armed, and stops it on a click.
+    # Arming is in the session's options menu (32), so an idle row carries no
+    # chip of its own.
     'function kitAutDraw(_n){const _e=window.__kitAut&&window.__kitAut[_n.getAttribute("data-kit-aut")];'
     '_n.textContent="\u23f1";'
-    '_n.style.opacity=_e?"1":"0.3";'
+    '_n.style.display=_e?"":"none";'
     '_n.title=_e?("autonomous"+(_e.until?" until "+new Date(_e.until).toLocaleString():"")'
-    '+" \u00b7 "+(_e.nudges||0)+" turns \u00b7 click to stop")'
-    ':"click to keep this session working while you are away"}\n'
+    '+" \u00b7 "+(_e.nudges||0)+" turns \u00b7 click to stop"):""}\n'
+    # The menu's wording. It starts the poll too: with no chip on an idle row,
+    # opening a menu may be the first thing that needs the armed set.
+    'function kitAutLabel(_id){kitAutPoll();'
+    'return window.__kitAut&&window.__kitAut[_id]?"Stop working while away":"Keep working while away\u2026"}\n'
     'function kitAutPoll(){if(window.__kitAutTimer)return;'
     'const _p=async()=>{try{'
     'const _r=await fetch("/api/scheduled-messages/kit-autonomy",'
@@ -872,8 +876,9 @@ KIT_AUT_HELPERS = (
     '_cancel.addEventListener("click",()=>_close(null));'
     '_arm.addEventListener("click",()=>_close({until:_when.value,mode:_mode.value}));'
     '_when.focus()})}\n'
+    # No event from a menu item: only the row's chip has a click to swallow.
     'async function kitAutToggle(_ev,sessionId){'
-    '_ev.preventDefault();_ev.stopPropagation();'
+    'if(_ev){_ev.preventDefault();_ev.stopPropagation()}'
     'const armed=!!(window.__kitAut&&window.__kitAut[sessionId]);'
     'let until=null;'
     'let mode="";'
@@ -946,6 +951,38 @@ elif len(RECENT.findall(s)) == 1:
     applied.append('autonomy chip, conversations')
 else:
     missing.append('autonomy chip, conversations (%d matches)' % len(RECENT.findall(s)))
+
+# (32) Starting and stopping autonomy, from a session's options menu. The chip
+# (13, 15) put a faint clock on every row, which crowded the title for a
+# feature most sessions never use. The toggle is now an item in the ⋯ menu --
+# upstream's iR, which both desktop lists render -- and a button in the mobile
+# row's sheet, and the row's clock shows only while the session is armed.
+CLOCK = kit_names(r'[,;]([\w$]+)=[\w$]+\("clock",')
+AUT_ITEM = re.compile(r'(function [\w$]+\(\{sessionId:([\w$]+),[\s\S]{0,3000}?\.\.\.[\w$]+&&[\w$]+\?\[\{key:"fork",[^\]]*\]:\[\],)'
+                      r'(\.\.\.[\w$]+&&![\w$]+\?\[\{key:"archive",)')
+AUT_SHEET = re.compile(r'(\}\)\]\}\),)(![\w$]+&&)([\w$]+)(\.jsxs\(\3\.Fragment,\{children:\[\3\.jsxs\("button",'
+                       r'\{type:"button",onClick:\(\)=>\{)([\w$]+)\(!1\),[\w$]+\(([\w$]+)\.id\)\},'
+                       r'className:"([^"]*)",children:\[\3\.jsx\([\w$]+,\{className:"h-5 w-5 flex-shrink-0"\}\),'
+                       r'\3\.jsx\("span",\{className:"text-sm font-medium",children:"Archive session"\}\)')
+counts = (len(AUT_ITEM.findall(s)), len(AUT_SHEET.findall(s)))
+if not autonomy:
+    pass  # CLOUDCLI_AUTONOMY=0: switched off, silently, as the steer items are
+elif '"kit-aut"' in s:
+    missing.append('autonomy menu (already in place)')
+elif CLOCK and counts == (1, 1):
+    s = AUT_ITEM.sub(lambda m: m.group(1) + '{key:"kit-aut",label:kitAutLabel(%s),icon:%s,'
+                     'onSelect:()=>kitAutToggle(null,%s)},' % (m.group(2), CLOCK[0], m.group(2))
+                     + m.group(3), s, count=1)
+    s = AUT_SHEET.sub(lambda m: m.group(1) + (
+        '%(j)s.jsxs("button",{type:"button",onClick:()=>{%(close)s(!1),kitAutToggle(null,%(t)s.id)},'
+        'className:"%(cls)s",children:[%(j)s.jsx(%(icon)s,{className:"h-5 w-5 flex-shrink-0"}),'
+        '%(j)s.jsx("span",{className:"text-sm font-medium",children:kitAutLabel(%(t)s.id)})]}),'
+        % {'j': m.group(3), 'close': m.group(5), 't': m.group(6), 'cls': m.group(7), 'icon': CLOCK[0]})
+        + m.group(0)[len(m.group(1)):], s, count=1)
+    applied.append('autonomy menu')
+else:
+    missing.append('autonomy menu (%s matches%s)' % ('/'.join(str(c) for c in counts),
+                                                     '' if CLOCK else ', no clock icon'))
 
 # (19) The Conversations tab, kept in recency order while it is open. It is
 # fetched once when the tab opens, and upstream folds only renames into it from

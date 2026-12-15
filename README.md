@@ -224,11 +224,11 @@ agrees, and an edit whose names do not resolve is skipped and reported.
 **The run says what it did.** On 1.37.13:
 
 ```
-frontend: 24/25 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
+frontend: 25/26 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
   steer menu keys, cli commands, cost chip, wait rows, worktree badge, autonomy chip, autonomy
-  chip, conversations, conversations by recency, conversation click, session checkout, header
-  sync, reply times, worktree picker, worktree picker refresh, clickable paths, token chip dash,
-  bash diffs (upstream draws them), session tab, plugin badge, reviews tab
+  chip, conversations, autonomy menu, conversations by recency, conversation click, session
+  checkout, header sync, reply times, worktree picker, worktree picker refresh, clickable paths,
+  token chip dash, bash diffs (upstream draws them), session tab, plugin badge, reviews tab
   MISSING: compaction rows (upstream draws compaction now; the kit rows would double it)
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
@@ -730,8 +730,10 @@ and a session left over a weekend can sit idle from Friday evening. An **armed**
 moving instead: every pass, if it is not running, it gets a turn asking it to continue. A killed
 run is recovered the same way, because the transcript is the state.
 
-**Arm it from the session's row.** A clock sits on every row of both sidebar tabs, faint until
-armed. Its dialog asks when you are back, which permission mode the turns run with (`auto` is the
+**Arm it from the session's ⋯ menu.** *Keep working while away…* is an item in each session's
+options menu, in both sidebar tabs and the mobile row's sheet (patch 2 (32)); once armed it reads
+*Stop working while away*, and the row shows a ⏱ that stops it on a click. Its dialog asks when
+you are back, which permission mode the turns run with (`auto` is the
 one that suits being away; the others are spelled out, including that an unanswered prompt is
 denied after 55 seconds), and shows the exact turn that will be sent, as the server builds it.
 From the CLI, `--permission` sets the mode, and without it the turns run as `default`, which asks.
@@ -1117,6 +1119,7 @@ After an upgrade, run them all.
 | agent map across a reload | `node agents/refresh-check.mjs <package dir>` |
 | Agent API sessions (archive, move, remove) | `node launcher/agent-archive-check.mjs <package dir>` |
 | autonomy loop | `node launcher/autonomy-check.mjs` |
+| autonomy menu | `node launcher/autonomy-menu-check.mjs <ide-*.js>` |
 | bash diffs | `node launcher/bash-diff-check.mjs <ide-*.js> <package dir>` (stands down: upstream draws them) |
 | counter after compaction | `node launcher/compaction-counter-check.mjs <package dir>` |
 | Conversations click | `node launcher/conversation-click-check.mjs <ide-*.js>` |
