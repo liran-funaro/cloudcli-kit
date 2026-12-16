@@ -38,12 +38,14 @@ const UPDATE = 'PR {{REPO}}#{{PR}} changed: {{REASONS}}. Context refreshed in {{
 const RETRY = 'Your reply had no valid review block (errors: {{ERRORS}}). Reply with only the block.';
 // The rank turn's question. Its session was briefed before the priority existed, so it carries the prompt's own scale.
 const SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `P0`.*\n(?: *- `P[123]`.*\n?){3}/m)[0].replace(/^ +/gm, '').trimEnd();
-const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>", "labels": ["<label>", "..."]}\n```';
-const RANK = 'A short question about PR {{REPO}}#{{PR}}, not a new review. The PR Reviews tab orders PRs by how important each is, and labels each PR on GitHub; this one lacks a priority on the current scale or its labels. '
+const EFFORT_SCALE = fs.readFileSync(path.join(HERE, 'review-prompt.md'), 'utf8').match(/^ *- `easy`.*\n(?: *- `(?:medium|hard)`.*\n?){2}/m)[0].replace(/^ +/gm, '').trimEnd();
+const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>", "effort": "<easy|medium|hard>", "effortWhy": "<one short sentence>", "labels": ["<label>", "..."]}\n```';
+const RANK = 'A short question about PR {{REPO}}#{{PR}}, not a new review. The PR Reviews tab orders PRs by how important each is, and labels each PR on GitHub; this one lacks a priority on the current scale, its review effort or its labels. '
   + 'Judge how important the PR is from what it changes and what depends on it, never from the state of the review (findings, approvals, CI, readiness), on this scale:\n\n' + SCALE + '\n\n'
+  + 'Judge how much focus Liran needs to review it himself, from how hard it is to understand and verify, not its size alone (a large rename is easy, a ten-line change to a lock can be hard):\n\n' + EFFORT_SCALE + '\n\n'
   + 'And pick every label below that fits the PR: its kind (a bug fix, a feature, docs, tests and so on) and each component or area it touches, as the descriptions define them. Only these names, spelled exactly:\n\n{{LABELS}}\n\n'
   + 'Change nothing and use no tools. End your reply with exactly one fenced json block, with nothing after it, where `priority` is one of "P0", "P1", "P2", "P3", '
-  + '`priorityWhy` is one short sentence on what the PR does that makes it this important (not the review state), and `labels` lists the labels you picked (`[]` when none fits):\n\n' + PAIR;
+  + '`priorityWhy` is one short sentence on what the PR does that makes it this important (not the review state), `effort` is one of "easy", "medium", "hard", `effortWhy` is one short sentence on what makes it that hard to review, and `labels` lists the labels you picked (`[]` when none fits):\n\n' + PAIR;
 // A priority judged on an older scale is asked again: the scale's text is its version.
 export const SCALE_ID = createHash('sha256').update(SCALE).digest('hex').slice(0, 12);
 const RANK_RETRY = 'Your reply had no valid priority block (errors: {{ERRORS}}). Reply with only the block:\n\n' + PAIR;
@@ -623,7 +625,7 @@ async function ask(e, c, cfg, deps, run, message, firstPrompt) {
 }
 
 // A rank turn: one short question to the entry's own session for its priority, after the review it already did.
-// No prepare, no write and no skill check: only the entry's priority, priorityWhy or rankFailedAt change,
+// No prepare, no write and no skill check: only the entry's priority, effort, labels or rankFailedAt change,
 // and nothing goes to GitHub. A busy session (409) is asked again on a later poll; any other failure waits an hour.
 export async function rankOne(key, deps) {
   const e = stateOf(deps).prs[key];
@@ -641,11 +643,11 @@ export async function rankOne(key, deps) {
     let text = await turn(fillIn(RANK, { REPO: e.repo, PR: e.number, LABELS }));
     for (let retried = false; ; retried = true) {
       const b = L.extractReviewBlock(text);
-      const errors = b ? [...L.priorityErrors(b), ...(Array.isArray(b.labels) ? L.labelsErrors(b) : ['the block needs "labels": an array of label names'])]
+      const errors = b ? [...L.priorityErrors(b), ...L.effortErrors(b), ...(Array.isArray(b.labels) ? L.labelsErrors(b) : ['the block needs "labels": an array of label names'])]
         : ['no ```json block at the end of the reply'];
       if (!errors.length) {
         const names = new Set(labels.map((l) => l.name));
-        Object.assign(e, { priority: b.priority, priorityWhy: b.priorityWhy, priorityScale: SCALE_ID, labels: b.labels.filter((n) => names.has(n)) });
+        Object.assign(e, { priority: b.priority, priorityWhy: b.priorityWhy, priorityScale: SCALE_ID, effort: b.effort, effortWhy: b.effortWhy, labels: b.labels.filter((n) => names.has(n)) });
         delete e.rankFailedAt;
         return;
       }
@@ -705,6 +707,7 @@ async function write(e, c, v, deps, me, answerFile) {
       + `Check the draft, then re-run: node ${path.join(HERE, 'server.mjs')} --once ${e.key}` });
   }
   if (block.priority) Object.assign(e, { priority: block.priority, priorityWhy: block.priorityWhy, priorityScale: SCALE_ID });
+  if (block.effort) Object.assign(e, { effort: block.effort, effortWhy: block.effortWhy });
   if (block.labels) e.labels = block.labels.filter((n) => c.labels.includes(n)); // a name the repo lacks is dropped
   if (typeof block.agentApproved === 'boolean') Object.assign(e, { agentApproved: block.agentApproved, agentApprovedSha: c.head });
   e.audit = plan.audit ?? []; // a block without an audit leaves his comments unaudited
@@ -1009,6 +1012,7 @@ export function statusJson(deps) {
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
       endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null, priority: e.priority ?? null, priorityWhy: e.priorityWhy ?? null,
+      effort: e.effort ?? null, effortWhy: e.effortWhy ?? null,
       rankSoon: L.needsRank(e, now, SCALE_ID), // unranked, and a rank turn will ask for it
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''), // the PR summary, for the author
       brief: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'brief.md'), ''), // for Liran alone

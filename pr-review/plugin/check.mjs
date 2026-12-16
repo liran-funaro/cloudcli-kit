@@ -18,7 +18,7 @@ const PROMPT_ID = (await import('node:crypto')).createHash('sha256').update(fs.r
 const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', needsRun: true, changedAt: 5 };
 // The priority every agent block must carry.
 // What every fresh block must carry: the priority pair and the brief.
-const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', labels: [], brief: '### What it does\nfor Liran' };
+const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', effort: 'medium', effortWhy: 'one new idea', labels: [], brief: '### What it does\nfor Liran' };
 
 const tests = [
   ['an empty pending review is not an open draft', () => {
@@ -133,7 +133,7 @@ const tests = [
   ['rank turn: a reviewed PR with no priority, its session, no review due, and no failure in the last hour', () => {
     const r = { key: 'r', status: 'reviewed', needsRun: false, sessionId: 's' };
     assert.equal(L.pickRank([r], now), 'r');
-    for (const [over, why] of [[{ priority: 'P2', labels: [] }, 'ranked and labelled'], [{ status: 'merged' }, 'merged'], [{ status: 'closed' }, 'closed'],
+    for (const [over, why] of [[{ priority: 'P2', effort: 'easy', labels: [] }, 'ranked and labelled'], [{ status: 'merged' }, 'merged'], [{ status: 'closed' }, 'closed'],
       [{ ended: { moved: {} } }, 'reopened, not put back yet'], [{ sessionId: null }, 'no session'], [{ needsRun: true }, 'a review is due, and ranks it'],
       [{ status: 'waiting' }, 'waiting'], [{ status: 'failed' }, 'failed'], [{ rankFailedAt: now - 59 * min }, 'a rank turn failed in the last hour']]) {
       assert.equal(L.needsRank({ ...r, ...over }, now), false, why);
@@ -142,12 +142,20 @@ const tests = [
     assert.equal(L.needsRank({ ...r, priority: 'P9' }, now), true, 'an invalid priority is none');
     assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'old' }, now, 'new'), true, 'ranked on an older scale: asked again');
     assert.equal(L.needsRank({ ...r, priority: 'P2' }, now, 'new'), true, 'ranked before scales had an id: asked again');
-    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new', labels: ['bug'] }, now, 'new'), false, 'ranked on this scale, with labels');
-    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new' }, now, 'new'), true, 'no labels picked yet: asked for them');
-    assert.equal(L.needsRank({ ...r, priority: 'P2', priorityScale: 'new', labeled: ['P2'] }, now, 'new'), false, 'already labelled: not asked');
-    assert.equal(L.pickRank([{ ...r, priority: 'P1', labels: [] }, { ...r, key: 'q' }], now), 'q');
+    const done = { ...r, priority: 'P2', priorityScale: 'new', effort: 'hard' };
+    assert.equal(L.needsRank({ ...done, labels: ['bug'] }, now, 'new'), false, 'ranked on this scale, with effort and labels');
+    assert.equal(L.needsRank(done, now, 'new'), true, 'no labels picked yet: asked for them');
+    assert.equal(L.needsRank({ ...done, labeled: ['P2'] }, now, 'new'), false, 'already labelled: not asked');
+    for (const effort of [undefined, 'trivial']) assert.equal(L.needsRank({ ...done, effort, labels: [] }, now, 'new'), true, `effort ${effort}: asked for it`);
+    assert.equal(L.pickRank([{ ...r, priority: 'P1', effort: 'easy', labels: [] }, { ...r, key: 'q' }], now), 'q');
     assert.equal(L.pickRank([r, { ...entry, key: 'b', status: 'running' }], now), null, 'one at a time');
     assert.deepEqual(L.priorityErrors({ priority: 'P1', priorityWhy: 'a race' }), []);
+    assert.deepEqual(L.effortErrors({ effort: 'hard', effortWhy: 'a lock order' }), []);
+    assert.equal(L.effortErrors({ effort: 'medium' }).length, 1, 'no why');
+    for (const effort of ['Easy', 'light', 2, undefined]) assert.match(L.effortErrors({ effort, effortWhy: 'w' }).join(), /"effort": one of "easy", "medium", "hard"/, String(effort));
+    const shape = (d) => L.validateDesired({ ...PRIO, comments: [], ...d }, L.tagOrigins(null, null), new Set(), new Map()).errors ?? [];
+    assert.deepEqual(shape({ effort: undefined, effortWhy: undefined }), [], 'a review block without effort is valid: the rank turn asks for it');
+    assert.deepEqual(shape({ effort: 'huge' }), ['the block needs "effort": one of "easy", "medium", "hard"'], 'but one it has must be valid');
     assert.deepEqual(L.priorityErrors([]), ['the block must be a JSON object']);
     assert.equal(L.priorityErrors({ priority: 'P4' }).length, 2);
   }],
@@ -585,7 +593,7 @@ if (domAt >= 0) {
     config: { ok: false, problems: ['apiKey is empty: create one'], repos: ['Chaguar/committer', 'Chaguar/empty'] },
     lastPollAt: null, nextPollAt: null, running: null, pollErrors: ['Chaguar/committer: HTTP 502'], autoPatchMissing: true, sessionPatchMissing: true,
     prs: [
-      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only', summary: 'Please split it.', agentApproved: true, needsYou: true }),
+      mini(34, 'pending-review', { draft: true, approved: true }), mini(31, 'published-review', { published: true, priority: 'P3', priorityWhy: 'nits only', effort: 'easy', effortWhy: evil, summary: 'Please split it.', agentApproved: true, needsYou: true }),
       { key: 'Chaguar/committer#933', repo: 'Chaguar/committer', number: 933, title: evil, author: 'arner', draft: false, mode: 'default',
         status: 'waiting', statusDetail: '', nextRunAt: next, lastRunAt: null, liranChanges: 2, sessionId: 'sess-1', earlierSessionId: 'sess-0',
         imported: true, prUrl: 'https://github.com/Chaguar/committer/pull/933', summary: `Looks good.\n${evil}`, brief: `### What it does\n${evil}` },
@@ -674,6 +682,12 @@ if (domAt >= 0) {
       ['pill prio unranked', 'P?', why, `P?: ${why}`], `#${n}, not ranked yet, shows P?`);
   }
   assert.deepEqual(pills(933)[0], 'P?', 'in the priority pill\'s place');
+  const eff = rowOf(31).querySelector('.pill.effort');
+  assert.deepEqual([pills(31).slice(0, 2), eff.className, eff.title, eff.getAttribute('aria-label')], [['P3', 'easy'], 'pill effort easy', `Review effort: easy. ${evil}`, `Review effort: easy. ${evil}`],
+    'the effort pill follows the priority, its reason as tooltip and label');
+  assert.equal(eff.children.length, 0, 'the reason is text, never markup');
+  assert.equal(rowOf(7).querySelector('.pill.effort'), null, 'no effort judged yet: no pill');
+  assert.match(css0(), /\.pill\.effort\.easy \{ color: #3fb950; \}[^]*\.pill\.effort\.hard \{ color: #d2a8ff; \}/);
   assert.equal(rowOf(22).querySelector('.pill.prio'), null, 'an ended PR without a priority shows none');
   assert.match(css0(), /\.pill\.unranked \{ font-weight: 500; border-style: dashed; \}/, 'P? is muted and dashed');
   const icon = (n) => rowOf(n).querySelector('svg.state');
@@ -1318,6 +1332,7 @@ for (const [name, fn] of tests) {
       assert.equal(fs.readFileSync(path.join(w.record, 'brief.md'), 'utf8'), PRIO.brief, 'the brief is beside it');
       assert.equal(S.statusJson(w.deps).prs[0].brief, PRIO.brief, '/status carries the brief too');
       assert.deepEqual([e.priority, e.priorityWhy], [PRIO.priority, PRIO.priorityWhy], 'the priority is on the entry');
+      assert.deepEqual([e.effort, e.effortWhy], [PRIO.effort, PRIO.effortWhy], 'and its effort');
       assert.deepEqual([S.statusJson(w.deps).prs[0].priority, S.statusJson(w.deps).prs[0].priorityWhy], [PRIO.priority, PRIO.priorityWhy], 'and in /status');
       assert.equal(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8').trim(), AUTO_SETTINGS);
       assert.deepEqual(w.calls.ensureExclude, [['.pr-review*/', '.claude/settings.local.json']]);
@@ -2084,9 +2099,10 @@ for (const [name, fn] of tests) {
     ...(() => {
       // Rank turns: #1 was reviewed before the priority existed. A prepare or a write would throw, and so fail the turn.
       const PROMPT = fs.readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8');
-      const SCALE = PROMPT.match(/^ *- `P[0-3]`.*$/gm).map((l) => l.trim()); // the shipped prompt's scale lines
-      const rank = (o) => 'It blocks the release.\n```json\n' + JSON.stringify({ labels: ['bug', 'nope'], ...o }) + '\n```';
-      const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>", "labels": ["<label>", "..."]}\n```';
+      const SCALE = PROMPT.match(/^ *- `(?:P[0-3]|easy|medium|hard)`.*$/gm).map((l) => l.trim()); // the shipped prompt's scale lines
+      assert.equal(SCALE.length, 7, 'both scales');
+      const rank = (o) => 'It blocks the release.\n```json\n' + JSON.stringify({ labels: ['bug', 'nope'], effort: 'hard', effortWhy: 'a new lock order', ...o }) + '\n```';
+      const PAIR = '```json\n{"priority": "P<0-3>", "priorityWhy": "<one short sentence>", "effort": "<easy|medium|hard>", "effortWhy": "<one short sentence>", "labels": ["<label>", "..."]}\n```';
       const never = (what) => async () => { throw new Error(`a rank turn must not ${what}`); };
       const mk = (replies, over = {}, io = {}) => {
         const w = world({ prs: { [REPO]: [mkPr(1, { association: 'CONTRIBUTOR' })] }, replies,
@@ -2117,6 +2133,8 @@ for (const [name, fn] of tests) {
           assert.deepEqual([during[0].status, during[0].statusDetail], ['running', 'ranking'], 'the tab shows the turn as running, ranking');
           const e = w.pr1();
           assert.deepEqual([e.priority, e.priorityWhy, e.rankFailedAt, e.labels], ['P0', 'it blocks the release', undefined, ['bug']], 'a label the repo lacks is dropped');
+          assert.deepEqual([e.effort, e.effortWhy], ['hard', 'a new lock order'], 'its effort too');
+          assert.deepEqual([S.statusJson(w.deps).prs[0].effort, S.statusJson(w.deps).prs[0].effortWhy], ['hard', 'a new lock order'], 'and /status carries it');
           assert.deepEqual([e.status, e.statusDetail, e.lastRunAt, e.lastReviewedSha], ['reviewed', 'applied from session', T - 10 * min, 'h1'], 'nothing else changes');
           assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].rankSoon], ['pending-review', false]);
           assert.ok(!fs.existsSync(w.record) && !fs.existsSync(w.wt), 'no record, no worktree: nothing is prepared or written');

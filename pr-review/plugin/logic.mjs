@@ -57,11 +57,11 @@ export function pickNext(entries, now, perPrMinMinutes) {
   return ok.reduce((a, b) => ((b.changedAt ?? 0) < (a.changedAt ?? 0) ? b : a)).key;
 }
 
-// A rank turn: a reviewed PR with no priority or no labels (reviewed before either existed) asks its own
+// A rank turn: a reviewed PR with no priority, effort or labels (reviewed before they existed) asks its own
 // session for them. Never one that waits for a review (that review ranks it), nor within an hour of a failed turn.
 // Unranked, or ranked on another scale than `scale` (the current one's id); none given, any priority counts.
 export const needsRank = (e, now, scale) => e.status === 'reviewed' && !e.needsRun && !e.ended && !!e.sessionId
-  && (!PRIORITIES.includes(e.priority) || (!!scale && e.priorityScale !== scale) || (e.labels === undefined && !e.labeled))
+  && (!PRIORITIES.includes(e.priority) || (!!scale && e.priorityScale !== scale) || !EFFORTS.includes(e.effort) || (e.labels === undefined && !e.labeled))
   && !(now - e.rankFailedAt < 60 * MIN);
 
 // The scheduler asks this only when pickNext has no review to run.
@@ -298,6 +298,16 @@ export const PRIORITY_LABELS = {
 export const agentApproved = (e) => e.agentApproved === true && e.agentApprovedSha === e.lastReviewedSha && !e.needsRun
   && !TERMINAL.includes(e.status) && e.myApprovedSha !== e.agentApprovedSha;
 
+// How much focus a review of the PR takes, easiest first: for picking one to fit Liran's mood.
+export const EFFORTS = ['easy', 'medium', 'hard'];
+
+export function effortErrors(d) {
+  const errs = [];
+  if (!EFFORTS.includes(d.effort)) errs.push('the block needs "effort": one of "easy", "medium", "hard"');
+  if (!nonEmpty(d.effortWhy)) errs.push('the block needs "effortWhy": one short sentence on what makes it that hard to review');
+  return errs;
+}
+
 export const labelsErrors = (d) => (Array.isArray(d.labels) && d.labels.every((x) => typeof x === 'string') ? [] : ['"labels" must be an array of label names']);
 
 // The priority pair, in a review block or a rank turn's reply.
@@ -319,6 +329,7 @@ function shapeErrors(d, saved) {
   if (d.body !== undefined && typeof d.body !== 'string') errs.push('"body" must be a string');
   if (!(saved && d.priority === undefined)) errs.push(...priorityErrors(d));
   if (d.labels !== undefined) errs.push(...labelsErrors(d));
+  if (d.effort !== undefined || d.effortWhy !== undefined) errs.push(...effortErrors(d)); // a block without it: the rank turn asks
   if (d.agentApproved !== undefined && typeof d.agentApproved !== 'boolean') errs.push('"agentApproved" must be true or false');
   if (d.brief !== undefined && typeof d.brief !== 'string') errs.push('"brief" must be a string');
   else if (!saved && !nonEmpty(d.brief)) errs.push('the review block needs "brief": your summary for Liran, in the sections the prompt names');

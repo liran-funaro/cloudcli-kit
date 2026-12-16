@@ -383,16 +383,17 @@ the list; their state entry is kept but marked `closed`.
 
 When no review is ready to run, the same queue may give one **rank turn**
 instead (`pickRank`): an entry that is `reviewed`, has no `needsRun`, isn't
-`ended`, has a `sessionId`, has no valid `priority` (it was reviewed before
-the priority existed), and has no `rankFailedAt` in the last hour. The
+`ended`, has a `sessionId`, has no valid `priority`, `effort` or labels (it
+was reviewed before they existed), and has no `rankFailedAt` in the last hour. The
 per-PR interval doesn't apply to it, and it doesn't set `lastRunAt`. The
 turn (`rankOne`) checks that CloudCLI still has the session, then sends it
 one short message through `ask`, in the entry's own mode: the scale, taken
-verbatim from `review-prompt.md`, and a request to end with one `json` block
-`{"priority", "priorityWhy"}`, judged from the review it already did and the
+verbatim from `review-prompt.md`, the effort scale likewise, and a request to
+end with one `json` block `{"priority", "priorityWhy", "effort", "effortWhy",
+"labels"}`, judged from the review it already did and the
 PR as it stands. The reply is checked with `priorityErrors`, the same check
-a review block's pair gets, with one retry. On success only `priority` and
-`priorityWhy` go on the entry: no prepare, no write, no skill check, nothing
+a review block's pair gets, and `effortErrors`, with one retry. On success
+only the priority, the effort and the labels go on the entry: no prepare, no write, no skill check, nothing
 to GitHub. A 409 leaves it for the next poll; any other failure (a missing
 session, a 404, a second bad reply) sets `rankFailedAt`. The stored status is
 never changed: `/status` shows the entry as `running` with the detail
@@ -522,6 +523,7 @@ a new session in a new worktree, and import never runs again for that repo.
    `json` block describing the **whole desired draft**:
    ```json
    {"priority": "P1", "priorityWhy": "...",
+    "effort": "medium", "effortWhy": "...",
     "brief": "...",
     "body": "...",
     "comments": [
@@ -606,6 +608,12 @@ a new session in a new worktree, and import never runs again for that repo.
      given earlier (a saved `answer.json`, or one Apply from session finds)
      may lack both; one it has must be valid. When the write lands, `write`
      puts the pair on the entry; a block without one keeps the entry's last.
+   - `effort` is how much focus Liran needs to review the PR himself: `easy`,
+     `medium` or `hard` (`EFFORTS`), from how hard the change is to
+     understand and verify, not its size alone; `effortWhy` is one short
+     sentence on why. Optional in a review block, but one it has must be
+     valid (`effortErrors`); `write` puts it on the entry, and an entry
+     without a valid `effort` gets a rank turn, which requires it.
 
    If the block doesn't parse or validate: write nothing, leave the draft as
    it is, and mark `failed: bad output`. Validation means ids must exist in
@@ -869,6 +877,9 @@ order, newest end first. Each row shows:
   An open PR with no priority shows a muted, dashed `P?`, titled "Not ranked
   yet: the agent ranks it shortly" when `rankSoon`, else "… on its next
   review"; an ended one without a priority shows none;
+- after it, on an open PR with a valid `effort`, an outlined effort pill
+  (`easy` in `#3fb950`, `medium` plain, `hard` in `#d2a8ff`), titled and
+  labelled "Review effort: <effort>. <effortWhy>"; none until it is judged;
 - the PR number and title, linked to the PR;
 - the author, a "draft" marker for draft PRs, and the mode (`auto`, or
   `read-only` for outside contributors);

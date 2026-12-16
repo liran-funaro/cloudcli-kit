@@ -87,6 +87,9 @@ const CSS = `
   .pill.p0 { background: #da3633; }
   .pill.p1 { background: #bd561d; }
   .pill.p2 { color: #d29922; }
+  .pill.effort { cursor: help; }
+  .pill.effort.easy { color: #3fb950; } /* Primer success, 5.9:1 on #2a2a2a */
+  .pill.effort.hard { color: #d2a8ff; } /* Primer done, 8:1 on #2a2a2a */
   .pill.conflict { color: #ff7b72; } /* 5.7:1 on #2a2a2a */
   .pill.agentok { color: #3fb950; border-color: #238636; } /* Primer success, 5.9:1 on #2a2a2a */
   .act { font: inherit; font-size: 13px; padding: 0 6px; border-radius: 6px; border: 1px solid transparent; background: none;
@@ -140,6 +143,7 @@ const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 
 const rank = (p) => (p.draft ? 4 : p.approved ? 3 : p.status === 'published-review' ? 2 : p.status === 'pending-review' ? 1 : 0);
 // Inside a group: P0 first, a PR with no priority yet last.
 const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+const EFFORTS = ['easy', 'medium', 'hard'];
 const prio = (p) => (PRIORITIES.includes(p.priority) ? PRIORITIES.indexOf(p.priority) : PRIORITIES.length);
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -273,6 +277,11 @@ function build(root, host) {
     if (ranked || !ended(p)) {
       const text = ranked ? p.priority : 'P?';
       line.append(el('span', { class: `pill prio ${ranked ? p.priority.toLowerCase() : 'unranked'}`, text, title: why, 'aria-label': why ? `${text}: ${why}` : text }));
+    }
+    // How much focus the review takes, its reason as tooltip; none until the agent judges it.
+    if (EFFORTS.includes(p.effort) && !ended(p)) {
+      const label = `Review effort: ${p.effort}${p.effortWhy ? `. ${p.effortWhy}` : ''}`;
+      line.append(el('span', { class: `pill effort ${p.effort}`, text: p.effort, title: label, 'aria-label': label }));
     }
     if (p.approved) line.append(el('span', { class: 'pill approved', text: 'Approved' }));
     if (p.agentApproved) line.append(el('span', { class: 'pill agentok', text: 'agent-approved', title: 'The agent would approve it as it stands. Review it yourself before you approve: the plugin never approves.' }));

@@ -900,6 +900,15 @@ ranked yet shows a dashed `P?`, whose tooltip says whether the agent ranks it sh
 review, and goes last in its group. Ties go newest PR first, as GitHub lists them. A merged or
 closed PR keeps its last priority, but that section stays ordered by when it ended.
 
+Next to the priority, an effort pill says how much focus a review of the PR takes, so you can pick
+one to fit your energy: `easy` (green: docs, config, a mechanical change, or a small contained fix),
+`medium` (ordinary focus: logic across a few files, or one new idea) or `hard` (purple: concurrency,
+security, a protocol or storage format, subtle invariants, or a design to judge). The agent judges
+it from how hard the change is to understand and verify, not its size alone, and its one-sentence
+reason is the tooltip. A review block without it is still valid; the rank turn asks for it, as it
+does for a missing priority, so a PR reviewed before the effort existed gets one. It doesn't change
+the order. An open PR with no effort yet shows no pill.
+
 A PR reviewed before the priority existed would wait for new commits or discussion to get one, so
 the plugin asks for it in a **rank turn**: one short message to the PR's existing session, which
 gives the scale from the review prompt and asks for just the `priority` and `priorityWhy` pair,
