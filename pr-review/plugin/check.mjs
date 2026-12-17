@@ -1005,6 +1005,45 @@ for (const [name, fn] of tests) {
     assert.deepEqual(await io.fileStates(edited.path, []), {});
     assert.deepEqual(await io.fileStates(edited.path, ['x/.mcp.json'], hooked), { 'x/.mcp.json': st['x/.mcp.json'] }, 'at another commit');
     assert.throws(() => { fs.writeFileSync(path.join(tmp, 'bad.json'), '{'); io.readJson(path.join(tmp, 'bad.json'), null); });
+    // The review skills: a ref's copy replaces the PR's, and goes back as the commit has it.
+    {
+      const sk = path.join(tmp, 'sk');
+      await io.run('git', ['init', '-q', sk]);
+      const sg = (...a) => io.run('git', ['-C', sk, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a]);
+      const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(sk, f)), { recursive: true }); fs.writeFileSync(path.join(sk, f), t); };
+      put('.claude/skills/pr-review/SKILL.md', 'old');
+      put('.claude/skills/pr-review/gone.md', 'only in the PR');
+      put('.claude/skills/tests/SKILL.md', 'tests');
+      put('src.go', 'code');
+      await sg('add', '-A');
+      await sg('commit', '-qm', 'pr');
+      const prSha = (await sg('rev-parse', 'HEAD')).trim();
+      await sg('rm', '-rq', '.claude/skills/pr-review/gone.md', '.claude/skills/tests');
+      put('.claude/skills/pr-review/SKILL.md', 'new');
+      put('.claude/skills/pr-review/references/m.md', 'more');
+      put('.claude/skills/development/SKILL.md', 'dev');
+      await sg('add', '-A');
+      await sg('commit', '-qm', 'skills');
+      await sg('update-ref', 'refs/pr-review/skills', 'HEAD');
+      const want = (await sg('rev-parse', 'HEAD:.claude/skills/pr-review')).trim();
+      const wt = await io.ensureWorktree(sk, 1, prSha);
+      const read = (f) => fs.readFileSync(path.join(wt.path, f), 'utf8');
+      const got = await io.overlaySkills(wt.path, 'refs/pr-review/skills', ['pr-review', 'development', 'tests']);
+      assert.deepEqual(got.map((x) => x.dir), ['.claude/skills/development', '.claude/skills/pr-review'], 'tests is not at the ref: the PR\'s stays');
+      assert.equal(got.find((x) => x.dir === '.claude/skills/pr-review').tree, want, 'with its tree id');
+      assert.deepEqual([read('.claude/skills/pr-review/SKILL.md'), read('.claude/skills/pr-review/references/m.md'), read('.claude/skills/development/SKILL.md'), read('.claude/skills/tests/SKILL.md')],
+        ['new', 'more', 'dev', 'tests']);
+      assert.ok(!fs.existsSync(path.join(wt.path, '.claude/skills/pr-review/gone.md')), 'the directory is the ref\'s, whole');
+      assert.notEqual((await io.run('git', ['-C', wt.path, 'status', '--porcelain'])).trim(), '', 'git status shows it');
+      await io.restoreSkills(wt.path, got.map((x) => x.dir));
+      assert.equal((await io.run('git', ['-C', wt.path, 'status', '--porcelain', '--untracked-files=all'])).trim(), '', 'put back: clean, nothing left over');
+      assert.deepEqual([read('.claude/skills/pr-review/SKILL.md'), read('.claude/skills/pr-review/gone.md'), fs.existsSync(path.join(wt.path, '.claude/skills/development'))], ['old', 'only in the PR', false]);
+      assert.deepEqual((await io.ensureWorktree(sk, 1, prSha)).dirty, false, 'so the next run can move it');
+      await io.restoreSkills(wt.path, []);
+      fs.rmSync(path.join(wt.path, '.claude'), { recursive: true });
+      fs.symlinkSync(tmp, path.join(wt.path, '.claude'));
+      await assert.rejects(io.overlaySkills(wt.path, 'refs/pr-review/skills', ['pr-review']), /\.claude is a symlink/, 'never through a symlink');
+    }
     // Put away: only the plugin's own worktree goes, and only without uncommitted work.
     const r = await io.ensureWorktree(c, 11, sha);
     for (const ref of ['refs/pr-review/11', 'refs/pr-review/11-base', 'refs/pr-review/12']) await g('update-ref', ref, sha);
@@ -1072,6 +1111,8 @@ for (const [name, fn] of tests) {
       ensureExclude: async (c, lines) => log('ensureExclude', lines),
       mergeBase: async () => 'b',
       fileStates: async (wt, paths) => Object.fromEntries(paths.map((p) => [p, `100644 ${p}`])),
+      overlaySkills: async (wt, rev, names) => { log('overlaySkills', [rev, names]); return []; },
+      restoreSkills: async (wt, dirs) => { log('restoreSkills', dirs); },
       diff: async (c, from, to) => { log('diff', [from, to]); return `diff ${from}..${to}\n`; },
       reachable: async () => true,
       latestSubmittedReviewSha: async () => null,
@@ -1889,6 +1930,70 @@ for (const [name, fn] of tests) {
       assert.ok(!fs.existsSync(path.join(solo.ctx, 'own.patch')), 'rebased: no own.patch left from before');
       assert.doesNotMatch(fs.readFileSync(path.join(solo.ctx, 'pr.md'), 'utf8'), /builds on/);
       assert.equal(solo.pr1().dependsOn, undefined);
+    }],
+    ['run: the review skills are the base branch\'s, or an open PR\'s Liran named, and go back after the run', async () => {
+      const skills = [{ dir: '.claude/skills/pr-review', tree: 't1' }];
+      const mk = (over = {}, prs = [mkPr(1)], cfg = {}) => {
+        const w = world({ prs: { [REPO]: prs }, ...over, io: { overlaySkills: async (wt, rev, names) => { (w.calls.overlaySkills ??= []).push([rev, names, w.deps.state.prs[K].skillsDirs]); return skills; },
+          restoreSkills: async (wt, dirs) => { (w.calls.restoreSkills ??= []).push(dirs); }, ...over.io } });
+        Object.assign(w.deps.config, cfg);
+        return w;
+      };
+      let onDisk;
+      const w = mk({ io: { diff: async (c, a, b) => { onDisk ??= w.state().prs[K].skillsDirs; return `diff ${a}..${b}\n`; } } });
+      await S.runOne(K, w.deps);
+      assert.deepEqual(w.calls.overlaySkills, [['refs/pr-review/1-base', ['pr-review', 'development', 'tests'], undefined]], 'the base branch\'s, the repo skills only');
+      assert.deepEqual(onDisk, ['.claude/skills/pr-review'], 'saved as soon as they are in place, so a crash can put them back');
+      assert.deepEqual([w.calls.restoreSkills, w.pr1().skillsDirs, w.pr1().skillsTree, w.pr1().status], [[['.claude/skills/pr-review']], undefined, '.claude/skills/pr-review t1', 'reviewed'], 'put back after the run');
+      assert.match(fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8'), /The review skills in \.claude\/skills\/pr-review are the versions on main, put in place by the plugin for this run, not the PR's/);
+      const named = mk({}, [mkPr(1), mkPr(997)], { skillsFrom: { [REPO]: 997 } });
+      await S.runOne(K, named.deps);
+      assert.equal(named.calls.overlaySkills[0][0], 'h997', 'an open PR\'s head');
+      assert.match(fs.readFileSync(path.join(named.ctx, 'pr.md'), 'utf8'), /are the versions in #997, not merged yet/);
+      const merged = mk({}, [mkPr(1)], { skillsFrom: { [REPO]: 997 } });
+      await S.runOne(K, merged.deps);
+      assert.equal(merged.calls.overlaySkills[0][0], 'refs/pr-review/1-base', 'once it is no longer open, the base branch has them');
+      const failed = mk({ replies: [{ status: 500, error: 'boom' }] });
+      await S.runOne(K, failed.deps);
+      assert.deepEqual([failed.pr1().status, failed.calls.restoreSkills], ['failed', [['.claude/skills/pr-review']]], 'a failed run puts them back too');
+      const crashed = mk({ entries: entry({ worktree: '/x/wt', skillsDirs: ['.claude/skills/pr-review'] }) });
+      crashed.io.ensureWorktree = async (c, num) => { (crashed.calls.order ??= []).push('ensureWorktree'); const p = `${c}.pr-review.${num}`; fs.mkdirSync(p, { recursive: true }); return { path: p, moved: true, dirty: false }; };
+      const restore = crashed.io.restoreSkills;
+      crashed.io.restoreSkills = async (wt, dirs) => { (crashed.calls.order ??= []).push(`restore ${wt}`); return restore(wt, dirs); };
+      await S.runOne(K, crashed.deps);
+      assert.deepEqual(crashed.calls.order.slice(0, 2), ['restore /x/wt', 'ensureWorktree'], 'a crash\'s leftovers go back before the worktree is checked');
+      // Rule 2: a change to a replaced skill never loads; one to any other Claude file still holds the PR.
+      const own = mk({ io: { changedFiles: async () => ['.claude/skills/pr-review/SKILL.md', '.claude/skills/development/x.md'] } });
+      await S.runOne(K, own.deps);
+      assert.equal(own.pr1().status, 'reviewed', 'the PR\'s own copy of a replaced skill needs no OK');
+      const other = mk({ io: { changedFiles: async () => ['.claude/skills/pr-review/SKILL.md', '.claude/skills/pr-reviewer/SKILL.md'] } });
+      await S.runOne(K, other.deps);
+      assert.deepEqual([other.pr1().status, other.pr1().statusDetail, other.calls.overlaySkills], ['skipped', 'PR changes Claude settings: .claude/skills/pr-reviewer/SKILL.md', undefined], 'nothing is replaced in a skipped PR');
+    }],
+    ['run: a review with other skills than the last one says so, and reviews the whole PR again', async () => {
+      const mk = (skillsTree) => {
+        const w = world({ entries: entry({ lastReviewedSha: 'h1', lastEventAt: 0, sessionId: 's1', briefed: true, promptId: PROMPT_ID, needsRun: true, manual: true, skillsTree }),
+          io: { overlaySkills: async () => [{ dir: '.claude/skills/pr-review', tree: 't2' }] } });
+        return w;
+      };
+      const w = mk('.claude/skills/pr-review t1');
+      await S.runOne(K, w.deps);
+      assert.match(w.calls.runAgent[0].message, /^PR O\/r#1 changed: Liran asked for a fresh review and the review skills changed: invoke them again, and review the whole PR against them, not only what changed since your last review\. /);
+      assert.equal(w.pr1().skillsTree, '.claude/skills/pr-review t2');
+      const same = mk('.claude/skills/pr-review t2');
+      await S.runOne(K, same.deps);
+      assert.match(same.calls.runAgent[0].message, /^PR O\/r#1 changed: Liran asked for a fresh review\. /, 'the same skills: no such reason');
+      const before = mk(undefined);
+      await S.runOne(K, before.deps);
+      assert.match(before.calls.runAgent[0].message, /the review skills changed/, 'reviewed before the plugin chose the skills: they changed');
+    }],
+    ['config: skillsFrom is "base" or a PR number', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-cfg-'));
+      tmps.push(dir);
+      const file = path.join(dir, 'c.json');
+      const probs = (skillsFrom) => { fs.writeFileSync(file, JSON.stringify({ apiKey: 'k', repos: { 'O/r': dir }, skillsFrom })); return S.loadConfig(realIo, file).problems; };
+      assert.deepEqual([probs({ 'O/r': 'base' }), probs({ 'O/r': 997 }), probs(undefined)], [[], [], []]);
+      for (const bad of ['997', 0, 'main', 1.5]) assert.deepEqual(probs({ 'O/r': bad }), [`skillsFrom for O/r must be "base" or a PR number, not ${JSON.stringify(bad)}`], String(bad));
     }],
     ['run: dirty worktree is left alone', async () => {
       const w = world({ io: { ensureWorktree: async (c, num) => { const p = `${c}.pr-review.${num}`; fs.mkdirSync(p, { recursive: true }); return { path: p, moved: false, dirty: true }; } } });

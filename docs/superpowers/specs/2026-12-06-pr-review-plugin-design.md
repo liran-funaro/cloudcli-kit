@@ -200,8 +200,22 @@ shell-style env files whose values join the secret scan (Safety rule 4). `requir
 invoked (step 3); an empty list turns the check off. `skipLabels` (default
 `["go"]`) are repo labels left out of `labels.md` and the rank turn's list,
 and dropped from the agent's pick when the PR is labelled. `autoPublish` false holds
-every review for **Publish** (a read-only one is always held). If the file or the key
-is missing, the tab says how to fix it and nothing runs.
+every review for **Publish** (a read-only one is always held). `skillsFrom`
+(default `{}`) says per repo where the review skills come from: `"base"` (the
+default) or an open PR's number; anything else is a config problem. `prepare`
+reads that copy (`refs/pr-review/<n>-base`, or `fetchHead` of that PR while it
+is open) and, after rule 2, `io.overlaySkills` puts each repo skill of
+`requiredSkills` that it has in place of the PR's, in the index too. It refuses
+a `.claude` or `.claude/skills` that is a symlink. The entry keeps
+`skillsDirs` (saved at once) and `skillsTree` (the directories' tree ids);
+`putSkillsBack` (`io.restoreSkills`: reset, checkout from HEAD, clean, on
+those directories only) runs when the run ends, and before `ensureWorktree`
+for a run a crash cut off. Rule 2 ignores the PR's changes inside the
+replaced directories, since they never load. A run whose `skillsTree` differs
+from the last review's adds the reason `skills`, which asks the agent to
+review the whole PR again with them, and keeps a saved answer from being
+reused. If the file or the key is missing, the tab says how to fix it and
+nothing runs.
 
 ### On disk
 

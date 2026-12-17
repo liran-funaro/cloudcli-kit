@@ -181,6 +181,7 @@ if [[ $PR_REVIEW == 1 ]]; then
   "requiredSkills": ["pr-review", "development", "tests", "ponytail:ponytail-review"],
   "autoPublish": true,
   "skipLabels": ["go"],
+  "skillsFrom": {},
   "repos": {
     "Chaguar/committer": "$HOME/workspace/chaguar-committer",
     "Chaguar/common": "$HOME/workspace/chaguar-common"

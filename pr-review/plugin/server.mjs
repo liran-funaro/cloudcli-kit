@@ -22,6 +22,7 @@ const DEFAULTS = {
   trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], promptFile: null,
   secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, requiredSkills: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'],
   autoPublish: true, skipLabels: ['go'], // `go` ("Pull requests that update go code") fits every PR of a Go repo
+  skillsFrom: {}, // per repo: where the review skills come from, 'base' (the default) or an open PR's number
 };
 const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
@@ -54,6 +55,7 @@ const SKILLS = 'You did not invoke these skills: {{SKILLS}}. Invoke them now wit
 const REASONS = {
   new: 'new PR', commits: 'new commits', discussion: 'new discussion', draft: 'Liran edited the pending draft during your run',
   manual: 'Liran asked for a fresh review',
+  skills: 'the review skills changed: invoke them again, and review the whole PR against them, not only what changed since your last review',
 };
 
 const tilde = (p) => (typeof p === 'string' && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
@@ -103,6 +105,9 @@ export function loadConfig(io, file) {
   if (!config.apiKey) problems.push(`apiKey is empty: create an API key in Settings > API & Tokens and put it in ${file}`);
   if (!Object.keys(config.repos).length) problems.push(`no repos are configured in ${file}`);
   for (const [repo, clone] of Object.entries(config.repos)) if (!fs.existsSync(clone)) problems.push(`the clone for ${repo} does not exist: ${clone}`);
+  for (const [repo, from] of Object.entries(config.skillsFrom ?? {})) {
+    if (from !== 'base' && !(Number.isInteger(from) && from > 0)) problems.push(`skillsFrom for ${repo} must be "base" or a PR number, not ${JSON.stringify(from)}`);
+  }
   return { config, problems };
 }
 
@@ -307,6 +312,7 @@ export async function runOne(key, deps) {
     if (!(err instanceof Outcome)) console.error(`pr-review: ${key}:`, err);
     Object.assign(e, err instanceof Outcome ? err.fields : { status: 'failed', statusDetail: err.message });
   }
+  await putSkillsBack(e, deps);
   if (run.ran) e.lastRunAt = deps.now(); // the hourly limit counts agent runs only
   e.updatedAt = deps.now();
   save(deps);
@@ -335,6 +341,7 @@ async function review(e, cfg, deps, run) {
     // The real reasons: what changed since the agent last answered.
     const changed = L.needsRun({ lastReviewedSha: e.answeredSha ?? e.lastReviewedSha, lastEventAt: e.answeredEventAt ?? e.lastEventAt },
       { headSha: c.head }, c.events, opts).reasons;
+    if (e.lastReviewedSha && c.skillsTree && c.skillsTree !== e.skillsTree) changed.push('skills'); // reviewed with other skills
     const reasons = [...(run.manual ? ['manual'] : []), ...(draftChanged ? ['draft'] : []),
       ...(e.secretHit ? [`the last answer contained a secret (value of ${e.secretHit})`] : []), ...changed];
     const saved = io.readJson(files.answer, null);
@@ -401,7 +408,7 @@ async function review(e, cfg, deps, run) {
     const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
-      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], ...pub, // `published` stands when nothing was left to publish
+      lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], skillsTree: c.skillsTree, ...pub, // `published` stands when nothing was left to publish
     };
   }
 }
@@ -470,12 +477,20 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // Reopened, but what was put away is not all back yet (its session may still be in the clone).
   if (e.ended) stop({ status: 'waiting', statusDetail: 'reopened: its sessions are not back in place yet; retried on a later poll' });
   const head = await io.fetchHead(clone, e.repo, n, pr.baseRef);
+  await putSkillsBack(e, deps); // left over from a run a crash cut off: before the worktree is checked for changes
   const wt = await io.ensureWorktree(clone, n, head);
   const events = await io.listEvents(e.repo, n);
   const lastEventAt = Math.max(e.lastEventAt ?? 0, ...events.map((x) => x.at));
   // Rule 2 on the commit actually checked out (a dirty worktree stays behind the head), before
   // anything is written into it: our own write of a tracked file would make it dirty and pin it there.
-  const hits = L.touchesClaudeConfig(await io.changedFiles(wt.path, `refs/pr-review/${n}-base`));
+  // The review skills: the base branch's, or an open PR's that Liran named (`skillsFrom`), in place of the
+  // PR's own. The PR's changes to them never load, so they need no OK under rule 2.
+  const from = cfg.skillsFrom?.[e.repo];
+  const skillsPr = Number.isInteger(from) && from !== n && open.some((p) => p.number === from) ? from : null;
+  const skillsRev = skillsPr ? await io.fetchHead(clone, e.repo, skillsPr) : `refs/pr-review/${n}-base`;
+  const skillNames = cfg.requiredSkills.filter((s) => !s.includes(':'));
+  const replaced = (p) => skillNames.some((s) => p === `.claude/skills/${s}` || p.startsWith(`.claude/skills/${s}/`));
+  const hits = L.touchesClaudeConfig(await io.changedFiles(wt.path, `refs/pr-review/${n}-base`)).filter((p) => !replaced(p));
   // Liran's "Review anyway" allows those files as they were: a later push that leaves them as he allowed
   // them runs as any PR does, and one that changes any of them is skipped again. The states are of the
   // commit checked out, read from git, so a worktree pinned behind by uncommitted changes never counts.
@@ -503,6 +518,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
   }
   const mode = L.chooseMode(pr.association, cfg.trustedAssociations);
   writeIfDifferent(path.join(wt.path, '.claude', 'settings.local.json'), settingsLocal(mode));
+  const skills = await io.overlaySkills(wt.path, skillsRev, skillNames);
+  e.skillsDirs = skills.map((s) => s.dir);
+  save(deps); // so a crash leaves a record of what to put back
+  const skillsTree = skills.length ? skills.map((s) => `${s.dir} ${s.tree}`).join(', ') : undefined;
   Object.assign(e, { worktree: wt.path, mode, title: pr.title, draft: pr.draft });
   if (e.importable && !e.sessionFolder) await importSession(e, clone, deps);
   e.sessionFolder ??= wt.path;
@@ -519,6 +538,9 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const ctx = contextDir(e);
   fs.mkdirSync(ctx, { recursive: true });
   const notes = [];
+  if (skills.length) {
+    notes.push(`The review skills in ${skills.map((s) => s.dir).join(', ')} are the versions ${skillsPr ? `in #${skillsPr}, not merged yet` : `on ${pr.baseRef}`}, put in place by the plugin for this run, not the PR's: \`git status\` shows them as changed. They are not part of the PR: review diff.patch.`);
+  }
   if (wt.dirty) {
     notes.push(`The worktree ${wt.path} is behind the PR head ${head}: it has uncommitted changes to tracked files, so the plugin left it alone. diff.patch is the PR head's diff; read the head's version of a file with \`git -C ${wt.path} show ${head}:<path>\`.`);
   }
@@ -560,7 +582,18 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // The labels the agent may pick, the priority ones aside (the plugin adds those from `priority`).
   const labels = choosable(await io.repoLabels(e.repo), deps);
   fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
-  return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name) };
+  return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree };
+}
+
+// The PR's own skills back in its worktree, as its commit has them: between runs the worktree is clean.
+async function putSkillsBack(e, deps) {
+  if (!e.skillsDirs?.length || !e.worktree) return;
+  try {
+    await deps.io.restoreSkills(e.worktree, e.skillsDirs);
+    delete e.skillsDirs;
+  } catch (err) {
+    console.error(`pr-review: ${e.key}: putting the PR's skills back failed: ${err.message}`);
+  }
 }
 
 const excluded = new Set(); // clones whose .git/info/exclude this process has already checked

@@ -1020,6 +1020,18 @@ seeds it once and never overwrites it:
 | `requiredSkills` | `pr-review`, `development`, `tests`, `ponytail:ponytail-review`: the skills a run checks the agent invoked; `[]` turns the check off |
 | `autoPublish` | `true`: publish a trusted run's review when it ends; `false` holds every review for **Publish**. A read-only review is always held |
 | `skipLabels` | `["go"]`: repo labels the agent never picks and the plugin never adds (`go`, Dependabot's "Pull requests that update go code", fits every PR of a Go repo) |
+| `skillsFrom` | `{}`: per repo, where the review skills come from: `"base"` (the default, the base branch as it is now) or an open PR's number, such as a PR that updates them (`{"Chaguar/committer": 997}`). Once that PR is no longer open, the base branch is used |
+
+The review skills are the repo's own `requiredSkills` (`pr-review`, `development`, `tests`), and a
+run uses the copy you choose, not the PR's. A PR branched before the skills changed would otherwise
+be reviewed with its own old copy, even after the update merged. For each run the plugin puts that
+copy in place of the PR's in its worktree (`git checkout <ref> -- .claude/skills/<name>`), and
+puts the PR's own back when the run ends, so the worktree is clean between runs. `pr.md` tells the
+agent that `git status` shows them as changed and that they aren't part of the PR. A skill the
+chosen copy lacks stays as the PR has it. Since the PR's copy of these skills never loads, a PR
+that changes only them is not held for **Review anyway**. When a run's skills differ from those of
+the PR's last review, the run's message says so and asks for the whole PR to be reviewed again with
+them. **Review now** on a PR re-runs it that way.
 
 The PR is untrusted input, so:
 
