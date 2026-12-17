@@ -991,6 +991,19 @@ for (const [name, fn] of tests) {
     assert.deepEqual((await io.changedFiles(p.path, head)).sort(), ['.claude', 'x/.mcp.json']);
     assert.deepEqual(L.touchesClaudeConfig(await io.changedFiles(p.path, head)).sort(), ['.claude', 'x/.mcp.json']);
     assert.deepEqual(await io.changedFiles(w.path, head), []); // worktree 7 is still at the first commit
+    // A file's state is its mode and blob: the same content at another commit is the same state.
+    const st = await io.fileStates(p.path, ['.claude', 'x/.mcp.json', 'gone*']);
+    assert.deepEqual([st['.claude'].split(' ')[0], st['x/.mcp.json'].split(' ')[0], st['gone*']], ['120000', '100644', 'deleted'], 'a symlink has its own mode; a missing path is deleted');
+    fs.writeFileSync(path.join(c, 'f'), '3');
+    await g('commit', '-qam', 'unrelated');
+    const later = await io.ensureWorktree(c, 13, (await g('rev-parse', 'HEAD')).trim());
+    assert.deepEqual(await io.fileStates(later.path, ['.claude', 'x/.mcp.json']), { '.claude': st['.claude'], 'x/.mcp.json': st['x/.mcp.json'] }, 'unchanged by a later commit');
+    fs.writeFileSync(path.join(c, 'x', '.mcp.json'), '{"mcpServers":{}}');
+    await g('commit', '-qam', 'mcp');
+    const edited = await io.ensureWorktree(c, 14, (await g('rev-parse', 'HEAD')).trim());
+    assert.notEqual((await io.fileStates(edited.path, ['x/.mcp.json']))['x/.mcp.json'], st['x/.mcp.json'], 'an edit is a new state');
+    assert.deepEqual(await io.fileStates(edited.path, []), {});
+    assert.deepEqual(await io.fileStates(edited.path, ['x/.mcp.json'], hooked), { 'x/.mcp.json': st['x/.mcp.json'] }, 'at another commit');
     assert.throws(() => { fs.writeFileSync(path.join(tmp, 'bad.json'), '{'); io.readJson(path.join(tmp, 'bad.json'), null); });
     // Put away: only the plugin's own worktree goes, and only without uncommitted work.
     const r = await io.ensureWorktree(c, 11, sha);
@@ -1058,6 +1071,7 @@ for (const [name, fn] of tests) {
       ensureWorktree: async (c, num) => { const p = `${c}.pr-review.${num}`; fs.mkdirSync(p, { recursive: true }); return { path: p, moved: true, dirty: false }; },
       ensureExclude: async (c, lines) => log('ensureExclude', lines),
       mergeBase: async () => 'b',
+      fileStates: async (wt, paths) => Object.fromEntries(paths.map((p) => [p, `100644 ${p}`])),
       diff: async (c, from, to) => { log('diff', [from, to]); return `diff ${from}..${to}\n`; },
       reachable: async () => true,
       latestSubmittedReviewSha: async () => null,
@@ -1402,32 +1416,64 @@ for (const [name, fn] of tests) {
       assert.deepEqual(w.calls.changedFiles, [w.wt, 'refs/pr-review/1-base']);
       assert.ok(!fs.existsSync(path.join(w.wt, '.claude', 'settings.local.json')), 'nothing written into a skipped worktree');
     }],
-    ['run: Review anyway allows a skipped PR\'s Claude changes at that commit only', async () => {
-      let head = 'h1', dirty = false;
-      const w = world({ replies: [block({ body: 'x', comments: [] })], io: {
+    ['run: Review anyway allows a skipped PR\'s Claude files as they are, at that commit and any later one that keeps them', async () => {
+      let head = 'h1', dirty = false, files = ['.claude/skills/pr-review/SKILL.md'];
+      const blob = { '.claude/skills/pr-review/SKILL.md': 'v1', '.mcp.json': 'm1' };
+      const w = world({ replies: ['x', 'y', 'z', 'w', 'v', 'u', 't', 's'].map((body) => block({ body, comments: [] })), io: {
         fetchHead: async () => head,
         ensureWorktree: async (c, num) => { const p = `${c}.pr-review.${num}`; fs.mkdirSync(p, { recursive: true }); return { path: p, moved: true, dirty }; },
-        changedFiles: async () => ['.claude/skills/pr-review/SKILL.md'] } });
+        changedFiles: async () => files,
+        fileStates: async (wt, paths) => Object.fromEntries(paths.map((p) => [p, `100644 ${blob[p]}`])) } });
       w.deps.config.requiredSkills = [];
+      const again = async () => { Object.assign(w.deps.state.prs[K], { needsRun: true, manual: true }); await S.runOne(K, w.deps); };
       await S.runOne(K, w.deps);
-      assert.equal(w.pr1().status, 'skipped');
+      assert.deepEqual([w.pr1().status, w.pr1().claudeHeld], ['skipped', { '.claude/skills/pr-review/SKILL.md': '100644 v1' }], 'the skip records the files as they are');
       assert.match((await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: 'yes' })).error, /is skipped/, 'only a literal true allows');
-      assert.equal(w.pr1().claudeAllowedSha, undefined);
+      assert.equal(w.pr1().claudeAllowed, undefined);
       assert.equal((await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: true })).error, undefined);
-      assert.equal(w.pr1().claudeAllowedSha, 'h1', 'the commit it was skipped at');
+      assert.deepEqual(w.pr1().claudeAllowed, { '.claude/skills/pr-review/SKILL.md': '100644 v1' }, 'allowed as they were when skipped');
       await S.settled();
       assert.equal(w.pr1().status, 'reviewed', `reviewed with its Claude files: ${w.pr1().statusDetail}`);
-      assert.match(w.pr1().statusDetail, /Claude settings changes were allowed by Liran at h1/);
+      assert.match(w.pr1().statusDetail, /Claude settings files are as Liran allowed them: \.claude\/skills\/pr-review\/SKILL\.md/);
       assert.match((await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: true })).error, /not skipped/, 'Review anyway is for a skipped PR');
-      head = 'h2'; // a new push
-      Object.assign(w.pr1(), { needsRun: true, manual: true });
-      await S.runOne(K, w.deps);
-      assert.equal(w.pr1().status, 'skipped', 'a new commit is skipped again');
-      head = 'h1'; dirty = true; // allowed, but the worktree may be pinned behind by uncommitted changes
-      Object.assign(w.pr1(), { needsRun: true, manual: true, claudeAllowedSha: 'h1' });
-      await S.runOne(K, w.deps);
-      assert.equal(w.pr1().status, 'skipped', 'a dirty worktree does not count');
-      assert.equal(w.calls.runAgent.length, 1, 'the agent ran once, at the allowed commit');
+      head = 'h2'; // a new push that leaves the file alone
+      await again();
+      assert.equal(w.pr1().status, 'reviewed', 'runs as any PR does');
+      head = 'h3'; blob['.claude/skills/pr-review/SKILL.md'] = 'v2'; files = ['.claude/skills/pr-review/SKILL.md', '.mcp.json'];
+      await again();
+      assert.deepEqual([w.pr1().status, w.pr1().statusDetail], ['skipped', 'PR changes Claude settings: .claude/skills/pr-review/SKILL.md, .mcp.json'], 'an edited or a new file is skipped again, and named');
+      await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: true });
+      await S.settled();
+      assert.equal(w.pr1().status, 'reviewed');
+      head = 'h4'; blob['.claude/skills/pr-review/SKILL.md'] = 'v1';
+      await again();
+      assert.deepEqual([w.pr1().status, w.pr1().statusDetail], ['skipped', 'PR changes Claude settings: .claude/skills/pr-review/SKILL.md'], 'only the changed one is named');
+      blob['.claude/skills/pr-review/SKILL.md'] = 'v2'; dirty = true; // as allowed, but the worktree may be pinned behind by uncommitted changes
+      await again();
+      assert.deepEqual([w.pr1().status, w.pr1().statusDetail], ['skipped', 'PR changes Claude settings: .claude/skills/pr-review/SKILL.md, .mcp.json'], 'a dirty worktree does not count, and names them all');
+      assert.equal(w.calls.runAgent.length, 3, 'the agent ran at h1, h2 and h3');
+      // The older OK, of one commit, from before the states were kept: that commit runs once, and its states are kept.
+      dirty = false; head = 'h5';
+      Object.assign(w.deps.state.prs[K], { claudeAllowed: undefined, claudeHeld: undefined, claudeAllowedSha: 'h5' });
+      await again();
+      assert.deepEqual([w.pr1().status, w.pr1().claudeAllowedSha, w.pr1().claudeAllowed],
+        ['reviewed', undefined, { '.claude/skills/pr-review/SKILL.md': '100644 v2', '.mcp.json': '100644 m1' }]);
+      Object.assign(w.deps.state.prs[K], { status: 'skipped', claudeHeld: undefined, claudeAllowed: undefined });
+      await S.handle(w.deps, 'POST', '/run', { key: K, allowClaude: true });
+      await S.settled();
+      assert.deepEqual([w.pr1().status, w.pr1().statusDetail.split(':')[0]], ['reviewed', 'its Claude settings files are as Liran allowed them'], 'a skip with no states recorded allows its commit');
+      // Allowed at h5 the old way, then a push that keeps the files: their states at h5 are what he allowed.
+      const at = {};
+      w.io.fileStates = async (wt, paths, rev = 'HEAD') => { at[rev] = true; return Object.fromEntries(paths.map((p) => [p, `100644 ${rev === 'HEAD' ? blob[p] : 'old-' + p}`])); };
+      Object.assign(w.deps.state.prs[K], { claudeAllowed: undefined, claudeAllowedSha: 'h5' });
+      head = 'h6';
+      await again();
+      assert.deepEqual([w.pr1().status, at.h5], ['skipped', true], 'read at h5: changed since, so skipped');
+      w.io.fileStates = async (wt, paths) => Object.fromEntries(paths.map((p) => [p, `100644 ${blob[p]}`]));
+      Object.assign(w.deps.state.prs[K], { claudeAllowed: undefined, claudeAllowedSha: 'h5' });
+      head = 'h7';
+      await again();
+      assert.deepEqual([w.pr1().status, w.pr1().claudeAllowedSha], ['reviewed', undefined], 'the same at h5: a new push runs, and the old OK is replaced by the states');
     }],
     ['run: rule 2 holds against the dirty-worktree swap (A tracks hooks, B reverts them)', async () => {
       // A fake git: commits and the files each changes; the worktree is dirty when the plugin's settings.local.json

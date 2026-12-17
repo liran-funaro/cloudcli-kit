@@ -353,11 +353,11 @@ function build(root, host) {
       acts.append(pub);
     }
     if (p.status === 'skipped') {
-      // Rule 2 skipped it: its own Claude files would load in the session. Liran may allow them, for this commit only.
+      // Rule 2 skipped it: its own Claude files would load in the session. Liran may allow them as they are now.
       const files = p.statusDetail.replace(/^PR changes Claude settings: /, '');
       const any = action('button', 'Review anyway', 'Review anyway', { type: 'button' }); // the dialog names the files
       any.addEventListener('click', () => {
-        if (!confirm(`This PR changes Claude's own files: ${files}\n\nThe review session would load the PR's versions (instructions, and any hooks or permissions in them). Allow them for this commit and review it?`)) return;
+        if (!confirm(`This PR changes Claude's own files: ${files}\n\nThe review session would load the PR's versions (instructions, and any hooks or permissions in them). Allow them as they are now and review it? Later commits run without asking while these files stay as they are.`)) return;
         act(any, 'Review anyway', 'queue the review', () => host.rpc('POST', 'run', { key: p.key, allowClaude: true }));
       });
       acts.append(any);

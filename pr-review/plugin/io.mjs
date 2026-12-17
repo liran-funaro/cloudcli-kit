@@ -372,6 +372,17 @@ export async function changedFiles(worktree, baseRef) {
   const out = await git(worktree, ['diff', '--name-only', '-z', '--no-renames', '--no-relative', base, 'HEAD']);
   return out.split('\0').filter(Boolean);
 }
+// What each path is at `rev` (the commit checked out in `worktree` by default): "<mode> <object id>" (a symlink or a
+// directory has its own mode), or 'deleted'. Equal states are equal files, whatever commit holds them.
+export async function fileStates(worktree, paths, rev = 'HEAD') {
+  const out = paths.length ? await git(worktree, ['ls-tree', '-z', '--full-tree', rev, '--', ...paths]) : '';
+  const at = new Map(out.split('\0').filter(Boolean).map((l) => {
+    const [meta, p] = l.split('\t');
+    const [mode, , oid] = meta.split(' ');
+    return [p, `${mode} ${oid}`];
+  }));
+  return Object.fromEntries(paths.map((p) => [p, at.get(p) ?? 'deleted']));
+}
 export const diff = (clone, from, to) => git(clone, ['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', from, to]);
 
 export async function reachable(clone, sha) {

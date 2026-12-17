@@ -292,9 +292,18 @@ PR's files are the session's project files.
    is text, which is prompt injection that rule 3 contains. Liran can still
    open the worktree and review such a PR by hand, or overrule the rule with
    the row's **Review anyway** (POST `/run` with `allowClaude: true`, after a
-   confirmation naming the files). That records `claudeAllowedSha`, the head
-   the skip recorded, and the check lets the PR run only while the worktree
-   is clean at that commit: a new push is skipped again.
+   confirmation naming the files). The skip records `claudeHeld`, each
+   flagged file's state at the commit checked out (`io.fileStates`: git's
+   mode and object id, or `deleted`), and Review anyway copies it into
+   `claudeAllowed`. A later run is allowed when the worktree is clean and
+   `L.claudeChanged(claudeAllowed, states)` is empty: every Claude file the
+   PR touches is as Liran allowed it, whatever commit holds it. A push that
+   edits one, or touches a new one, is skipped again, naming only those
+   (a dirty worktree names them all). An allowed run adds its states to
+   `claudeAllowed`. An OK from before the states were kept is
+   `claudeAllowedSha`, a commit (Review anyway records one on a skip with no
+   `claudeHeld`): the next run reads the files' states at that commit into
+   `claudeAllowed`, and drops it once a run is allowed.
 3. **The agent only produces text for the review; the plugin is the only
    writer of the review.** The prompt says never to touch GitHub (no `gh`
    writes, no pushes). Auto mode's classifier backs that up. The plugin

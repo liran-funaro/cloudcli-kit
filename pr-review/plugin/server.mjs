@@ -476,13 +476,26 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // Rule 2 on the commit actually checked out (a dirty worktree stays behind the head), before
   // anything is written into it: our own write of a tracked file would make it dirty and pin it there.
   const hits = L.touchesClaudeConfig(await io.changedFiles(wt.path, `refs/pr-review/${n}-base`));
-  // Liran's "Review anyway" approves the changes at one commit only: a new push is skipped again. The
-  // commit checked out must be that one, so a worktree pinned behind by uncommitted changes doesn't count.
-  const allowed = hits.length && e.claudeAllowedSha === head && !wt.dirty;
-  if (allowed) run.details.push(`its Claude settings changes were allowed by Liran at ${head.slice(0, 8)}: ${hits.join(', ')}`);
+  // Liran's "Review anyway" allows those files as they were: a later push that leaves them as he allowed
+  // them runs as any PR does, and one that changes any of them is skipped again. The states are of the
+  // commit checked out, read from git, so a worktree pinned behind by uncommitted changes never counts.
+  // `claudeAllowedSha` is the older OK, of one commit: the files as they were there are what he allowed.
+  const states = hits.length ? await io.fileStates(wt.path, hits) : {};
+  if (hits.length && e.claudeAllowedSha && !e.claudeAllowed && (await io.reachable(clone, e.claudeAllowedSha))) {
+    e.claudeAllowed = await io.fileStates(wt.path, hits, e.claudeAllowedSha);
+  }
+  const changed = L.claudeChanged(e.claudeAllowed, states);
+  const allowed = hits.length && !wt.dirty && !changed.length;
+  if (allowed) {
+    e.claudeAllowed = { ...e.claudeAllowed, ...states };
+    delete e.claudeAllowedSha;
+    delete e.claudeHeld;
+    run.details.push(`its Claude settings files are as Liran allowed them: ${hits.join(', ')}`);
+  }
   if (hits.length && !allowed) {
-    stop({ status: 'skipped', statusDetail: `PR changes Claude settings: ${hits.join(', ')}`, worktree: wt.path,
-      lastReviewedSha: head, lastEventAt, needsRun: false, reasons: [] });
+    const which = wt.dirty ? hits : changed;
+    stop({ status: 'skipped', statusDetail: `PR changes Claude settings: ${which.join(', ')}`, worktree: wt.path,
+      lastReviewedSha: head, lastEventAt, needsRun: false, reasons: [], claudeHeld: states });
   }
   if (!excluded.has(clone)) {
     await io.ensureExclude(clone, EXCLUDES);
@@ -893,13 +906,15 @@ async function tick(deps) {
 }
 
 // "Review now": the PR runs next, once past the hourly limit, and asks the agent even if nothing changed.
-// With `allowClaude`, "Review anyway" on a PR skipped by rule 2: the commit it was skipped at may run.
+// With `allowClaude`, "Review anyway" on a PR skipped by rule 2: its Claude files may run as they were
+// when it was skipped, at that commit and any later one that leaves them so.
 function reviewNow(deps, key, allowClaude = false) {
   const e = stateOf(deps).prs[key];
   if (!e) return { error: `${key} is not a watched PR` };
   if (allowClaude && e.status !== 'skipped') return { error: `${key} is ${e.status}, not skipped` };
   if ([...BUSY, ...L.TERMINAL, ...(allowClaude ? [] : ['skipped'])].includes(e.status)) return { error: `${key} is ${e.status}` };
-  if (allowClaude) e.claudeAllowedSha = e.lastReviewedSha; // the head the skip recorded
+  if (allowClaude && e.claudeHeld) Object.assign(e, { claudeAllowed: { ...e.claudeAllowed, ...e.claudeHeld } });
+  else if (allowClaude) e.claudeAllowedSha = e.lastReviewedSha; // skipped before states were kept: its files as they are at that commit
   Object.assign(e, { needsRun: true, manual: true });
   save(deps);
   sched.skip.delete(key);

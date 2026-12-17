@@ -77,6 +77,10 @@ export function touchesClaudeConfig(paths) {
   return paths.filter((p) => /(^|\/)\.claude(\/|$)/.test(p) || /(^|\/)\.mcp\.json$/.test(p));
 }
 
+// The Claude files a run would load that differ from what Liran allowed with "Review anyway"
+// (`allowed`, path to state, from `fileStates`): none left, and the run needs no new OK.
+export const claudeChanged = (allowed, states) => Object.keys(states).filter((p) => allowed?.[p] !== states[p]);
+
 const COMMAND_KEYS = ['apiKeyHelper', 'statusLine', 'awsAuthRefresh', 'awsCredentialExport', 'otelHeadersHelper'];
 const READ_ONLY_RULE = /^(Read|Grep|Glob)(\(.*\))?$/;
 

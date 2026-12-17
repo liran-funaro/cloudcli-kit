@@ -1032,8 +1032,11 @@ The PR is untrusted input, so:
 - **A PR that touches `.claude` or `.mcp.json` is skipped**, whoever wrote it, because its
   hooks would run in the session. The check reads the commit checked out in the worktree, before
   the plugin writes anything there. The row's **Review anyway** overrules it after a confirmation
-  that names the files: the PR is reviewed with its own Claude files, at the commit it was skipped
-  at only. A new push is skipped again, and so is a worktree held behind by uncommitted changes.
+  that names the files: the PR is reviewed with its own Claude files, as they are. Later commits
+  run without asking while every Claude file the PR touches stays as you allowed it (the plugin
+  keeps each file's git object id). A push that edits one of them, or touches a new one, is
+  skipped again, naming only those. A worktree held behind by uncommitted changes is always
+  skipped.
 - **The plugin is the only writer to GitHub, and only to its own pending review and the PR's labels.** The agent produces
   text; it is told never to touch GitHub, and the worktree denies it `gh` (the repos' own
   `pr-review` skills, which the prompt asks it to use, end by posting with `gh`). The plugin
