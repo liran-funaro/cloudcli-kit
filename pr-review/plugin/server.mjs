@@ -127,9 +127,10 @@ export async function pollOnce(deps) {
   const errors = [];
   for (const repo of Object.keys(cfg.repos)) {
     // Read everything for the repo first, so a failure leaves its entries untouched.
-    let open, events;
+    let all, open, events;
     try {
-      open = (await io.listOpenPRs(repo, opts.me)).filter((pr) => L.shouldWatch(pr, opts));
+      all = await io.listOpenPRs(repo, opts.me);
+      open = all.filter((pr) => L.shouldWatch(pr, opts));
       events = [];
       for (const pr of open) events.push(await io.listEvents(repo, pr.number));
     } catch (e) {
@@ -163,6 +164,9 @@ export async function pollOnce(deps) {
       e.published = e.status === 'reviewed' && !pr.myPending && pr.mySubmittedAt != null;
       e.myApprovedSha = pr.myApprovedSha ?? null; // the commit Liran last approved, his own approval only
       Object.assign(e, { myPending: !!pr.myPending, mySubmitted: pr.mySubmittedAt != null }); // for why a row is pending-review
+      const deps_ = L.dependsOn(pr, all, e.dependsOn); // any open PR, his own too
+      if (deps_.length) e.dependsOn = deps_;
+      else delete e.dependsOn;
     });
     // A PR that left the open list is looked up once: merged or closed. A failed lookup leaves it
     // `closed` without `mergeChecked`, so a later poll asks again.
@@ -460,7 +464,8 @@ async function recoverAnswer(e, deps, files) {
 async function prepare(e, cfg, deps, clone, me, run) {
   const { io } = deps;
   const n = e.number;
-  const pr = (await io.listOpenPRs(e.repo, me)).find((p) => p.number === n);
+  const open = await io.listOpenPRs(e.repo, me);
+  const pr = open.find((p) => p.number === n);
   if (!pr) stop({ status: 'closed', statusDetail: '', needsRun: false });
   // Reopened, but what was put away is not all back yet (its session may still be in the clone).
   if (e.ended) stop({ status: 'waiting', statusDetail: 'reopened: its sessions are not back in place yet; retried on a later poll' });
@@ -507,6 +512,20 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const base = await io.mergeBase(clone, pr.baseSha, head);
   const patch = await io.diff(clone, base, head);
   fs.writeFileSync(path.join(ctx, 'diff.patch'), patch);
+  // A PR built on others: its own commits are those after the last one it shares with them.
+  const own = path.join(ctx, 'own.patch');
+  fs.rmSync(own, { force: true });
+  const deps_ = L.dependsOn(pr, open, e.dependsOn);
+  if (deps_.length) e.dependsOn = deps_;
+  else delete e.dependsOn;
+  if (deps_.length) {
+    const last = pr.commits.filter((c) => deps_.some((d) => d.commits.includes(c))).at(-1);
+    fs.writeFileSync(own, await io.diff(clone, last, head));
+    for (const d of deps_) {
+      notes.push(`This PR builds on #${d.number}${d.open ? ', which is not merged yet' : ', which is no longer open, but this PR has not been rebased since'}: it carries #${d.number}'s commits ${d.commits.map((c) => c.slice(0, 8)).join(', ')}, which are reviewed in #${d.number}.`);
+    }
+    notes.push(`Review only this PR's own commits, after ${last.slice(0, 8)}: own.patch is their diff. Comment only on what they change, and say in \`body\` that the changes from ${deps_.map((d) => `#${d.number}`).join(', ')} are reviewed there.`);
+  }
   const since = path.join(ctx, 'since-last.patch');
   fs.rmSync(since, { force: true });
   const baseline = e.lastReviewedSha ?? (await io.latestSubmittedReviewSha(e.repo, n, me));
@@ -1013,13 +1032,14 @@ export function statusJson(deps) {
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
       endedAt: e.endedAt ?? null, removeAt: e.endedAt ? e.endedAt + pruneDays * DAY : null, priority: e.priority ?? null, priorityWhy: e.priorityWhy ?? null,
       effort: e.effort ?? null, effortWhy: e.effortWhy ?? null,
+      dependsOn: e.dependsOn ?? [], // not ready for Liran: built on PRs not merged, or not rebased since
       rankSoon: L.needsRank(e, now, SCALE_ID), // unranked, and a rank turn will ask for it
       summary: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), ''), // the PR summary, for the author
       brief: deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'brief.md'), ''), // for Liran alone
       agentApproved: L.agentApproved(e),
       doubts: doubtsOf(e, deps),
       pending: e.status === 'reviewed' && !e.published ? pendingOf(e, deps) : [], // what the open draft holds
-    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && (p.status === 'pending-review' || p.agentApproved) })), // what the tab badge counts
+    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.status === 'pending-review' || p.agentApproved) })), // what the tab badge counts
   };
 }
 

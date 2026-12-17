@@ -877,6 +877,18 @@ order, newest end first. Each row shows:
   An open PR with no priority shows a muted, dashed `P?`, titled "Not ranked
   yet: the agent ranks it shortly" when `rankSoon`, else "… on its next
   review"; an ended one without a priority shows none;
+- on an open PR with `dependsOn`, one grey `depends on #N` pill per PR it
+  is built on (`rebase after #N` once #N is no longer open), linked to #N,
+  with a "Not ready: …" tooltip; such a row sorts with the drafts, and
+  `needsYou` is false for it. `dependsOn` (`L.dependsOn`, on every poll and
+  again in `prepare`) lists each open PR, Liran's included, whose commits
+  this PR carries, from the `commits(first:100)` the decisions query reads:
+  of two PRs sharing commits, the one that has all of them, or else the
+  older, is depended on, and two with the same commits are neither. One
+  that left the open list stays while the PR still carries its commits.
+  `prepare` then writes `own.patch`, the diff from the last carried commit
+  to the head, and tells the agent in `pr.md` to review only that and say
+  in `body` that the rest is reviewed in #N;
 - after it, on an open PR with a valid `effort`, an outlined effort pill
   (`easy` in `#3fb950`, `medium` plain, `hard` in `#d2a8ff`), titled and
   labelled "Review effort: <effort>. <effortWhy>"; none until it is judged;

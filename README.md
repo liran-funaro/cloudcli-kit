@@ -900,6 +900,16 @@ ranked yet shows a dashed `P?`, whose tooltip says whether the agent ranks it sh
 review, and goes last in its group. Ties go newest PR first, as GitHub lists them. A merged or
 closed PR keeps its last priority, but that section stays ordered by when it ended.
 
+A PR built on another open PR (it carries that PR's commits, because it was branched off it rather
+than off its base) is not ready for your review: a grey `depends on #N` pill, linked to that PR,
+says so. Such a PR sorts with the drafts, and the badge doesn't count it. The agent still reviews it, but only
+its own commits (the plugin gives it `own.patch`, the diff after the last commit it carries), and
+the review body says the changes from #N are reviewed there. The poll reads each open PR's commits
+(one more field in the query it already makes) and finds the dependency itself, even on a PR of
+yours. Of two PRs that share commits, the one that has all of them, or else the older, is the one
+depended on. When #N is squash-merged the pill turns to `rebase after #N` until the PR no longer
+carries those commits; a rebase, or a merge that puts them on the base, makes it ready.
+
 Next to the priority, an effort pill says how much focus a review of the PR takes, so you can pick
 one to fit your energy: `easy` (green: docs, config, a mechanical change, or a small contained fix),
 `medium` (ordinary focus: logic across a few files, or one new idea) or `hard` (purple: concurrency,

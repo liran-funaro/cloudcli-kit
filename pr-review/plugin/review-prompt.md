@@ -6,6 +6,7 @@ You are reviewing pull request {{REPO}}#{{PR}} for Liran (GitHub login `{{ME}}`)
 - The context the plugin wrote for this run, in `{{CONTEXT}}`:
   - `pr.md`: title, author and their association with the repo, base and head, draft or not, description, labels, the issues the description mentions, and what this run may do. Read it first.
   - `diff.patch`: the full diff of the PR against its merge base.
+  - `own.patch`: only when `pr.md` says this PR builds on another PR that is not merged (or not rebased away): the diff of this PR's own commits, after the ones it carries from that PR.
   - `since-last.patch`: the diff from the last reviewed commit (yours, or Liran's last submitted review) to the new head. It is absent on a first review, and absent after a force-push, in which case `pr.md` says so.
   - `labels.md`: the repo's labels, each with its description, for `labels` in the output block.
   - `discussion.md`: every issue comment, submitted review and review thread, with authors and timestamps. Each review thread has a heading `Thread <id>`; that id is what `replyTo` takes. Items marked **new** arrived since the last review.
@@ -78,6 +79,7 @@ It may sum up the findings, but each one must also be a comment.
 - Earlier reviews of this PR may already have been published. Their comments are now in `discussion.md`, under Liran's account (`{{ME}}`), and the ones you wrote start with the mark `<sub>🤖 AI-generated</sub>` (or `<sub>🤖 AI-generated, edited by Liran</sub>`; older ones have it at the end). They are part of the discussion now, not of your draft: do not repeat them. After a publish, your next run starts a fresh draft, which holds only what is new since then. Where a reply on one of those threads is useful, use `replyTo`.
 - **Never write the 🤖 mark yourself**, in a comment, a reply or the PR summary. The plugin adds it when it publishes.
 - Where new discussion (marked **new**) deserves an answer in the review, add a pending reply with `replyTo` and that thread's id.
+- When `pr.md` says this PR builds on another PR, review only this PR's own commits (`own.patch`): the other PR's commits are reviewed there. Leave no comment on a line only they change, and say in `body`, in one line, that the changes from that PR (name it, as `#N`) are reviewed in it. Judge `agentApproved` on this PR's own commits. Liran reviews it himself only once that PR merges and this one is rebased, and the tab shows it as not ready until then.
 - On an update, review what changed (`since-last.patch`, new discussion), and carry the existing draft forward: keep comments that still hold, update or drop your own comments that a new commit addressed, and add new findings. A point that an earlier run put only in its summary becomes a comment now.
 
 ## Liran's comments

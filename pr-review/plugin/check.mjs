@@ -122,6 +122,23 @@ const tests = [
     assert.equal(s.prs.j.status, 'waiting');
     assert.equal(s.prs.i.status, 'done');
   }],
+  ['a PR that carries another open PR\'s commits depends on it, until it no longer carries them', () => {
+    const pr = (number, commits) => ({ number, commits });
+    const nums = (a, open, prev) => L.dependsOn(a, open, prev).map((d) => [d.number, d.commits.join(''), d.open]);
+    const base = pr(737, ['a']);
+    const stacked = pr(744, ['a', 'b']);
+    assert.deepEqual(nums(stacked, [base, stacked]), [[737, 'a', true]], 'branched off #737: depends on it');
+    assert.deepEqual(nums(base, [base, stacked]), [], 'the one depended on depends on nothing');
+    const moved = pr(737, ['a', 'c']); // #737 got a new commit after #744 branched off it
+    assert.deepEqual([nums(stacked, [moved, stacked]), nums(moved, [moved, stacked])], [[[737, 'a', true]], []], 'diverged: the older PR is depended on');
+    assert.deepEqual(nums(pr(9, ['a']), [pr(8, ['a'])]), [], 'the same commits: a duplicate, not a dependency');
+    assert.deepEqual(nums(pr(9, ['x']), [base]), [], 'nothing shared');
+    assert.deepEqual(nums(pr(9, []), [base]), [], 'no commits known');
+    const prev = L.dependsOn(stacked, [base, stacked]);
+    assert.deepEqual(nums(stacked, [stacked], prev), [[737, 'a', false]], 'squash-merged, not rebased yet: still carries a');
+    assert.deepEqual(nums(pr(744, ['b2']), [pr(744, ['b2'])], prev), [], 'rebased onto the base: ready');
+    assert.deepEqual(nums(pr(744, ['b']), [base, pr(744, ['b'])], prev), [], 'rebased away from an open #737: ready');
+  }],
   ['manual: first in the queue, past the hourly limit', () => {
     const a = { ...entry, key: 'a', changedAt: 10 };
     const m = { ...entry, key: 'm', changedAt: 20, lastRunAt: now - 5 * min, manual: true };
@@ -613,6 +630,8 @@ if (domAt >= 0) {
         imported: false, prUrl: 'https://github.com/Chaguar/empty/pull/40', summary: '', endedAt: Date.now() - 60000, removeAt: Date.now() - 1000 },
       mini(35, 'waiting', { draft: true, priority: 'P2', priorityWhy: 'normal' }), mini(32, 'pending-review', { priority: 'P1', priorityWhy: 'a bug', brief: 'Start at a.go.' }),
       mini(36, 'waiting', { rankSoon: true }),
+      mini(37, 'pending-review', { priority: 'P0', priorityWhy: 'urgent', dependsOn: [{ number: 32, commits: ['a'], open: true }] }),
+      mini(38, 'published-review', { dependsOn: [{ number: 5, commits: ['c'], open: false }] }),
     ],
   };
   const calls = [];
@@ -633,12 +652,17 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Chaguar/committer · 12 open · 3 pending · 1 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
+  assert.deepEqual(heads, ['Chaguar/committer · 14 open · 4 pending · 2 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
     'merged and closed PRs go last, in one section for all repos; each header counts its rows');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
-  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#36', '#24', '#32', '#30', '#31', '#21', '#7', '#35', '#34'],
-    'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts, each by priority, none last, then the newest first');
+  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#36', '#24', '#32', '#30', '#31', '#21', '#7', '#37', '#35', '#38', '#34'],
+    'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts and PRs built on others, each by priority, none last, then the newest first');
+  const dep = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`).querySelector('a.pill');
+  assert.deepEqual([dep(37).textContent, dep(37).getAttribute('href'), dep(37).className], ['depends on #32', 'https://github.com/Chaguar/committer/pull/32', 'pill tag draft'],
+    'a PR built on an open one says so, linked to it, as greyed as a draft');
+  assert.match(dep(37).title, /^Not ready: it carries the commits of #32, which is not merged\. The agent reviews only this PR's own commits; review it yourself once #32 merges and this PR is rebased\.$/);
+  assert.deepEqual([dep(38).textContent, dep(38).title], ['rebase after #5', 'Not ready: #5 is no longer open, but this PR still carries its commits. Review it yourself once it is rebased.']);
   assert.equal(tables[1].querySelector('.empty').textContent, 'no open PRs', "a repo whose only PR ended has no open PRs");
   assert.deepEqual(nums(tables[2]), ['#40', '#22', '#25'], 'the newest end first');
   const endRows = [...tables[2].querySelectorAll('.row')];
@@ -1792,6 +1816,33 @@ for (const [name, fn] of tests) {
       await S.runOne(K, g.deps);
       assert.ok(!fs.existsSync(path.join(g.ctx, 'since-last.patch')));
       assert.match(fs.readFileSync(path.join(g.ctx, 'pr.md'), 'utf8'), /history was rewritten/);
+    }],
+    ['poll: a PR built on another open PR depends on it, even one of Liran\'s, and is not counted as needing him', async () => {
+      const w = world({ prs: { [REPO]: [mkPr(1, { commits: ['a', 'b'] }), mkPr(2, { author: 'liran-funaro', commits: ['a'] })] },
+        entries: entry({ status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, agentApproved: true, agentApprovedSha: 'h1' }) });
+      await S.pollOnce(w.deps);
+      assert.deepEqual(w.pr1().dependsOn, [{ number: 2, commits: ['a'], open: true }]);
+      const row = S.statusJson(w.deps).prs[0];
+      assert.deepEqual([row.dependsOn, row.agentApproved, row.needsYou], [[{ number: 2, commits: ['a'], open: true }], true, false], 'agent-approved, but not ready for him');
+      w.deps.io.listOpenPRs = async () => [mkPr(1, { commits: ['b2'] })];
+      await S.pollOnce(w.deps);
+      assert.deepEqual([w.pr1().dependsOn, S.statusJson(w.deps).prs[0].needsYou], [undefined, true], 'merged and rebased: ready');
+    }],
+    ['run: a PR built on another reviews only its own commits, in own.patch', async () => {
+      const w = world({ prs: { [REPO]: [mkPr(1, { commits: ['a1', 'a2', 'b'] }), mkPr(2, { commits: ['a1', 'a2'] })] } });
+      await S.runOne(K, w.deps);
+      assert.equal(fs.readFileSync(path.join(w.ctx, 'own.patch'), 'utf8'), 'diff a2..h1\n', 'after the last commit it carries');
+      const md = fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8');
+      assert.match(md, /builds on #2, which is not merged yet: it carries #2's commits a1, a2, which are reviewed in #2\./);
+      assert.match(md, /Review only this PR's own commits, after a2: own\.patch is their diff\..*say in `body` that the changes from #2 are reviewed there/s);
+      assert.deepEqual(w.pr1().dependsOn, [{ number: 2, commits: ['a1', 'a2'], open: true }]);
+      const solo = world({ prs: { [REPO]: [mkPr(1, { commits: ['b'] })] }, entries: entry({ dependsOn: [{ number: 2, commits: ['a1'], open: true }] }) });
+      fs.mkdirSync(solo.ctx, { recursive: true });
+      fs.writeFileSync(path.join(solo.ctx, 'own.patch'), 'stale');
+      await S.runOne(K, solo.deps);
+      assert.ok(!fs.existsSync(path.join(solo.ctx, 'own.patch')), 'rebased: no own.patch left from before');
+      assert.doesNotMatch(fs.readFileSync(path.join(solo.ctx, 'pr.md'), 'utf8'), /builds on/);
+      assert.equal(solo.pr1().dependsOn, undefined);
     }],
     ['run: dirty worktree is left alone', async () => {
       const w = world({ io: { ensureWorktree: async (c, num) => { const p = `${c}.pr-review.${num}`; fs.mkdirSync(p, { recursive: true }); return { path: p, moved: false, dirty: true }; } } });

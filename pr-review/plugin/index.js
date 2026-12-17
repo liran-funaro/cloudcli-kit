@@ -140,7 +140,7 @@ const MERGE = {
 const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|queued)/.test(st) ? 'busy'
   : st === 'pending-review' ? 'pending' : st === 'published-review' ? 'published' : '');
 // The order inside a repo: waiting (anything not reviewed), pending-review, published-review, approved, drafts.
-const rank = (p) => (p.draft ? 4 : p.approved ? 3 : p.status === 'published-review' ? 2 : p.status === 'pending-review' ? 1 : 0);
+const rank = (p) => (p.draft || p.dependsOn?.length ? 4 : p.approved ? 3 : p.status === 'published-review' ? 2 : p.status === 'pending-review' ? 1 : 0);
 // Inside a group: P0 first, a PR with no priority yet last.
 const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
 const EFFORTS = ['easy', 'medium', 'hard'];
@@ -288,6 +288,13 @@ function build(root, host) {
     const merge = !ended(p) && MERGE[p.mergeState];
     if (merge) line.append(el('span', { class: `pill merge ${merge[1]}`.trim(), text: merge[0], title: merge[2] }));
     if (p.draft) line.append(el('span', { class: 'pill tag draft', text: 'draft' }));
+    // Not ready for Liran: built on another PR. The agent reviews only its own commits.
+    if (!ended(p)) for (const d of p.dependsOn ?? []) {
+      const tip = d.open ? `Not ready: it carries the commits of #${d.number}, which is not merged. The agent reviews only this PR's own commits; review it yourself once #${d.number} merges and this PR is rebased.`
+        : `Not ready: #${d.number} is no longer open, but this PR still carries its commits. Review it yourself once it is rebased.`;
+      line.append(el('a', { class: 'pill tag draft', href: `https://github.com/${p.repo}/pull/${d.number}`, target: '_blank', rel: 'noopener',
+        text: d.open ? `depends on #${d.number}` : `rebase after #${d.number}`, title: tip, 'aria-label': tip }));
+    }
     if (p.mode === 'default') line.append(el('span', { class: 'pill tag', text: 'read-only' }));
     if (p.mode === 'auto') line.append(el('span', { class: 'pill tag', text: 'auto' }));
     if (p.imported) line.append(el('span', { class: 'pill tag', text: 'imported' }));

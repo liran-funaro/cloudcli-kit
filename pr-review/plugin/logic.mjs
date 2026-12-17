@@ -298,6 +298,22 @@ export const PRIORITY_LABELS = {
 export const agentApproved = (e) => e.agentApproved === true && e.agentApprovedSha === e.lastReviewedSha && !e.needsRun
   && !TERMINAL.includes(e.status) && e.myApprovedSha !== e.agentApprovedSha;
 
+// The PRs whose commits `pr` carries: it was branched off them, not off its base, so Liran reviews it
+// only once they merge and it is rebased. Each is `{number, commits, open}`, `commits` the shared ones
+// in `pr`'s order (oldest first). Of two PRs sharing commits, the one that has all of them, or else the
+// older, is the one depended on. One that left `open` (a squash merge) stays while `pr` still carries its
+// commits (`prev` is the last poll's list); a merge that put them on the base drops them from `pr`.
+export function dependsOn(pr, open, prev = []) {
+  const mine = new Set(pr.commits ?? []);
+  const shared = (cs) => (pr.commits ?? []).filter((c) => cs.includes(c));
+  const live = open.filter((o) => o.number !== pr.number && (o.commits ?? []).some((c) => mine.has(c)))
+    .filter((o) => !pr.commits.every((c) => o.commits.includes(c)) && (o.commits.every((c) => mine.has(c)) || o.number < pr.number))
+    .map((o) => ({ number: o.number, commits: shared(o.commits), open: true }));
+  const gone = prev.filter((d) => !open.some((o) => o.number === d.number))
+    .map((d) => ({ ...d, commits: shared(d.commits), open: false })).filter((d) => d.commits.length);
+  return [...live, ...gone];
+}
+
 // How much focus a review of the PR takes, easiest first: for picking one to fit Liran's mood.
 export const EFFORTS = ['easy', 'medium', 'hard'];
 
