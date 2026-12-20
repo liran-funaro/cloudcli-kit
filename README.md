@@ -16,7 +16,7 @@ reason it went, is in [history.md](history.md).
 | [Appearance](#appearance) | surfaces, accent, typography, inline code, a chat that uses the whole pane | delete the stylesheet |
 | [Sidebar and composer](#the-sidebar-and-composer) | Conversations as the default tab, model descriptions, the CLI's own commands, ⌘/Ctrl+Enter to send, today's spend in the footer, view tabs that fit a small screen, a count on a plugin's tab | `CLOUDCLI_FRONTEND=0` |
 | [The model menu and the pinned alias](#the-model-menu-and-the-pinned-alias) | every option described, unservable ones dropped, `opus` pinned to the version the gateway serves | `CLOUDCLI_MODEL_PIN=none`, `CLOUDCLI_DROP_MODELS=` |
-| [A Stop that always stops](#a-stop-that-always-stops) | an interrupt that cannot wedge | — |
+| [A Stop that always stops](#a-stop-that-always-stops) | Stop ends the turn and everything the session runs, and cannot wedge | — |
 | [Steering](#steering) | Enter steers a running turn; a message during a hold goes into the held process | `CLOUDCLI_STEER=0` |
 | [Waiting on background work](#waiting-on-background-work) | a hold as long as the work said it needs, and a line saying how it ended | — |
 | [The agent map](#the-agent-map) | a pill beside the token count: agents, background jobs, their output, a countdown, Stop | `CLOUDCLI_AGENTS=0` |
@@ -224,15 +224,17 @@ agrees, and an edit whose names do not resolve is skipped and reported.
 **The run says what it did.** On 1.37.13:
 
 ```
-frontend: 25/26 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
+frontend: 26/27 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
   steer menu keys, cli commands, cost chip, wait rows, worktree badge, autonomy chip, autonomy
-  chip, conversations, autonomy menu, conversations by recency, conversation click, session
-  checkout, header sync, reply times, worktree picker, worktree picker refresh, clickable paths,
-  token chip dash, bash diffs (upstream draws them), session tab, plugin badge, reviews tab
+  chip, conversations, autonomy menu, stop while held, conversations by recency, conversation
+  click, session checkout, header sync, reply times, worktree picker, worktree picker refresh,
+  clickable paths, token chip dash, bash diffs (upstream draws them), session tab, plugin badge,
+  reviews tab
   MISSING: compaction rows (upstream draws compaction now; the kit rows would double it)
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
-chat: applied stop always stops, waiting ceiling, ..., token counter guard, ..., waiting route
+chat: applied stop always stops, stop stops the work, stop ends the process, waiting ceiling, ...,
+  token counter guard, ..., waiting route, stop reaches a held process
 token usage: applied counter after compaction
 file reads: upstream reader, ~ expanded
 worktrees: applied / broadcast: applied / sessions feed: applied
@@ -411,7 +413,17 @@ transport, which needs no answer:
 [KIT] interrupt() unanswered for <session> (timed out); closing the transport
 ```
 
-Always on: it only ever replaces a hang.
+**Stop stops everything.** Stop is how a session going the wrong way is stopped to give it new
+directions, so it ends the session's background work as well: every subagent, backgrounded shell
+and Monitor is asked to stop, the turn is interrupted, and the CLI process is closed. Upstream
+interrupts the turn and lets go of the CLI's stdin, but a CLI with work left goes on running it.
+And a turn that already ended with work running could not be stopped at all: upstream answers
+`NO_ACTIVE_RUN`, and the page drops it. The kit's Stop reaches that held process too.
+The page offers it there as well: upstream's *Background work…* tab draws no Stop, and Esc is
+unbound, because both wait for a turn. Patch 2 item (33) opens both gates while background work
+runs, so the tab's Stop and Esc work as they do during a turn.
+
+Always on.
 
 ## Steering
 
@@ -1191,6 +1203,7 @@ After an upgrade, run them all.
 | session titles | `node launcher/session-title-check.mjs` |
 | steer keys | `node launcher/steer-keys-check.mjs <ide-*.js>` |
 | terminal guard | `node launcher/terminal-guard-check.mjs <claude-runtime.provider.js>` |
+| Stop | `node launcher/stop-check.mjs <package dir>` |
 | full-width chat | `node launcher/theme-width-check.mjs <package dir>` |
 | worktrees and the broadcast | `node launcher/worktree-check.mjs <projects-with-sessions-fetch.service.js> <session-upsert-broadcast.service.js>` |
 | cost key order | `node cost/key-check.mjs` |

@@ -984,6 +984,25 @@ else:
     missing.append('autonomy menu (%s matches%s)' % ('/'.join(str(c) for c in counts),
                                                      '' if CLOCK else ', no clock icon'))
 
+# (33) Stop while only background work runs. When a turn ends with agents still
+# running, upstream's activity says `background` and `canInterrupt:false`: the
+# "Background work..." tab draws no Stop, canAbortSession is false (it requires
+# a turn), so the abort callback returns early and Esc is not bound. The page
+# had no way to stop the work. Both gates now also open on `background`, and
+# the abort reaches the server, which stops the tasks and the process (patch 4).
+CAN_ABORT = re.compile(r'(([\w$]+)=[\w$]+!==null&&!([\w$]+)\.background,[\w$]+=[\w$]+&&\3\.canInterrupt)(,)')
+TAB_STOP = re.compile(r',([\w$]+)\.canInterrupt(&&([\w$]+)&&[\w$]+\.jsxs\("button",\{type:"button",onClick:\3,)')
+counts = (len(CAN_ABORT.findall(s)), len(TAB_STOP.findall(s)))
+if '_kitStopHeld' in s:
+    missing.append('stop while held (already in place)')
+elif counts == (1, 1):
+    s = CAN_ABORT.sub(lambda m: m.group(1) + '||/*_kitStopHeld*/!!%s?.background' % m.group(3) + m.group(4), s, count=1)
+    s = TAB_STOP.sub(lambda m: ',(%s.canInterrupt||/*_kitStopHeld*/%s.background)' % (m.group(1), m.group(1))
+                     + m.group(2), s, count=1)
+    applied.append('stop while held')
+else:
+    missing.append('stop while held (%s matches)' % '/'.join(str(c) for c in counts))
+
 # (19) The Conversations tab, kept in recency order while it is open. It is
 # fetched once when the tab opens, and upstream folds only renames into it from
 # the live project list -- so a conversation that just got a message stayed
@@ -2044,6 +2063,53 @@ STOP = (                                                  # (old, new, label)
     '        }\n',
     'stop always stops')
 
+# Stop stops everything. Upstream's Stop interrupts the turn and lets go of the
+# CLI's stdin, but a CLI with background work left (a subagent, a backgrounded
+# shell, a Monitor) goes on running it, and a turn that already ended with work
+# running cannot be stopped at all: chat.abort answers NO_ACTIVE_RUN, which the
+# page drops. Stop is how a session going the wrong way is stopped to redirect
+# it, so it stops the session's tasks, interrupts the turn, and closes the
+# process -- and reaches a process that is only held for its work.
+STOP_ALL = [
+    ('stop stops the work',
+     '        abortedSessionIds.add(sessionId);\n',
+     '        abortedSessionIds.add(sessionId);\n'
+     '        // KIT: the session\'s background work too, written before the interrupt\n'
+     '        // so the CLI handles the stops first (upstream\'s releaseHeldSession).\n'
+     '        for (const kitTask of backgroundWork.outstanding(sessionId)) {\n'
+     '            try {\n'
+     '                Promise.resolve(session.instance.stopTask?.(kitTask.taskId)).catch(() => { });\n'
+     '            }\n'
+     '            catch {\n'
+     '                // The close below ends it either way.\n'
+     '            }\n'
+     '        }\n', 1),
+    ('stop ends the process',
+     '        session.releaseInput?.();\n',
+     '        session.releaseInput?.();\n'
+     '        // KIT: and the process goes, so nothing it ran outlives the Stop --\n'
+     '        // a released CLI still waits for work that ignored its stop.\n'
+     '        try {\n'
+     '            session.instance.close?.();\n'
+     '        }\n'
+     '        catch {\n'
+     '            // Already closed by the unanswered-interrupt path above.\n'
+     '        }\n', 1),
+]
+STOP_HELD = (                                             # (old, new, label)
+    "    if (!run || run.status !== 'running') {\n"
+    "        sendProtocolError(ws, 'NO_ACTIVE_RUN', `Session \"${sessionId}\" has no active run.`, sessionId);\n",
+    "    if (!run || run.status !== 'running') {\n"
+    "        // KIT: a turn that ended with background work running leaves its\n"
+    "        // process held for that work. No run, but work: Stop stops it.\n"
+    "        const kitProvider = run?.provider ?? sessionsDb.getSessionById(sessionId)?.provider;\n"
+    "        if (kitProvider && dependencies.runtime.hasBackgroundWork?.(sessionId)) {\n"
+    "            await dependencies.runtime.abort(kitProvider, sessionId);\n"
+    "            return;\n"
+    "        }\n"
+    "        sendProtocolError(ws, 'NO_ACTIVE_RUN', `Session \"${sessionId}\" has no active run.`, sessionId);\n",
+    'stop reaches a held process')
+
 # --- patch 5 ----------------------------------------------------------------
 # Raw: this is JS source, so a backslash in it belongs to the JS ('\n' is a
 # newline the emitted code writes, not one in this string).
@@ -2607,6 +2673,11 @@ CHAT = [
 base = edit(open(rtp).read(), *STOP)
 if base is None:
     sys.exit(1)                     # patch 4's own anchor moved; revert and warn
+# Each stands alone: a moved anchor costs that edit, reported, and nothing else.
+for label, old, new, count in STOP_ALL:
+    stopped = edit(base, old, new, label, count)
+    if stopped is not None:
+        base = stopped
 runtime, service, chat = base, open(prs).read(), open(cws).read()
 
 # Patch 10's first half -- the rows and the ceiling -- is not gated on the
@@ -2960,6 +3031,12 @@ else:
         service = unedit(service, old, new, label)
     for label, old, new, _ in CHAT:
         chat = unedit(chat, old, new, label)
+
+# Patch 4's websocket half, on whatever the chat file is now: steering's edits,
+# or the packaged original when steering is off or did not apply.
+held_stop = edit(chat if chat is not None else open(cws).read(), *STOP_HELD)
+if held_stop is not None:
+    chat = held_stop
 
 open(rtp, 'w').write(runtime)
 if service is not None:
