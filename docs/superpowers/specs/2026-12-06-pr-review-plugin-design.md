@@ -206,7 +206,9 @@ default) or an open PR's number; anything else is a config problem. `prepare`
 reads that copy (`refs/pr-review/<n>-base`, or `fetchHead` of that PR while it
 is open), lists every skill directory that copy has (`io.skillTrees`), and,
 after rule 2, `io.overlaySkills` puts each in place of the PR's, in the index
-too. It refuses a `.claude` or `.claude/skills` that is a symlink. The entry
+too. It refuses a `.claude` symlink, and a `.claude/skills` symlink the commit
+does not track; a tracked one (older branches link it to `.bob/skills`) git
+swaps for the directories, and `io.restoreSkills` puts the link back. The entry
 keeps `skillsDirs` and the worktree, saved before the overlay starts, and
 `skillsTree` (the directories' tree ids);
 `putSkillsBack` (`io.restoreSkills`: reset, checkout from HEAD, clean, on

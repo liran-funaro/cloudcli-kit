@@ -1092,6 +1092,23 @@ for (const [name, fn] of tests) {
       fs.rmSync(path.join(wt.path, '.claude'), { recursive: true });
       fs.symlinkSync(tmp, path.join(wt.path, '.claude'));
       await assert.rejects(io.overlaySkills(wt.path, 'refs/pr-review/skills', got), /\.claude is a symlink/, 'never through a symlink');
+      // An older branch links .claude/skills to .bob/skills: the link goes for the run and comes back after it.
+      await sg('rm', '-rq', '.claude/skills');
+      put('.bob/skills/pr-review/SKILL.md', 'bob');
+      fs.mkdirSync(path.join(sk, '.claude'), { recursive: true });
+      fs.symlinkSync('../.bob/skills', path.join(sk, '.claude/skills'));
+      await sg('add', '-A');
+      await sg('commit', '-qm', 'linked');
+      const lw = (await io.ensureWorktree(sk, 2, (await sg('rev-parse', 'HEAD')).trim())).path;
+      const lread = (f) => fs.readFileSync(path.join(lw, f), 'utf8');
+      await io.overlaySkills(lw, 'refs/pr-review/skills', got);
+      assert.deepEqual([fs.lstatSync(path.join(lw, '.claude/skills')).isDirectory(), lread('.claude/skills/pr-review/SKILL.md'), lread('.bob/skills/pr-review/SKILL.md')], [true, 'new', 'bob'], 'the chosen skills in place of the link; its target untouched');
+      await io.restoreSkills(lw, got.map((x) => x.dir));
+      assert.deepEqual([fs.lstatSync(path.join(lw, '.claude/skills')).isSymbolicLink(), lread('.claude/skills/pr-review/SKILL.md'), (await io.run('git', ['-C', lw, 'status', '--porcelain', '--untracked-files=all'])).trim()], [true, 'bob', ''], 'the link is back, nothing left over');
+      fs.rmSync(path.join(lw, '.claude/skills'));
+      await io.run('git', ['-C', lw, 'rm', '-q', '--cached', '.claude/skills']);
+      fs.symlinkSync(tmp, path.join(lw, '.claude/skills'));
+      await assert.rejects(io.overlaySkills(lw, 'refs/pr-review/skills', got), /\.claude\/skills is a symlink/, 'a link the commit does not hold is still refused');
     }
     // Put away: only the plugin's own worktree goes, and only without uncommitted work.
     const r = await io.ensureWorktree(c, 11, sha);

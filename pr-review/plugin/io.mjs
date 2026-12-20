@@ -392,10 +392,12 @@ export async function skillTrees(worktree, rev) {
 
 // Each of `trees` (from skillTrees) replaces the PR's own copy in `worktree`, in the index too, so the
 // session loads the skills Liran chose rather than the PR's. A `.claude` or `.claude/skills` that is a
-// symlink is refused: the writes would land outside the worktree.
+// symlink is refused: the writes would land outside the worktree. A `.claude/skills` symlink the PR's commit
+// tracks (older branches link it to `.bob/skills`) is fine: git swaps the link itself, and restoreSkills puts it back.
 export async function overlaySkills(worktree, rev, trees) {
-  for (const d of ['.claude', '.claude/skills']) {
-    if (fs.lstatSync(path.join(worktree, d), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${d} is a symlink in ${worktree}`);
+  if (lstat(worktree, '.claude')?.isSymbolicLink()) throw new Error(`.claude is a symlink in ${worktree}`);
+  if (lstat(worktree, SKILLS)?.isSymbolicLink() && !(await git(worktree, ['ls-files', '-s', '--', SKILLS])).startsWith('120000 ')) {
+    throw new Error(`${SKILLS} is a symlink in ${worktree}`);
   }
   for (const { dir } of trees) {
     await git(worktree, ['rm', '-rfq', '--ignore-unmatch', '--', dir]);
@@ -411,7 +413,15 @@ export async function restoreSkills(worktree, dirs) {
   const atHead = (await git(worktree, ['ls-tree', '-z', '--name-only', 'HEAD', '--', ...dirs])).split('\0').filter(Boolean);
   if (atHead.length) await git(worktree, ['checkout', 'HEAD', '--', ...atHead]);
   await git(worktree, ['clean', '-fdq', '--', ...dirs]);
+  if (await linkAtHead(worktree) && lstat(worktree, SKILLS)?.isDirectory()) {
+    fs.rmSync(path.join(worktree, SKILLS), { recursive: true, force: true }); // what overlaySkills put there: the link's files live elsewhere
+    await git(worktree, ['reset', '-q', '--', SKILLS]);
+    await git(worktree, ['checkout', 'HEAD', '--', SKILLS]);
+  }
 }
+const SKILLS = '.claude/skills';
+const lstat = (worktree, p) => fs.lstatSync(path.join(worktree, p), { throwIfNoEntry: false });
+const linkAtHead = async (worktree) => (await git(worktree, ['ls-tree', 'HEAD', '--', SKILLS])).startsWith('120000 ');
 
 export const diff = (clone, from, to) => git(clone, ['diff', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', from, to]);
 
