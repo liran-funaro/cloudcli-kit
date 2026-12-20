@@ -100,6 +100,22 @@ const CSS = `
   button.link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
   button.link:disabled { opacity: .5; cursor: default; text-decoration: none; }
   .meta button { margin-right: 10px; }
+  /* The settings panel, in place of the list while it is open. */
+  .settings fieldset { margin: 0 0 12px; padding: 6px 12px 10px; border: 1px solid var(--c-border); border-radius: 6px; }
+  .settings legend { padding: 0 4px; font-weight: 600; }
+  .settings .field { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 6px 0 0; }
+  .settings .field > .name { min-width: 15em; }
+  .settings .hint { flex-basis: 100%; color: var(--c-muted-fg); font-size: 12px; }
+  .settings input[type="text"], .settings input[type="number"] { font: inherit; color: inherit; background: var(--c-muted);
+    border: 1px solid var(--c-border); border-radius: 6px; padding: 1px 6px; }
+  .settings input[type="text"] { width: min(100%, 28em); }
+  .settings input[type="number"] { width: 6em; }
+  .settings .checks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .settings code { overflow-wrap: anywhere; }
+  .settings .buttons { display: flex; gap: 8px; }
+  .settings .buttons button { font: inherit; padding: 2px 12px; border-radius: 6px; border: 1px solid var(--c-border); background: var(--c-muted); color: inherit; cursor: pointer; }
+  .settings .buttons button[type="submit"] { border-color: var(--c-primary); }
+  .settings .buttons button:disabled { opacity: .5; cursor: default; }
   .applied { margin: 2px 0 0; }
   .summary .hint { margin-top: 6px; }
   .summary .doubts { margin: 4px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
@@ -176,13 +192,16 @@ function build(root, host) {
   let last = null; // the last status, to re-render without a fetch
   const applied = new Map(); // key -> the last Apply from session's result or error, kept across refreshes
   let notice = ''; // the last button's error, shown until the next click
+  let info = ''; // the last button's result, as notice is its error
+  let settings = null; // the settings panel's data while it is open (GET settings); the list waits under it
+  let settingsError = '';
 
   // A button's RPC, then a re-render. A refusal comes back as `{error}`.
   async function act(button, busy, what, call) {
     openMenu = null; // the re-render closes the menu
     button.disabled = true;
     button.textContent = busy;
-    notice = '';
+    notice = info = '';
     try {
       const r = await call();
       if (r?.error) notice = String(r.error);
@@ -395,8 +414,11 @@ function build(root, host) {
     const refresh = el('button', { class: 'link', type: 'button', text: s.polling ? 'polling…' : 'Refresh' });
     refresh.disabled = !!s.polling;
     refresh.addEventListener('click', () => act(refresh, 'polling…', 'poll', () => host.rpc('POST', 'poll')));
-    kids.push(el('p', { class: 'meta' }, refresh, meta.join(' · ')));
+    const gear = el('button', { class: 'link', type: 'button', text: 'Settings' });
+    gear.addEventListener('click', () => openSettings(gear));
+    kids.push(el('p', { class: 'meta' }, refresh, gear, meta.join(' · ')));
     if (notice) kids.push(el('p', { class: 'err', text: notice }));
+    if (info) kids.push(el('p', { class: 'meta', text: info }));
     const open = s.prs.filter((p) => !ended(p));
     const repos = [...new Set([...(s.config?.repos ?? []), ...open.map((p) => p.repo)])];
     for (const repo of repos) {
@@ -411,8 +433,93 @@ function build(root, host) {
     return kids;
   }
 
+  // The settings panel: what the config file holds, the API key and the repos aside, which stay in the file.
+  const ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE'];
+  async function openSettings(button) {
+    button.disabled = true;
+    notice = info = settingsError = '';
+    try {
+      settings = await host.rpc('GET', 'settings');
+    } catch (e) {
+      notice = `could not load the settings: ${e?.message || e}`;
+    }
+    if (settings) wrap.replaceChildren(...settingsPanel(settings));
+    else await load();
+  }
+  function settingsPanel(d) {
+    const s = d.settings;
+    const input = (props, value) => { const i = el('input', props); i.value = value; return i; };
+    const check = (label, on) => { const i = el('input', { type: 'checkbox' }); i.checked = on; return [i, el('label', {}, i, ` ${label}`)]; };
+    const field = (name, control, hint) => el('label', { class: 'field' }, el('span', { class: 'name', text: name }), control, hint && el('span', { class: 'hint', text: hint }));
+    const set = (legend, ...kids) => el('fieldset', {}, el('legend', { text: legend }), ...kids);
+    const list = (v) => input({ type: 'text' }, v.join(', '));
+    const repos = Object.keys(d.repos);
+    const skills = repos.map((r) => {
+      const from = s.skillsFrom?.[r] ?? 'base';
+      const base = el('input', { type: 'radio', name: `skills-${r}`, value: 'base' });
+      const pr = el('input', { type: 'radio', name: `skills-${r}`, value: 'pr' });
+      const num = input({ type: 'number', min: '1', 'aria-label': `${r}: PR number` }, from === 'base' ? '' : String(from));
+      (from === 'base' ? base : pr).checked = true;
+      num.addEventListener('input', () => { pr.checked = true; });
+      return { r, pr, num, el: el('div', { class: 'field' }, el('span', { class: 'name', text: r }),
+        el('label', {}, base, ' its base branch'), el('label', {}, pr, ' open PR #'), num) };
+    });
+    const [auto, autoLabel] = check('publish a trusted run\'s review when it ends', s.autoPublish);
+    const poll = input({ type: 'number', min: '1' }, String(s.pollMinutes));
+    const perPr = input({ type: 'number', min: '1' }, String(s.perPrMinMinutes));
+    const trusted = ASSOCIATIONS.map((a) => [a, ...check(a, s.trustedAssociations.includes(a))]);
+    const ignore = list(s.ignoreAuthors), skip = list(s.skipLabels), required = list(s.requiredSkills);
+    const save = el('button', { type: 'submit', text: 'Save' });
+    const cancel = el('button', { type: 'button', text: 'Cancel' });
+    const names = (i) => i.value.split(/[\s,]+/).filter(Boolean);
+    const form = el('form', { class: 'settings' },
+      el('p', { class: 'meta', text: 'PR Reviews settings' }),
+      settingsError && el('p', { class: 'err', text: settingsError }),
+      set('Review skills', el('p', { class: 'hint', text: 'Where each repo\'s review skills come from. A PR that is no longer open falls back to the base branch.' }), ...skills.map((x) => x.el)),
+      set('Publishing', autoLabel, el('p', { class: 'hint', text: 'Off: every review waits for Publish. A read-only review always does.' })),
+      set('Schedule', field('Poll every (minutes)', poll), field('At most one run per PR every (minutes)', perPr)),
+      set('Trusted authors', el('p', { class: 'hint', text: 'A PR by one of these runs in auto mode: it may build and run tests. Any other runs read-only.' }),
+        el('div', { class: 'checks' }, ...trusted.map((t) => t[2]))),
+      set('Lists', field('Ignored authors', ignore, 'Their PRs are not reviewed, and their comments start no run.'),
+        field('Skipped labels', skip, 'Repo labels the agent never picks.'),
+        field('Required skills', required, 'The skills a run checks the agent invoked. Empty turns the check off.')),
+      set('In the config file', el('p', {}, 'Repos: ', ...repos.flatMap((r, i) => [i ? ', ' : '', el('code', { text: `${r} → ${d.repos[r]}` })])),
+        el('p', { text: `API key: ${d.apiKeySet ? 'set' : 'not set: create one in Settings > API & Tokens'}.` }),
+        el('p', {}, 'These are changed in ', el('code', { text: d.file }), '.')),
+      el('div', { class: 'buttons' }, save, cancel));
+    cancel.addEventListener('click', () => { settings = null; settingsError = ''; load(); });
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      save.disabled = true;
+      const given = {
+        skillsFrom: Object.fromEntries(skills.map((x) => [x.r, x.pr.checked ? Number(x.num.value) : 'base'])),
+        autoPublish: auto.checked, pollMinutes: Number(poll.value), perPrMinMinutes: Number(perPr.value),
+        trustedAssociations: trusted.filter((t) => t[1].checked).map((t) => t[0]),
+        ignoreAuthors: names(ignore), skipLabels: names(skip), requiredSkills: names(required),
+      };
+      let r;
+      try {
+        r = await host.rpc('POST', 'settings', { settings: given });
+      } catch (e) {
+        r = { error: `could not save: ${e?.message || e}` };
+      }
+      if (r?.error) {
+        settingsError = String(r.error);
+        settings = { ...d, settings: given }; // what he typed stays
+        wrap.replaceChildren(...settingsPanel(settings));
+        return;
+      }
+      settings = null;
+      settingsError = '';
+      info = 'Settings saved.';
+      await load();
+    });
+    return [form];
+  }
+
   let timer = null;
   async function load() {
+    if (settings) return; // the open panel keeps what he typed: the list refreshes once it closes
     let kids;
     try {
       last = await host.rpc('GET', 'status');
@@ -420,7 +527,7 @@ function build(root, host) {
     } catch (e) {
       kids = [el('p', { class: 'err', text: `could not load status: ${e?.message || e}` })];
     }
-    if (timer !== null) wrap.replaceChildren(...kids); // not after unmount
+    if (timer !== null && !settings) wrap.replaceChildren(...kids); // not after unmount, nor over a panel opened meanwhile
   }
   // A click outside the open ⋯ menu, or Esc, closes it.
   const onClick = (e) => {

@@ -1003,7 +1003,14 @@ only where the session's folder has it; a plugin skill (`plugin:name`) always is
 applied without asking the agent is not checked.
 
 Config is `~/.config/cloudcli/pr-review.json` (mode 600, read again on every poll). `install.sh`
-seeds it once and never overwrites it:
+seeds it once and never overwrites it. The tab's **Settings** opens a panel in place of the list
+for the settings below that you'd change: where each repo's review skills come from, publishing,
+the schedule, the trusted associations, and the ignored authors, skipped labels and required
+skills. **Save** checks every value first (one bad value saves nothing and is named in the panel),
+writes them into the file, still mode 600, without touching its other keys, and uses them at once.
+The API key never reaches the page (the panel says only whether it is set), and the repos and
+their clones are shown but changed only in the file. A refresh doesn't redraw over the open panel.
+
 
 | Key | Default |
 |---|---|

@@ -1120,6 +1120,52 @@ const waitingFor = (e) => {
   return why.length ? `${why.join(' and ')} since the last review` : '';
 };
 
+// The settings the tab may change, each with its check (an error, or null). The rest of the file (apiKey,
+// repos, cloudcliUrl, model, promptFile, secretFiles, pruneDays) is never sent to the tab nor changed by it.
+const ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE'];
+const names = (v) => (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim() === x && x) ? null : 'must be a list of names');
+const minutes = (v) => (Number.isInteger(v) && v >= 1 ? null : 'must be a whole number of minutes, 1 or more');
+const SETTINGS = {
+  autoPublish: (v) => (typeof v === 'boolean' ? null : 'must be true or false'),
+  pollMinutes: minutes,
+  perPrMinMinutes: minutes,
+  trustedAssociations: (v) => names(v) ?? (v.every((x) => ASSOCIATIONS.includes(x)) ? null : `must be among ${ASSOCIATIONS.join(', ')}`),
+  ignoreAuthors: names,
+  skipLabels: names,
+  requiredSkills: names,
+  skillsFrom: (v, repos) => (v && typeof v === 'object' && !Array.isArray(v) && Object.entries(v).every(([r, f]) => repos.includes(r) && (f === 'base' || (Number.isInteger(f) && f > 0)))
+    ? null : 'must give each configured repo "base" or a PR number'),
+};
+
+function settingsJson(deps) {
+  const file = pathsOf(deps).config;
+  const raw = deps.io.readJson(file, null) ?? {};
+  const c = normalizeConfig(raw);
+  return { file, apiKeySet: !!c.apiKey, repos: c.repos, settings: Object.fromEntries(Object.keys(SETTINGS).map((k) => [k, c[k]])) };
+}
+
+// Writes the given settings into the config file, keeping every other key as it is, and uses them from now on.
+// All are checked first: one bad value saves nothing.
+function saveSettings(deps, given) {
+  if (!given || typeof given !== 'object' || Array.isArray(given)) return { error: 'no settings given' };
+  const file = pathsOf(deps).config;
+  let raw;
+  try {
+    raw = deps.io.readJson(file, null);
+  } catch (e) {
+    return { error: `config file ${file} is not valid JSON: ${e.message}` };
+  }
+  if (!raw) return { error: `config file missing: ${file}` };
+  const repos = Object.keys(normalizeConfig(raw).repos);
+  const errors = Object.entries(given).map(([k, v]) => (k in SETTINGS ? (SETTINGS[k](v, repos) && `${k} ${SETTINGS[k](v, repos)}`) : `${k} is not a setting the tab changes`)).filter(Boolean);
+  if (errors.length) return { error: errors.join('; ') };
+  deps.io.writeJsonAtomic(file, { ...raw, ...given }, 0o600);
+  const { config, problems } = loadConfig(deps.io, file);
+  sched.problems = problems;
+  if (!problems.length) deps.config = config;
+  return settingsJson(deps);
+}
+
 // The RPC routes. A refusal is a 200 with `error`: the tab's host.rpc keeps only the status of a non-2xx.
 // The poller holds the run lock, so POST checks it only to refuse while a --once holds it.
 export async function handle(deps, method, target, body) {
@@ -1139,6 +1185,8 @@ export async function handle(deps, method, target, body) {
   if (method === 'POST' && url.pathname === '/run') return reviewNow(deps, String(body?.key ?? ''), body?.allowClaude === true);
   if (method === 'POST' && url.pathname === '/apply') return applyFromSession(deps, String(body?.key ?? ''));
   if (method === 'POST' && url.pathname === '/publish') return publishNow(deps, String(body?.key ?? ''));
+  if (method === 'GET' && url.pathname === '/settings') return settingsJson(deps);
+  if (method === 'POST' && url.pathname === '/settings') return saveSettings(deps, body?.settings);
   return null;
 }
 

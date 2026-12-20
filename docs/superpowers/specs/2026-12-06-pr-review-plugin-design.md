@@ -217,6 +217,14 @@ review the whole PR again with them, and keeps a saved answer from being
 reused. If the file or the key is missing, the tab says how to fix it and
 nothing runs.
 
+The tab's settings panel reads `GET /settings` (`settingsJson`: the file's
+path, whether `apiKey` is set, the repos, and the keys in `SETTINGS`
+with their defaults, never the key itself) and saves with `POST /settings`
+(`saveSettings`): each given key must be in `SETTINGS` and pass its check,
+or nothing is written; then the file is written atomically with mode 600,
+its other keys as they were, and `deps.config` is replaced at once. While
+the panel is open, the tab's refresh neither fetches nor redraws.
+
 ### On disk
 
 - **Per PR, a worktree of Liran's clone: `<clone>.pr-review.<N>`**, for example

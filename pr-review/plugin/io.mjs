@@ -499,9 +499,10 @@ export function readJson(p, fallback) {
   try { s = fs.readFileSync(p, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; }
   return JSON.parse(s);
 }
-export function writeJsonAtomic(p, obj) {
+// `mode` for a file only its owner may read (the config holds an API key): the new file has it from the start.
+export function writeJsonAtomic(p, obj, mode) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const tmp = `${p}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', mode ? { mode } : {});
   fs.renameSync(tmp, p);
 }

@@ -596,7 +596,8 @@ if (domAt >= 0) {
   const intervals = new Set();
   const realSet = globalThis.setInterval;
   const realClear = globalThis.clearInterval;
-  globalThis.setInterval = (...a) => { const t = realSet(...a); intervals.add(t); return t; };
+  let refreshNow; // the tab's refresh, as its timer calls it
+  globalThis.setInterval = (...a) => { const t = realSet(...a); intervals.add(t); refreshNow = a[0]; return t; };
   globalThis.clearInterval = (t) => { intervals.delete(t); realClear(t); };
   const tab = await import('./index.js');
   const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
@@ -640,8 +641,11 @@ if (domAt >= 0) {
   const host = { rpc: async (m, p, b) => {
     if (m === 'POST') { posts.push([p, b]); return post(p); }
     calls.push(p);
-    return p === 'status' ? status : { text: 'log line <b>1</b>' };
+    return p === 'status' ? status : p === 'settings' ? settingsData : { text: 'log line <b>1</b>' };
   } };
+  const settingsData = { file: '/h/.config/cloudcli/pr-review.json', apiKeySet: true, repos: { 'Chaguar/committer': '/w/committer', 'Chaguar/common': '/w/common' },
+    settings: { autoPublish: true, pollMinutes: 10, perPrMinMinutes: 60, trustedAssociations: ['OWNER', 'MEMBER'], ignoreAuthors: ['coveralls'],
+      skipLabels: ['go'], requiredSkills: ['pr-review', 'tests'], skillsFrom: { 'Chaguar/committer': 997 } } };
   const c = document.getElementById('c');
   await tab.mount(c, host);
   const shadow = c.firstChild.shadowRoot;
@@ -925,6 +929,50 @@ if (domAt >= 0) {
   await tick();
   assert.equal(shadow.querySelector('p.err').textContent, 'publish failed: gh: HTTP 502 <b>', 'a failure shows inline, as text');
   post = async () => status;
+  // Settings: the panel replaces the list, shows what the file holds, and saves what he changed.
+  const gear = () => [...shadow.querySelectorAll('.meta button')].find((b) => b.textContent === 'Settings');
+  gear().click();
+  await tick();
+  const form = shadow.querySelector('form.settings');
+  assert.ok(form && !shadow.querySelector('section'), 'the panel in place of the list');
+  const radio = (repo, v) => form.querySelector(`input[name="skills-${repo}"][value="${v}"]`);
+  const prNum = (repo) => form.querySelector(`input[aria-label="${repo}: PR number"]`);
+  assert.deepEqual([radio('Chaguar/committer', 'pr').checked, prNum('Chaguar/committer').value, radio('Chaguar/common', 'base').checked, prNum('Chaguar/common').value],
+    [true, '997', true, ''], 'each repo\'s skills source');
+  const boxes = [...form.querySelectorAll('input[type="checkbox"]')];
+  const checkbox = (t) => boxes.find((b) => b.parentElement.textContent.trim() === t);
+  assert.deepEqual([checkbox('publish a trusted run\'s review when it ends').checked, checkbox('OWNER').checked, checkbox('COLLABORATOR').checked], [true, true, false]);
+  const texts = [...form.querySelectorAll('input[type="text"]')].map((i) => i.value);
+  assert.deepEqual(texts, ['coveralls', 'go', 'pr-review, tests']);
+  assert.match(form.textContent, /Chaguar\/committer → \/w\/committer.*API key: set\..*These are changed in \/h\/\.config\/cloudcli\/pr-review\.json/s, 'the repos and the key are shown, not edited');
+  radio('Chaguar/committer', 'base').checked = true;
+  prNum('Chaguar/common').value = '12';
+  prNum('Chaguar/common').dispatchEvent(new dom.window.Event('input'));
+  checkbox('COLLABORATOR').checked = true;
+  form.querySelectorAll('input[type="text"]')[2].value = 'pr-review  development,tests';
+  form.querySelectorAll('input[type="number"]')[2].value = '5'; // the two PR numbers come first
+  const statusCalls = calls.length;
+  await refreshNow();
+  assert.deepEqual([shadow.querySelector('form.settings'), calls.length], [form, statusCalls], 'a refresh tick neither fetches nor redraws over the open panel');
+  post = async (p) => (p === 'settings' ? { error: 'pollMinutes must be a whole number of minutes, 1 or more <b>' } : status);
+  form.querySelector('button[type="submit"]').click();
+  await tick();
+  assert.deepEqual(posts.at(-1), ['settings', { settings: { skillsFrom: { 'Chaguar/committer': 'base', 'Chaguar/common': 12 }, autoPublish: true, pollMinutes: 5, perPrMinMinutes: 60,
+    trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], skipLabels: ['go'], requiredSkills: ['pr-review', 'development', 'tests'] } }], 'every setting, as he set it');
+  const again = shadow.querySelector('form.settings');
+  assert.equal(again.querySelector('p.err').textContent, 'pollMinutes must be a whole number of minutes, 1 or more <b>', 'a refusal shows in the panel, as text');
+  assert.deepEqual([again.querySelectorAll('input[type="number"]')[2].value, again.querySelector('input[name="skills-Chaguar/common"][value="pr"]').checked], ['5', true], 'and what he typed stays');
+  post = async (p) => (p === 'settings' ? settingsData : status);
+  again.querySelector('button[type="submit"]').click();
+  await tick();
+  assert.ok(!shadow.querySelector('form.settings') && shadow.querySelector('section'), 'saved: the list is back');
+  assert.ok([...shadow.querySelectorAll('p.meta')].some((x) => x.textContent === 'Settings saved.'));
+  gear().click();
+  await tick();
+  shadow.querySelector('form.settings button[type="button"]').click();
+  await tick();
+  assert.ok(!shadow.querySelector('form.settings') && shadow.querySelector('section'), 'Cancel closes it');
+  post = async () => status;
   assert.equal(intervals.size, 1, 'one refresh timer while mounted');
   tab.unmount(c);
   assert.equal(intervals.size, 0, 'refresh timer cleared in unmount');
@@ -1100,7 +1148,7 @@ for (const [name, fn] of tests) {
     let n = 0;
     const io = {
       readJson: realIo.readJson, readText: realIo.readText,
-      writeJsonAtomic: (p, o) => { log('writeJsonAtomic', p); realIo.writeJsonAtomic(p, o); },
+      writeJsonAtomic: (p, o, mode) => { log('writeJsonAtomic', p); realIo.writeJsonAtomic(p, o, mode); },
       me: async () => 'liran-funaro',
       ghToken: async () => 'gho_faketoken_123456',
       listOpenPRs: async (repo) => { const v = prs[repo]; if (v instanceof Error) throw v; return v ?? []; },
@@ -1986,6 +2034,31 @@ for (const [name, fn] of tests) {
       const before = mk(undefined);
       await S.runOne(K, before.deps);
       assert.match(before.calls.runAgent[0].message, /the review skills changed/, 'reviewed before the plugin chose the skills: they changed');
+    }],
+    ['settings: the tab reads them without the API key, and a save checks every value and keeps the rest of the file', async () => {
+      const w = world();
+      const raw = { apiKey: 'cloudcli-key-123456', repos: { [REPO]: w.clone }, cloudcliUrl: 'http://x', model: 'opus', autoPublish: true };
+      fs.writeFileSync(w.paths.config, JSON.stringify(raw), { mode: 0o600 });
+      const got = await S.handle(w.deps, 'GET', '/settings');
+      assert.ok(!JSON.stringify(got).includes('cloudcli-key-123456'), 'the key never reaches the tab');
+      assert.deepEqual([got.apiKeySet, got.repos, got.file, got.settings.pollMinutes, got.settings.skillsFrom, Object.keys(got.settings).sort()],
+        [true, { [REPO]: w.clone }, w.paths.config, 10, {}, ['autoPublish', 'ignoreAuthors', 'perPrMinMinutes', 'pollMinutes', 'requiredSkills', 'skillsFrom', 'skipLabels', 'trustedAssociations']], 'defaults filled in');
+      const save = (settings) => S.handle(w.deps, 'POST', '/settings', { settings });
+      const file = () => JSON.parse(fs.readFileSync(w.paths.config, 'utf8'));
+      for (const [bad, why] of [[{ pollMinutes: 0 }, /pollMinutes must be a whole number of minutes, 1 or more/], [{ perPrMinMinutes: 1.5 }, /perPrMinMinutes must be/],
+        [{ autoPublish: 'yes' }, /autoPublish must be true or false/], [{ trustedAssociations: ['OWNER', 'ADMIN'] }, /trustedAssociations must be among OWNER, MEMBER/],
+        [{ skipLabels: ['go', ''] }, /skipLabels must be a list of names/], [{ ignoreAuthors: 'bob' }, /ignoreAuthors must be a list of names/],
+        [{ skillsFrom: { [REPO]: '997' } }, /skillsFrom must give each configured repo/], [{ skillsFrom: { 'O/other': 997 } }, /skillsFrom must give each configured repo/],
+        [{ apiKey: 'x' }, /apiKey is not a setting the tab changes/], [{ repos: {} }, /repos is not a setting/], [{ pollMinutes: 5, autoPublish: 1 }, /^autoPublish must be true or false$/]]) {
+        assert.match((await save(bad)).error, why, JSON.stringify(bad));
+      }
+      assert.deepEqual(file(), raw, 'a refused save writes nothing, not even its good values');
+      assert.equal((await save(undefined)).error, 'no settings given');
+      const r = await save({ pollMinutes: 5, skillsFrom: { [REPO]: 997 }, trustedAssociations: ['OWNER'], requiredSkills: [] });
+      assert.equal(r.error, undefined);
+      assert.deepEqual(file(), { ...raw, pollMinutes: 5, skillsFrom: { [REPO]: 997 }, trustedAssociations: ['OWNER'], requiredSkills: [] }, 'the rest of the file as it was');
+      assert.equal(fs.statSync(w.paths.config).mode & 0o777, 0o600, 'still readable by its owner only: it holds the key');
+      assert.deepEqual([r.settings.pollMinutes, w.deps.config.pollMinutes, w.deps.config.skillsFrom], [5, 5, { [REPO]: 997 }], 'used from now on, not from the next poll');
     }],
     ['config: skillsFrom is "base" or a PR number', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-cfg-'));
