@@ -200,6 +200,7 @@ const MARK = '(?:\\r?\\n)*<sub>🤖 AI-generated(?:, edited by Liran)?<\\/sub>[ 
 export const DISCLOSURE = "🤖 This review was written by an AI agent (Claude) and posted automatically from Liran's account. Comments marked 🤖 are AI-generated.";
 // The body without its mark, wherever it is (the top now, the foot on comments marked before).
 export const stripMark = (body) => (new RegExp(MARK).test(body) ? body.replace(new RegExp(MARK, 'g'), '\n\n').trim() : body);
+const hasMark = (body) => new RegExp(MARK).test(body ?? '');
 // A comment's body with the mark its origin calls for, on its first line: idempotent, and the other variant is replaced.
 // Liran's own comments (`liran-added`) are left exactly as he wrote them.
 export function withMark(body, origin) {
@@ -242,12 +243,36 @@ export function tagOrigins(live, posted) {
     if (p.liran) return 'liran-added';
     return ownText(p.body) !== c.body ? 'liran-edited' : 'agent';
   };
+  const raw = new Map((live?.comments ?? []).map((c) => [c.id, c.body]));
   return {
     body: live?.body ?? '',
-    comments: now.map((c) => ({ ...c, origin: origin(c) })),
+    comments: now.map((c) => ({ ...c, origin: origin(c), marked: hasMark(raw.get(c.id)) })),
+    // A draft the plugin last wrote before it marked at write time: its agent comments carry no mark yet.
+    legacy: !posted?.marked,
     deleted: (posted?.comments ?? []).filter((c) => !liveIds.has(c.id)),
     withContext: Object.fromEntries((live?.comments ?? []).map((c) => [c.id, stripMark(c.body)])),
   };
+}
+
+// The plan as written to the draft, its AI text marked, so a draft Liran submits on GitHub is marked too:
+// the agent's new threads and replies, its edits, and, in a legacy draft, the agent's comments (and the ones
+// he edited) that carry no mark yet. In a draft written since, an unmarked one is one he unmarked: it stays
+// so unless the agent rewrites it. His own comments stay as he wrote them, the context an audit adds under
+// them marked on its own.
+export function markAgentText(plan, tagged) {
+  const agent = (body) => withMark(body, 'agent');
+  const gone = new Set(plan.deletes);
+  const edited = new Set(plan.edits.map((x) => x.id));
+  const ai = new Map(tagged.comments.filter((c) => c.origin !== 'liran-added' && !gone.has(c.id)).map((c) => [c.id, c]));
+  const keep = (c) => tagged.legacy || c.marked; // a mark he did not take off
+  const edits = plan.edits.map((x) => {
+    const c = ai.get(x.id);
+    return c && (c.origin === 'agent' || keep(c)) ? { ...x, body: withMark(x.body, c.origin) } : x;
+  });
+  const backfill = !tagged.legacy ? [] : [...ai.values()].filter((c) => !c.marked && !edited.has(c.id))
+    .map((c) => ({ id: c.id, body: withMark(tagged.withContext?.[c.id] ?? c.body, c.origin) }));
+  return { ...plan, edits: [...edits, ...backfill],
+    threads: plan.threads.map((t) => ({ ...t, body: agent(t.body) })), replies: plan.replies.map((r) => ({ ...r, body: agent(r.body) })) };
 }
 
 export function extractReviewBlock(text) {

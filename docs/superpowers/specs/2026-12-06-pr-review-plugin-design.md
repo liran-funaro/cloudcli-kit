@@ -752,18 +752,28 @@ AI-written message clearly marked as from a bot.
   `pending-review`, so `needsYou` counts it. Liran's Publish ignores the
   audit.
 - **The marks.** Agent text only, as the first line, then a blank line
-  (Liran's call: the author sees it before the text), added by the plugin
-  just before the submit (the agent never writes it): each comment or reply
-  whose origin is `agent` starts with `<sub>🤖 AI-generated</sub>`, one
-  whose origin is `liran-edited` with `<sub>🤖 AI-generated, edited by
-  Liran</sub>`, and a `liran-added` one is left exactly as he wrote it.
-  `withMark` (logic.mjs) strips any mark first, wherever it is (the first
-  marks went at the foot), so it is never added twice, one variant replaces
-  the other, and a foot mark moves to the top. Each mark is an
+  (Liran's call: the author sees it before the text). The agent never writes
+  it: `markAgentText` (logic.mjs) adds it to the plan `write` sends, so a
+  held draft Liran submits on GitHub is marked too (Liran's call). Each new
+  thread and reply, and each edit of a comment whose origin is `agent`,
+  starts with `<sub>🤖 AI-generated</sub>`; an edit of a `liran-edited` one
+  with `<sub>🤖 AI-generated, edited by Liran</sub>` while its mark is still
+  there. A `liran-added` one is left exactly as he wrote it, the context an
+  audit adds under it marked on its own. posted.json says `marked: true` once
+  a write carried every mark (a partial write does not set it). A draft
+  without it is legacy: the next write also marks its unmarked `agent` and
+  `liran-edited` comments, the context kept, and Publish marks them as
+  before. In a draft written since, an AI comment with no mark is one Liran
+  unmarked (his call: he may), so neither a run nor Publish puts it back;
+  only the agent rewriting it does. At Publish, a mark still there is set to
+  its origin's variant, so an agent comment he edited says so. `withMark`
+  strips any mark first, wherever it is (the first marks went at the foot),
+  so it is never added twice, one variant replaces the other, and a foot
+  mark moves to the top. Each publish-time mark is an
   `updatePullRequestReviewComment` on a comment whose body changes.
-  `tagOrigins` compares bodies without the mark, and hands them to the agent
-  without it, so a marked draft (a publish that failed after marking) keeps
-  its origins.
+  `tagOrigins` compares bodies without the mark, hands them to the agent
+  without it, and says of each whether it carries one (`marked`), so origins
+  survive the marks.
 - **The body.** With a PR summary (`summary.md`): `🤖 This review was
   written by an AI agent (Claude) and posted automatically from Liran's
   account. Comments marked 🤖 are AI-generated.`, then the summary, then

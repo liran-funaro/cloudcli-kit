@@ -1109,10 +1109,13 @@ The review goes out under your account, so everything the agent wrote is marked 
 
 - each comment or reply the agent wrote starts with the line `<sub>🤖 AI-generated</sub>`, and one
   of the agent's that you edited with `<sub>🤖 AI-generated, edited by Liran</sub>`, so the author
-  sees it before the text. Your own comments get no mark. The agent never writes the mark: the
-  plugin adds it, by editing the comment just before the submit. It is never added twice, one
-  variant replaces the other when the origin changed, and a mark at the foot (comments marked before
-  it moved to the top) moves up;
+  sees it before the text. Your own comments get no mark; context the agent adds under one of
+  yours goes under its own `<sub>🤖 AI-added context:</sub>` line. The agent never writes the mark:
+  the plugin adds it as it writes the draft, so a draft you submit on GitHub yourself is marked too
+  (one written before this gets its marks on its next run, or at Publish). Take a mark off in the
+  draft and it stays off; keep it on a comment you edit and Publish turns it into the "edited by
+  Liran" one. It is never added twice, and a mark at the foot (comments marked before it moved to
+  the top) moves up;
 - a PR summary goes out as the review body, under the line `🤖 This review was written by an AI
   agent (Claude) and posted automatically from Liran's account. Comments marked 🤖 are
   AI-generated.`, followed by any body you started by hand. With no PR summary there is no body

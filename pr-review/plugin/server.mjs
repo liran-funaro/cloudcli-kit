@@ -735,7 +735,8 @@ export async function rankOne(key, deps) {
 // posted.json keeps the block too, so "Apply from session" knows it was applied.
 async function write(e, c, v, deps, me, answerFile) {
   const { io } = deps;
-  const { plan, block } = v;
+  const { block } = v;
+  const plan = L.markAgentText(v.plan, c.tagged);
   const at = new Date(deps.now());
   const backup = path.join(c.dir, 'backup', `${at.toISOString().replace(/:/g, '-')}.json`);
   io.writeJsonAtomic(backup, c.live);
@@ -748,8 +749,9 @@ async function write(e, c, v, deps, me, answerFile) {
   };
   const liran = new Set(c.tagged.comments.filter((x) => x.origin !== 'agent').map((x) => x.id));
   const edited = new Set(c.tagged.comments.filter((x) => x.origin === 'liran-edited').map((x) => x.id));
-  const savePosted = (d) => {
-    io.writeJsonAtomic(path.join(c.dir, 'posted.json'), { ...postedFrom(d, liran, edited), block });
+  // `marked`: every agent comment carried the mark as written (a partial write may have left some without).
+  const savePosted = (d, marked = true) => {
+    io.writeJsonAtomic(path.join(c.dir, 'posted.json'), { ...postedFrom(d, liran, edited), block, ...(marked || !c.tagged.legacy ? { marked: true } : {}) });
     delete e.rebuildPosted;
   };
   let reviewId;
@@ -767,7 +769,7 @@ async function write(e, c, v, deps, me, answerFile) {
     }, `${label} (partial write)`);
     // Best effort: record what landed, so the agent's new threads stay its own on the next run.
     try {
-      savePosted(await io.pendingReview(e.repo, e.number, me));
+      savePosted(await io.pendingReview(e.repo, e.number, me), false);
     } catch (re) {
       console.error(`pr-review: ${e.key}: re-read after partial write failed: ${re.message}`);
     }
@@ -809,7 +811,8 @@ async function toPublish(e, deps, me) {
   const summary = io.readText(path.join(dir, 'summary.md'), '');
   if (!live || (!live.comments.length && !summary.trim())) return null;
   const tagged = L.tagOrigins(live, io.readJson(path.join(dir, 'posted.json'), null));
-  const marks = live.comments.map((x, i) => ({ id: x.id, body: L.withMark(x.body, tagged.comments[i].origin) }))
+  // A legacy draft is marked now; in one marked as written, only a mark still there is set to its origin's variant.
+  const marks = live.comments.map((x, i) => ({ id: x.id, body: tagged.legacy || tagged.comments[i].marked ? L.withMark(x.body, tagged.comments[i].origin) : x.body }))
     .filter((m, i) => m.body !== live.comments[i].body);
   return { reviewId: live.id, marks, body: L.reviewBody(summary, live.body), texts: live.comments.map((x) => x.body),
     liran: tagged.comments.filter((x) => x.origin !== 'agent').map((x) => x.id) };
