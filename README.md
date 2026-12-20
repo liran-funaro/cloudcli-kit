@@ -457,6 +457,17 @@ background work survives:
 A resumed turn carries text only (a message with attachments starts a fresh run), and it runs with
 the model and effort its process was started with.
 
+**A queued message can go now, too.** Upstream's Queue sends "when this finishes", and it counts a
+turn that ended with background work running as unfinished until that work ends: a message queued
+behind a subagent waits for the subagent, however long it runs. While the process is held, the
+Queued card has a **Send now** button. It sends the message into the held process the same way,
+and background jobs keep running (`POST /api/kit/agents/:id/send-queued`; a 409 when nothing is
+held, or the message has files attached, since those start a fresh run that would stop the work):
+
+```
+[KIT] <session> sent its queued message into its held run
+```
+
 ## Waiting on background work
 
 When a turn ends with a background shell or a Monitor still running, CloudCLI holds the CLI's

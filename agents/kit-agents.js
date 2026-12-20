@@ -424,7 +424,7 @@ export function worktreesOf(folder) {
   }).filter(Boolean).map((w, i) => ({ ...w, label: i === 0 ? 'main' : path.basename(w.path) }));
 }
 
-export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn, moveSession, worktreesOf: listWorktrees = worktreesOf }) {
+export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn, sendQueued, moveSession, worktreesOf: listWorktrees = worktreesOf }) {
   const router = express.Router();
   const withSession = (handler) => (req, res) => {
     const id = req.params.sessionId;
@@ -476,6 +476,18 @@ export function createKitAgentsRoutes({ locate, liveOf, stopTask, interruptTurn,
     } catch (error) {
       return res.status(502).json({ error: error?.message || 'the interrupt did not take' });
     }
+  }));
+  // Send now: upstream's queue sends a message "when this finishes", and a turn
+  // that ended with background work running counts as unfinished until that work
+  // does -- however long it runs. A held process takes a message into its own
+  // stdin without stopping the work (patch 10), so a queued message may go now.
+  // Refused while a turn runs (the queue goes when it ends) and when nothing is live.
+  router.post('/:sessionId/send-queued', withSession(async (req, res, where) => {
+    if (!readAgentMap(where, liveOf(req.params.sessionId, where)).hold) {
+      return res.status(409).json({ error: 'not held for background work: the queue sends on its own' });
+    }
+    const out = await sendQueued(req.params.sessionId, where);
+    return res.status(out.status).json(out.body);
   }));
   // The folder chip. A move only changes where the session runs and which project
   // files it: the transcript stays put, as `cd <dir> && claude -r <id>` leaves it.
@@ -577,5 +589,38 @@ export async function kitAgentsRoutes() {
     return key ? Boolean(await runtime.kitInterruptTurn?.(key)) : false;
   };
   const { broadcastSessionUpserted } = await import('./modules/websocket/services/session-upsert-broadcast.service.js');
-  return createKitAgentsRoutes({ locate, liveOf, interruptTurn, moveSession: sessionMover(sessionsDb, broadcastSessionUpserted), stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
+  // Upstream's own queued send (scheduled-message-dispatcher's
+  // sendClaimedQueuedMessage), less its wait for background work.
+  const { sessionDraftsDb } = await import('./modules/database/index.js');
+  const { chatRunRegistry, runDetachedChatTurn } = await import('./modules/websocket/index.js');
+  const { readQueuedChatMessage } = await import('./shared/utils.js');
+  const { providerRuntimeService } = await import('./modules/providers/index.js');
+  const sendQueued = async (sessionId, { row }) => {
+    const appId = row.session_id;
+    if (chatRunRegistry.isProcessing(appId)) return { status: 409, body: { error: 'a turn is running' } };
+    const [candidate] = sessionDraftsDb.listQueuedMessages(appId);
+    if (!candidate) return { status: 404, body: { error: 'nothing is queued' } };
+    const message = readQueuedChatMessage(candidate.queuedMessage);
+    // Files start a fresh run (the held stream carries text), and a fresh run
+    // replaces the held one and stops its work: that is upstream's Send anyway.
+    if (message?.attachments?.length) {
+      return { status: 409, body: { error: 'it has files attached, which would stop the background work' } };
+    }
+    if (!sessionDraftsDb.claimQueuedMessage(candidate)) return { status: 409, body: { error: 'already sent' } };
+    if (!message) {
+      sessionDraftsDb.deleteEmptyDraft(candidate.userId, candidate.sessionId);
+      return { status: 404, body: { error: 'nothing is queued' } };
+    }
+    // Not awaited: it settles when the turn it starts ends.
+    runDetachedChatTurn({ sessionId: candidate.sessionId, userId: candidate.userId, content: message.content,
+      options: { ...message.options, attachments: message.attachments } }, { runtime: providerRuntimeService })
+      .then((result) => {
+        if (!result.started && result.error === 'A run was already in progress for this session.') sessionDraftsDb.restoreQueuedMessage(candidate);
+        else sessionDraftsDb.deleteEmptyDraft(candidate.userId, candidate.sessionId);
+      })
+      .catch((error) => { note(sessionId, `queued send failed: ${error?.message || error}`); sessionDraftsDb.restoreQueuedMessage(candidate); });
+    console.log(`[KIT] ${appId} sent its queued message into its held run`);
+    return { status: 202, body: { sent: true } };
+  };
+  return createKitAgentsRoutes({ locate, liveOf, interruptTurn, sendQueued, moveSession: sessionMover(sessionsDb, broadcastSessionUpserted), stopTask: (key, taskId) => runtime.stopClaudeSDKTask(key, taskId) });
 }

@@ -60,11 +60,11 @@
 .chat-messages-pane > div.sticky > div:first-child > [role="status"]{display:none!important}
 /* The steer card, while the turn is blocked in a call: why it waits, and a way out. */
 [data-kit-steer-wait]{display:none!important}
-.kit-steer-int{margin-top:6px;border:1px solid hsl(var(--primary)/.4);background:hsl(var(--background)/.7);color:hsl(var(--primary));
+.kit-steer-int,.kit-queue-send{margin-top:6px;border:1px solid hsl(var(--primary)/.4);background:hsl(var(--background)/.7);color:hsl(var(--primary));
   border-radius:6px;padding:2px 10px;font-size:12px;cursor:pointer}
-.kit-steer-int:hover{background:hsl(var(--primary)/.1)}
-.kit-steer-int:disabled{opacity:.6;cursor:default}
-.kit-steer-int:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
+.kit-steer-int:hover,.kit-queue-send:hover{background:hsl(var(--primary)/.1)}
+.kit-steer-int:disabled,.kit-queue-send:disabled{opacity:.6;cursor:default}
+.kit-steer-int:focus-visible,.kit-queue-send:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:2px}
 /* The folder chip: where the next turn runs. */
 .kit-cwd{position:relative;flex:none;margin-left:6px}
 .kit-cwd.kit-cwd-head{margin:0}
@@ -108,7 +108,10 @@
       ...options,
       headers: token() ? { Authorization: `Bearer ${token()}` } : {},
     });
-    if (!res.ok) throw Object.assign(new Error(`${res.status}`), { status: res.status });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw Object.assign(new Error(body.error || `${res.status}`), { status: res.status });
+    }
     return res.json();
   };
 
@@ -452,6 +455,52 @@
         : Date.now() - interruptFailedAt < 5000 ? 'The interrupt did not take' : 'Interrupt and send';
       if (button.textContent !== label) button.textContent = label;
     }
+    decorateQueue();
+  }
+
+  // Send now, on the Queued card. Upstream's queue sends "when this finishes",
+  // and a turn that ended with background work running counts as unfinished
+  // until that work ends, however long it runs. A held process takes a message
+  // without stopping the work (patch 10), so the card can send it now.
+  const queueCards = () => [...document.querySelectorAll('div[class*="rounded-t-none"][class*="border-dashed"][class*="border-primary/25"]')];
+  let queueSending = null; // the session a send was asked for
+  let queueFailed = { at: 0, why: '' };
+  function decorateQueue() {
+    const held = Boolean(state.map?.hold);
+    const cards = queueCards();
+    if (!held || !cards.length) queueSending = null;
+    for (const card of cards) {
+      const column = card.querySelector('.min-w-0.flex-1');
+      if (!column) continue;
+      let button = column.querySelector(':scope > .kit-queue-send');
+      if (!held) { button?.remove(); continue; }
+      if (!button) {
+        button = el('button', 'kit-queue-send', 'Send now');
+        button.type = 'button';
+        button.addEventListener('click', () => sendQueued());
+        column.append(button);
+      }
+      const failed = Date.now() - queueFailed.at < 5000;
+      button.title = failed ? `Not sent: ${queueFailed.why}.`
+        : 'Sends it into the session now, without waiting for its background work. Background jobs keep running.';
+      const busy = queueSending === state.sessionId;
+      button.disabled = busy;
+      const label = busy ? 'Sending…' : failed ? 'Not sent' : 'Send now';
+      if (button.textContent !== label) button.textContent = label;
+    }
+  }
+  async function sendQueued() {
+    if (queueSending) return;
+    const id = state.sessionId;
+    queueSending = id;
+    decorateQueue();
+    try {
+      await api('/send-queued', { method: 'POST' }, id);
+    } catch (error) {
+      queueSending = null;
+      queueFailed = { at: Date.now(), why: error.message };
+    }
+    await tick();
   }
   async function interrupt() {
     if (interrupting) return;

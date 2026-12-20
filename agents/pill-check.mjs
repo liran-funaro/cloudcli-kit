@@ -187,6 +187,30 @@ assert.notEqual(window.getComputedStyle(freeCard).display, 'none', "and upstream
 current = { ...blockedMap, main: { ...blockedMap.main, running: false, interruptible: false, waitingOn: null } };
 await window.eval('new Promise((r) => setTimeout(r, 3100))');
 assert.equal(document.querySelector('.kit-steer-int'), null, 'once the turn ends, the button goes');
+for (const c of document.querySelectorAll('[class*="rounded-t-none"]')) c.remove();
+
+// The queued card while the process is held for background work: upstream sends
+// it only when that work ends, so Send now asks the server to send it at once.
+const queuedCard = `<div class="settings-content-enter mx-auto mb-2 chat-content-width rounded-xl rounded-t-none border border-dashed border-primary/25 bg-primary/[0.04] px-3 py-2"><div class="flex items-start gap-2.5"><span></span><div class="min-w-0 flex-1"><div class="flex items-center gap-1.5"><span>Queued</span><span class="normal-case">· Will send when this finishes</span></div><p>do Y next</p></div><div class="flex shrink-0 items-center gap-0.5"><button>edit</button><button>delete</button></div></div></div>`;
+document.body.insertAdjacentHTML('beforeend', queuedCard);
+current = { ...blockedMap, hold: { since: now - 60_000, until: now + 600_000 }, main: { ...blockedMap.main, running: true, interruptible: false, waitingOn: null } };
+const sends = [];
+window.fetch = async (url, options = {}) => {
+  if (options.method === 'POST') { sends.push(String(url)); return { ok: true, status: 202, json: async () => ({ sent: true }) }; }
+  return reply(current);
+};
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+const sendNow = document.querySelector('.kit-queue-send');
+assert.equal(sendNow?.textContent, 'Send now', 'a message queued behind background work can be sent now');
+assert.match(sendNow.title, /background jobs keep running/i, 'and it says the work is not stopped');
+sendNow.click();
+await settle();
+assert.deepEqual(sends, ['/api/kit/agents/s2/send-queued'], 'the button asks the server to send this session\'s queued message');
+assert.equal(sendNow.textContent, 'Sending…', 'and says so until the card goes');
+current = { ...current, hold: null, main: { ...current.main, running: true, interruptible: true } };
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+assert.equal(document.querySelector('.kit-queue-send'), null, 'a queue behind a running turn goes on its own when the turn ends: no button');
+for (const c of document.querySelectorAll('[class*="rounded-t-none"]')) c.remove();
 
 // The folder chip: where the next turn runs, and a way to change it.
 let cwdInfo = { folder: '/r-wt', exists: true, pending: false,

@@ -180,6 +180,32 @@ assert.equal(await post('/s1/interrupt'), 409, 'no turn runs: nothing to interru
 assert.equal(sent.length, 2);
 server.close();
 
+// Send now: a queued message goes into a process held for its background work,
+// which upstream's queue holds back until that work ends. Refused otherwise.
+let liveQ = { running: true, keys: new Set(['k1']), hold: { since: Date.now() - 1000, until: Date.now() + 60_000 } };
+const queued = [];
+let queueAnswer = { status: 202, body: { sent: true } };
+const qApp = express();
+qApp.use(createKitAgentsRoutes({
+  locate: () => bw,
+  liveOf: () => liveQ,
+  stopTask: async () => false,
+  interruptTurn: async () => false,
+  sendQueued: async (id) => { queued.push(id); return queueAnswer; },
+}));
+const qServer = qApp.listen(0);
+const qPost = (p) => fetch(`http://127.0.0.1:${qServer.address().port}${p}`, { method: 'POST' }).then((r) => r.status);
+assert.equal(await qPost('/s1/send-queued'), 202, 'a held session sends its queued message now');
+assert.deepEqual(queued, ['s1'], 'for that session');
+queueAnswer = { status: 404, body: { error: 'nothing is queued' } };
+assert.equal(await qPost('/s1/send-queued'), 404, 'what the sender says goes back to the page');
+liveQ = { running: true, keys: new Set(['k1']), hold: null };
+assert.equal(await qPost('/s1/send-queued'), 409, 'a running turn sends its queue itself when it ends');
+liveQ = { running: false, keys: new Set(), hold: null };
+assert.equal(await qPost('/s1/send-queued'), 409, 'nothing live: the queue is already free to go');
+assert.equal(queued.length, 2, 'refusals never reach the sender');
+qServer.close();
+
 // The session's folder: kept by the kit, set through the route, refused unless it is a real directory.
 const { readSessionCwd, sessionMover } = await import(`${pkg}/dist-server/server/kit-agents.js`);
 const row = { session_id: 'app1', provider: 'claude', provider_session_id: 'claude1', project_path: '/r', jsonl_path: transcript };
