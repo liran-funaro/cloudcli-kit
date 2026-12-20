@@ -488,8 +488,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const from = cfg.skillsFrom?.[e.repo];
   const skillsPr = Number.isInteger(from) && from !== n && open.some((p) => p.number === from) ? from : null;
   const skillsRev = skillsPr ? await io.fetchHead(clone, e.repo, skillsPr) : `refs/pr-review/${n}-base`;
-  const skillNames = cfg.requiredSkills.filter((s) => !s.includes(':'));
-  const replaced = (p) => skillNames.some((s) => p === `.claude/skills/${s}` || p.startsWith(`.claude/skills/${s}/`));
+  // Every skill that copy has, not only the required ones: a skill one of them calls (doc-audit) is the
+  // chosen copy's too. A skill only the PR has stays, and rule 2 still holds the PR for it.
+  const skills = await io.skillTrees(wt.path, skillsRev);
+  const replaced = (p) => skills.some((s) => p === s.dir || p.startsWith(`${s.dir}/`));
   const hits = L.touchesClaudeConfig(await io.changedFiles(wt.path, `refs/pr-review/${n}-base`)).filter((p) => !replaced(p));
   // Liran's "Review anyway" allows those files as they were: a later push that leaves them as he allowed
   // them runs as any PR does, and one that changes any of them is skipped again. The states are of the
@@ -518,9 +520,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
   }
   const mode = L.chooseMode(pr.association, cfg.trustedAssociations);
   writeIfDifferent(path.join(wt.path, '.claude', 'settings.local.json'), settingsLocal(mode));
-  const skills = await io.overlaySkills(wt.path, skillsRev, skillNames);
-  e.skillsDirs = skills.map((s) => s.dir);
-  save(deps); // so a crash leaves a record of what to put back
+  // Recorded before they are put in place, with the worktree, so a crash partway leaves what to put back.
+  Object.assign(e, { worktree: wt.path, skillsDirs: skills.map((s) => s.dir) });
+  save(deps);
+  await io.overlaySkills(wt.path, skillsRev, skills);
   const skillsTree = skills.length ? skills.map((s) => `${s.dir} ${s.tree}`).join(', ') : undefined;
   Object.assign(e, { worktree: wt.path, mode, title: pr.title, draft: pr.draft });
   if (e.importable && !e.sessionFolder) await importSession(e, clone, deps);

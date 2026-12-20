@@ -383,17 +383,20 @@ export async function fileStates(worktree, paths, rev = 'HEAD') {
   }));
   return Object.fromEntries(paths.map((p) => [p, at.get(p) ?? 'deleted']));
 }
-// The review skills. Each named skill that `rev` has replaces the PR's own copy in `worktree`, in the
-// index too, so the session loads the skills Liran chose rather than the PR's. Answers the replaced
-// directories with their tree ids. A `.claude` or `.claude/skills` that is a symlink is refused: the
-// writes would land outside the worktree.
-export async function overlaySkills(worktree, rev, names) {
+// The review skills: every skill directory `rev` has, each with its tree id.
+export async function skillTrees(worktree, rev) {
+  const out = await git(worktree, ['ls-tree', '-z', rev, '--', '.claude/skills/']);
+  return out.split('\0').filter(Boolean).map((l) => l.split('\t')).filter(([meta]) => meta.split(' ')[1] === 'tree')
+    .map(([meta, dir]) => ({ dir, tree: meta.split(' ')[2] }));
+}
+
+// Each of `trees` (from skillTrees) replaces the PR's own copy in `worktree`, in the index too, so the
+// session loads the skills Liran chose rather than the PR's. A `.claude` or `.claude/skills` that is a
+// symlink is refused: the writes would land outside the worktree.
+export async function overlaySkills(worktree, rev, trees) {
   for (const d of ['.claude', '.claude/skills']) {
     if (fs.lstatSync(path.join(worktree, d), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${d} is a symlink in ${worktree}`);
   }
-  const out = names.length ? await git(worktree, ['ls-tree', '-z', rev, '--', ...names.map((n) => `.claude/skills/${n}`)]) : '';
-  const trees = out.split('\0').filter(Boolean).map((l) => l.split('\t')).filter(([meta]) => meta.split(' ')[1] === 'tree')
-    .map(([meta, dir]) => ({ dir, tree: meta.split(' ')[2] }));
   for (const { dir } of trees) {
     await git(worktree, ['rm', '-rfq', '--ignore-unmatch', '--', dir]);
     await git(worktree, ['checkout', rev, '--', dir]);

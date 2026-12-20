@@ -204,14 +204,16 @@ every review for **Publish** (a read-only one is always held). `skillsFrom`
 (default `{}`) says per repo where the review skills come from: `"base"` (the
 default) or an open PR's number; anything else is a config problem. `prepare`
 reads that copy (`refs/pr-review/<n>-base`, or `fetchHead` of that PR while it
-is open) and, after rule 2, `io.overlaySkills` puts each repo skill of
-`requiredSkills` that it has in place of the PR's, in the index too. It refuses
-a `.claude` or `.claude/skills` that is a symlink. The entry keeps
-`skillsDirs` (saved at once) and `skillsTree` (the directories' tree ids);
+is open), lists every skill directory that copy has (`io.skillTrees`), and,
+after rule 2, `io.overlaySkills` puts each in place of the PR's, in the index
+too. It refuses a `.claude` or `.claude/skills` that is a symlink. The entry
+keeps `skillsDirs` and the worktree, saved before the overlay starts, and
+`skillsTree` (the directories' tree ids);
 `putSkillsBack` (`io.restoreSkills`: reset, checkout from HEAD, clean, on
 those directories only) runs when the run ends, and before `ensureWorktree`
 for a run a crash cut off. Rule 2 ignores the PR's changes inside the
-replaced directories, since they never load. A run whose `skillsTree` differs
+replaced directories, since they never load; a skill only the PR has is not
+replaced, so a change to it still holds the PR. A run whose `skillsTree` differs
 from the last review's adds the reason `skills`, which asks the agent to
 review the whole PR again with them, and keeps a saved answer from being
 reused. If the file or the key is missing, the tab says how to fix it and
