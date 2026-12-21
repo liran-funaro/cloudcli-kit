@@ -425,6 +425,8 @@ function shapeErrors(d, saved) {
  * without one (his comments are then not audited). An agree's `context` goes under his text (`withContext`), as an edit;
  * an audit without it removes an earlier one.
  */
+// The pr-review skill's severities that block an approval (it writes them as `**Minor**` and so on).
+const BLOCKING = /\*\*(?:Critical|Major|Minor)\*\*/;
 export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '' } = {}) {
   const shape = shapeErrors(desired, saved);
   if (shape.length) return { ok: false, errors: shape };
@@ -515,6 +517,14 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
   // Omitted agent comments are deleted; omitted liran-* comments are left alone.
   for (const c of tagged.comments) if (c.origin === 'agent' && !kept.has(c.id)) plan.deletes.push(c.id);
 
+  // Approved means nits and suggestions only: a finding the pr-review skill rates Minor or worse, left in the draft, says otherwise.
+  if (desired.agentApproved === true) {
+    const edits = new Map(plan.edits.map((x) => [x.id, x.body]));
+    const draft = [...tagged.comments.filter((c) => (kept.has(c.id) || c.origin !== 'agent') && !plan.deletes.includes(c.id)).map((c) => ({ ...c, body: edits.get(c.id) ?? c.body })),
+      ...plan.threads, ...plan.replies.map((r) => ({ ...r, path: `thread ${r.threadId}` }))];
+    const open = draft.filter((x) => BLOCKING.test(x.body)).map((x) => `${x.path}${x.line == null ? '' : `:${x.line}`}`);
+    if (open.length) errors.push(`"agentApproved" is true, but the draft has a Minor or worse finding (${open.join(', ')}): approved means nits and suggestions only. Set it to false while such a finding stands`);
+  }
   // A block with no `body` (or `brief`) keeps the last one: sessions briefed before it existed were told to omit it.
   plan.summary = desired.body ?? previousSummary;
   plan.brief = desired.brief ?? previousBrief;

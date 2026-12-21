@@ -112,6 +112,19 @@ const tests = [
       [{ status: 'merged' }, 'merged']]) assert.equal(L.agentApproved({ ...e, ...over }), false, why);
     assert.equal(L.agentApproved({ ...e, myApprovedSha: 'h0' }), true, 'his approval of an older commit does not count');
     assert.deepEqual(L.validateDesired({ ...PRIO, agentApproved: 'yes', comments: [] }, L.tagOrigins(null, null), new Set(), new Map()).errors, ['"agentApproved" must be true or false']);
+    // Approved means nits and suggestions only (#919, #968, #991 were approved with a fresh Minor in the same review).
+    const anchors = new Map([['a.go', { RIGHT: new Map([[2, 0]]), LEFT: new Map() }]]);
+    const live = { id: 'r', body: '', comments: [{ id: 'c1', path: 'a.go', line: 2, body: '⚠️ **Major** 🔴: kept' }, { id: 'c2', path: 'a.go', line: 2, body: 'his: ⚠️ **Minor**: x' }] };
+    const tagged = L.tagOrigins(live, { id: 'r', body: '', comments: [live.comments[0]] });
+    const v = (comments, removed, o = {}) => L.validateDesired({ ...PRIO, agentApproved: true, comments, removed, audit: removed?.length ? [] : [{ id: 'c2', verdict: 'agree' }], ...o }, tagged, new Set(['t1']), anchors);
+    const errs = (...a) => (v(...a).errors ?? []).join();
+    assert.match(errs([{ path: 'a.go', line: 2, body: '⚠️ **Minor** 🟡: new' }], [{ id: 'c2', reason: 'r' }]), /"agentApproved" is true, but the draft has a Minor or worse finding \(a\.go:2\)/, 'a new Minor');
+    assert.match(errs([{ id: 'c1' }], [{ id: 'c2', reason: 'r' }]), /finding \(a\.go:2\)/, 'an agent comment it keeps');
+    assert.match(errs([], [], { audit: [{ id: 'c2', verdict: 'agree' }] }), /finding \(a\.go:2\)/, 'his Minor, left in the draft');
+    assert.match(errs([{ replyTo: 't1', body: '**Critical**: still open' }], [{ id: 'c2', reason: 'r' }]), /thread t1/, 'a reply');
+    assert.equal(v([{ id: 'c1', body: '⚠️ **Nit** 🔵: smaller' }, { path: 'a.go', body: '⚠️ **Nit**: x' }], [{ id: 'c2', reason: 'r' }]).ok, true, 'nits only: approved');
+    assert.equal(v([], [{ id: 'c2', reason: 'r' }]).ok, true, 'c1 left out is deleted: nothing stands');
+    assert.equal(v([{ path: 'a.go', line: 2, body: '⚠️ **Minor**: new' }], [], { agentApproved: false }).ok, true, 'not approved: any finding');
   }],
   ['recover running on start', () => {
     const s = L.recoverOnStart({ repos: {}, prs: { k: { status: 'running', runStartedAt: 5 }, j: { status: 'slow', runStartedAt: 9, recoverFrom: 3 }, i: { status: 'done' } } });
