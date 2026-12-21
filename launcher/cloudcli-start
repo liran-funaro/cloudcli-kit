@@ -5082,6 +5082,74 @@ RVPY
   rm -rf "$TD31"
 fi
 
+# --- patch 32: Stop for a CLI CloudCLI started, after its run is over ---------
+# A run ends while its process works on: a Monitor fires, or a background task
+# finishes, and the CLI starts a turn of its own. The run registry has nothing
+# running, so the running-sessions list takes the busy CLI for one a terminal
+# has open -- "Running in the Claude CLI", canInterrupt false -- and the page
+# dims Stop. That is right for a terminal's CLI and wrong for CloudCLI's own
+# child, which its Stop reaches (patch 4). The liveness entry now carries its
+# pid, and a CLI whose parent is this server is listed as interruptible, with
+# no "in the Claude CLI" label. sessions.service.js is restored from its
+# original by patch 23 above; the liveness service keeps its own .kitorig.
+LVS="$PKG/dist-server/server/modules/providers/services/claude-cli-liveness.service.js"
+if [[ -f $LVS && -f $SSV ]]; then
+  if ! grep -q KIT "$LVS"; then
+    cp "$LVS" "$LVS.kitorig"
+  elif [[ -f $LVS.kitorig ]]; then
+    cp "$LVS.kitorig" "$LVS"
+  fi
+  TD32="$(mktemp -d)"
+  cp "$LVS" "$TD32/lvs"; cp "$SSV" "$TD32/ssv"
+  if python3 - "$LVS" "$SSV" <<'OWNPY'
+import sys
+
+lvs_path, ssv_path = sys.argv[1:3]
+lvs, ssv = (open(p).read() for p in (lvs_path, ssv_path))
+
+def put(text, old, new, what):
+    if text.count(old) != 1:
+        sys.exit('own CLI: %s anchor moved (%d matches)' % (what, text.count(old)))
+    return text.replace(old, new, 1)
+
+lvs = put(lvs, "    return { providerSessionId, startedAt };\n",
+          "    // KIT: the pid, so the sessions service can tell its own CLIs apart (patch 32).\n"
+          "    return { providerSessionId, startedAt, pid };\n", 'liveness entry')
+ssv = put(ssv, "export const sessionsService = {\n",
+          "// KIT: whether a CLI is this server's own child, which its Stop reaches (patch 32).\n"
+          "function kitOwnChild(pid) {\n"
+          "    if (!Number.isInteger(pid)) {\n"
+          "        return false;\n"
+          "    }\n"
+          "    try {\n"
+          "        const stat = process.getBuiltinModule('fs').readFileSync(`/proc/${pid}/stat`, 'utf8');\n"
+          "        return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) === process.pid;\n"
+          "    }\n"
+          "    catch {\n"
+          "        return false;\n"
+          "    }\n"
+          "}\n"
+          "export const sessionsService = {\n", 'helper')
+ssv = put(ssv, "                canInterrupt: false,\n                statusText: 'Running in the Claude CLI',\n",
+          "                canInterrupt: kitOwnChild(live.pid),\n"
+          "                ...(kitOwnChild(live.pid) ? {} : { statusText: 'Running in the Claude CLI' }),\n",
+          'busy CLI entry')
+for p, text in ((lvs_path, lvs), (ssv_path, ssv)):
+    open(p, 'w').write(text)
+print('own CLI stops: applied')
+OWNPY
+  then
+    if ! node --check "$LVS" >/dev/null 2>&1 || ! node --check "$SSV" >/dev/null 2>&1; then
+      cp "$TD32/lvs" "$LVS"; cp "$TD32/ssv" "$SSV"
+      echo "WARNING: the own CLI patch broke syntax, reverted" >&2
+    fi
+  else
+    cp "$TD32/lvs" "$LVS"; cp "$TD32/ssv" "$SSV"
+    echo "WARNING: own CLI stops NOT patched -- an anchor moved (error above); Stop stays dimmed while CloudCLI's CLI works after its run" >&2
+  fi
+  rm -rf "$TD32"
+fi
+
 # --- anchor self-check ------------------------------------------------------
 # Every patch above hangs off something upstream happens to do: a Tailwind
 # class, a CSS variable, a localStorage key. None of that is a published

@@ -1,4 +1,4 @@
-// Checks patch 4 and patch 2 item (33): Stop stops the turn and everything the session still
+// Checks patches 4 and 32 and patch 2 item (33): Stop stops the turn and everything the session
 // runs, held process included, and the page offers it while only background work runs.
 //
 //   node launcher/stop-check.mjs <package dir>
@@ -95,6 +95,24 @@ assert.deepEqual([st.out.steered.length, st.out.sent, st.out.errors, st.out.json
 st = steerer(null, [{ path: 'x.png' }]);
 await st.run();
 assert.deepEqual([st.out.sent, st.out.errors], [0, ['STEER_UNAVAILABLE']], 'with attachments it is refused: a send would start a new run and end the held one');
+
+// The running-sessions list: a busy CLI with no running run is upstream's
+// "Running in the Claude CLI", not interruptible -- right for a terminal's CLI,
+// wrong for one CloudCLI started, which its Stop reaches. Its own children are
+// told apart by their parent pid.
+const sessSrc = fs.readFileSync(path.join(pkg, 'dist-server/server/modules/providers/services/sessions.service.js'), 'utf8');
+const ownStart = sessSrc.indexOf('function kitOwnChild(');
+assert.ok(ownStart >= 0, 'the sessions service tells its own CLIs apart');
+const ownChild = new Function('fs', `${sessSrc.slice(ownStart, sessSrc.indexOf('\n}\n', ownStart) + 2)};return kitOwnChild`)(fs);
+const { spawn } = await import('node:child_process');
+const child = spawn('sleep', ['5']);
+assert.equal(ownChild(child.pid), true, 'a CLI this server started is its own');
+assert.equal(ownChild(1), false, 'any other process is not');
+assert.equal(ownChild(undefined), false, 'nor is an entry with no pid');
+child.kill();
+assert.match(sessSrc, /canInterrupt: kitOwnChild\(live\.pid\)/, 'the busy CLI entry is interruptible when it is its own');
+assert.match(fs.readFileSync(path.join(pkg, 'dist-server/server/modules/providers/services/claude-cli-liveness.service.js'), 'utf8'),
+  /return \{ providerSessionId, startedAt, pid \};/, 'the liveness entry carries its pid');
 
 // The page: the abort callback and Esc follow canAbortSession, and the activity tab draws
 // its Stop button on its own condition. Both must hold while only background work runs.

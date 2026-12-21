@@ -244,6 +244,7 @@ agent api auto: applied
 agent api sessions: applied
 plugin badge: applied
 reviews feed: applied
+own CLI stops: applied
 anchors: 7/7 ok
 ```
 
@@ -427,7 +428,11 @@ does, into that same CLI, which reads it at its next tool call (a steer with att
 refused: sending them starts a new run, which would end the held one).
 The page offers it there as well: upstream's *Background work…* tab draws no Stop, and Esc is
 unbound, because both wait for a turn. Patch 2 item (33) opens both gates while background work
-runs, so the tab's Stop and Esc work as they do during a turn.
+runs, so the tab's Stop and Esc work as they do during a turn. And when the CLI is busy with no
+run -- a Monitor fired, or a task finished, after the turn ended -- upstream takes it for one a
+terminal has open, labels it *Running in the Claude CLI* and dims Stop. Patch 32 tells
+CloudCLI's own CLI apart by its parent pid, so its Stop stays live; a terminal's CLI keeps the
+label and the dimmed button.
 
 Always on.
 
