@@ -80,6 +80,7 @@ const CSS = `
   .pill.pending { color: #d29922; } /* Primer attention, 5.7:1 on #2a2a2a */
   .pill.published { color: #4493f8; } /* Primer accent, 4.6:1 on #2a2a2a */
   .pill.busy { color: var(--c-primary); }
+  .pill.running { color: #0d1117; background: #39c5cf; border-color: transparent; font-weight: 600; } /* cyan, 9.6:1 */
   /* The agent's priority: P0 and P1 filled (white on each is 4.6:1), P2 in attention yellow, P3 muted. */
   .pill.prio { font-weight: 600; cursor: help; }
   .pill.unranked { font-weight: 500; border-style: dashed; }
@@ -153,7 +154,7 @@ const MERGE = {
   UNSTABLE: ['checks failing', 'pending', 'Mergeable, but some status checks are failing'],
   BLOCKED: ['blocked', '', 'Not mergeable yet: a required review or check is missing'],
 };
-const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|queued)/.test(st) ? 'busy'
+const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|slow)/.test(st) ? 'running' : /^queued/.test(st) ? 'busy'
   : st === 'pending-review' ? 'pending' : st === 'published-review' ? 'published' : '');
 // The order inside a repo: waiting (anything not reviewed), pending-review, published-review, approved, drafts.
 const rank = (p) => (p.draft || p.dependsOn?.length ? 4 : p.approved ? 3 : p.status === 'published-review' ? 2 : p.status === 'pending-review' ? 1 : 0);

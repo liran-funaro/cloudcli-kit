@@ -773,6 +773,8 @@ if (domAt >= 0) {
   assert.deepEqual([icon(40).getAttribute('data-state'), icon(933).getAttribute('data-state'), icon(933).getAttribute('color')], ['closed', 'open', '#3fb950']);
   assert.equal(rowOf(7).querySelector('.pill.run').className, 'pill run failed', 'a failed run is a red pill');
   assert.equal(rowOf(24).querySelector('.pill.run').className, 'pill run busy', 'queued is in the accent colour');
+  assert.deepEqual([20, 21].map((n) => rowOf(n).querySelector('.pill.run').className), ['pill run running', 'pill run running'], 'running and slow');
+  assert.match(css0(), /\.pill\.running \{ color: #0d1117; background: #39c5cf;/, 'a running review stands out: cyan');
   assert.equal(rowOf(25).querySelector('.pill.run').className, 'pill run merged');
   for (const [n, cls, txt] of [[30, 'pending', 'pending-review'], [34, 'pending', 'pending-review'], [31, 'published', 'published-review']]) {
     const pill = rowOf(n).querySelector('.pill.run');
