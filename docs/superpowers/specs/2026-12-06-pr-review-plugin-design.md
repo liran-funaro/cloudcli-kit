@@ -972,9 +972,17 @@ order, newest end first. Each row shows:
   notification does: it dispatches the `notification:navigate` message its
   service worker posts, which switches to the chat tab and routes to
   `/session/<id>` with no reload (the plugin host has no navigation call).
-  With no service worker, or if the page is not at a session 300 ms later
-  (a CloudCLI that no longer takes the message), the link loads the page; a
-  modified or middle click keeps the browser's new tab.
+  An address with no service worker (plain http on a hostname rather than
+  localhost: the browser hides `navigator.serviceWorker`, so the app never
+  listens for that message) routes through the history API instead, a
+  `pushState` with React Router's entry state and a `popstate` its
+  `BrowserRouter` follows, then clicks the main tab bar's first tab, Chat
+  (the tablist holding the `PR Reviews` tab). If the page is not at a
+  session 300 ms after the message (a CloudCLI that no longer takes it),
+  the link loads the page; a modified or middle click keeps the browser's
+  new tab. Both paths were run in headless Chromium against the real
+  bundle, with the PR Reviews tab mounted: Chat selected, no page load,
+  and Back with none either.
 
 A blue dot before the title ("Needs you") marks a row whose `needsYou` is
 set: open, not a draft, and at `pending-review` or `agentApproved`. The

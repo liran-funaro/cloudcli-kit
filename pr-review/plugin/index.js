@@ -184,16 +184,25 @@ function el(tag, props = {}, ...kids) {
 }
 
 // Opens a session in the app without a reload, as a click on one of CloudCLI's notifications does: the message its
-// service worker posts switches to the chat tab and routes to the session. With no service worker (an insecure
-// origin), or a CloudCLI that no longer takes the message (the page is still not there a moment later), the link
-// loads the page as before. A modified or middle click keeps the browser's own handling (a new tab).
+// service worker posts switches to the chat tab and routes to the session. On an address with no service worker
+// (plain http other than localhost), the session is routed to through the history API, which the app's router
+// follows, and the tab bar's first tab, Chat, is clicked. If the app does not take the message (the page is not at
+// a session a moment later), the link loads the page. A modified or middle click keeps the browser's new tab.
 function openInApp(ev, id) {
-  const sw = navigator.serviceWorker;
-  if (!sw || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  if (ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
   ev.preventDefault();
   const href = ev.currentTarget.getAttribute('href');
-  sw.dispatchEvent(new MessageEvent('message', { data: { type: 'notification:navigate', sessionId: id } }));
-  setTimeout(() => { if (!location.pathname.startsWith('/session/')) location.assign(href); }, 300);
+  const sw = navigator.serviceWorker;
+  if (sw) {
+    sw.dispatchEvent(new MessageEvent('message', { data: { type: 'notification:navigate', sessionId: id } }));
+    setTimeout(() => { if (!location.pathname.startsWith('/session/')) location.assign(href); }, 300);
+    return;
+  }
+  // The state React Router keeps on each entry, so its back and forward still count right.
+  history.pushState({ usr: null, key: Math.random().toString(36).slice(2, 10), idx: (history.state?.idx ?? 0) + 1 }, '', href);
+  dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+  document.querySelector('[role="tablist"] [role="tab"][aria-label^="PR Reviews"]')?.closest('[role="tablist"]')
+    ?.querySelector('[role="tab"]')?.click();
 }
 
 function build(root, host) {

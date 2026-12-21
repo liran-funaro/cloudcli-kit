@@ -752,9 +752,30 @@ if (domAt >= 0) {
     assert.equal(click(), true);
     await new Promise((r) => setTimeout(r, 350));
     assert.deepEqual(fakeLoc.assigned, ['/session/sess-1'], 'it falls back to loading the page');
+    // No service worker (plain http on a hostname): routed through the history API, which the app's router follows,
+    // and the tab bar's first tab, Chat, is clicked.
     Object.defineProperty(globalThis.navigator, 'serviceWorker', { value: undefined, configurable: true });
-    assert.equal(click(), false, 'no service worker: the link as it is');
-    delete globalThis.location;
+    const bar = document.createElement('div');
+    bar.setAttribute('role', 'tablist');
+    const clicked = [];
+    for (const name of ['Chat', 'Shell', 'PR Reviews, 2 pending']) {
+      const t = document.createElement('button');
+      Object.assign(t, { onclick: () => clicked.push(name) });
+      t.setAttribute('role', 'tab'); t.setAttribute('aria-label', name);
+      bar.append(t);
+    }
+    document.body.append(bar);
+    const pushed = [], popped = [];
+    globalThis.history = { state: { usr: null, key: 'k', idx: 3 }, pushState(st, _, url) { pushed.push([st.idx, url]); this.state = st; } };
+    globalThis.PopStateEvent = dom.window.PopStateEvent;
+    globalThis.dispatchEvent = (e) => popped.push(e.type);
+    fakeLoc.assigned.length = 0;
+    assert.equal(click(), true, 'no page load');
+    assert.deepEqual([pushed, popped, clicked], [[[4, '/session/sess-1']], ['popstate'], ['Chat']], 'routed in the app, then the Chat tab');
+    await new Promise((r) => setTimeout(r, 350));
+    assert.deepEqual(fakeLoc.assigned, [], 'and no load after');
+    bar.remove();
+    for (const k of ['location', 'history', 'PopStateEvent', 'dispatchEvent']) delete globalThis[k];
   }
   assert.ok(text.includes(`next run after ${hhmm(next)}`), 'next run time');
   assert.ok(text.includes('partial write — backup at /x'), 'failed detail');
