@@ -360,7 +360,7 @@ def kit_names(pattern):
 #
 # Only commands checked against the CLI over that channel are listed, which is
 # why the list is short and hand-kept: `claude -p --input-format stream-json`
-# answers each of these itself, instantly, with no model call. The CLI
+# answers each of these itself, the first five instantly, with no model call. The CLI
 # advertises its whole list (63 here, skills and plugins included) in the init
 # frame of every run -- the honest fix is to read that, which upstream should do
 # and a substitution cannot: the server drops the frame before the browser sees
@@ -375,8 +375,12 @@ CLI_CMDS = (
     '{name:"/model",description:"Show the model and effort, or switch one: '
     '/model haiku",namespace:"builtin",type:"cli"},'
     '{name:"/clear",description:"Start a fresh context -- the transcript above '
-    'stays on screen",namespace:"builtin",type:"cli"}]'
+    'stays on screen",namespace:"builtin",type:"cli"},'
+    '{name:"/recap",description:"A few lines on where this session stands",'
+    'namespace:"builtin",type:"cli"}]'
 )
+# /recap is the one that calls the model: the CLI writes the recap it shows on
+# returning to a session, from the conversation, and answers with it as a reply.
 # namespace:"builtin" is what the menu groups and colours by, so these sit with
 # the app's own built-ins rather than under "Other".
 # The provider has to be named by the function the gate is inserted INTO, not by

@@ -330,8 +330,9 @@ URL.
 - **The model menu shows each model's description.** Every option carries one and the menu
   component renders it when given it; the model menu never passed it.
 - **The CLI's own commands are in the command menu**: `/compact`, `/context`, `/usage`,
-  `/model` and `/clear`, each answered by the CLI itself. They are inserted into the composer
-  rather than executed, and sending the line does the work. Claude sessions only.
+  `/model`, `/clear` and `/recap`, each answered by the CLI itself. They are inserted into the
+  composer rather than executed, and sending the line does the work. `/recap` answers with the
+  few lines the CLI shows when you return to a session, as a reply. Claude sessions only.
 - **Enter makes a newline, ⌘/Ctrl+Enter sends.** This flips the default of the app's own *Send
   by Ctrl+Enter* setting (Quick Settings → Input Settings). A browser that already stored a
   choice keeps it; the toggle works both ways.
