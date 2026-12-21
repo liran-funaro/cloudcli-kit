@@ -971,7 +971,14 @@ refuses a `true` while the draft as written would hold a finding the
 pr-review skill rates `**Minor**`, `**Major**` or `**Critical**` (a new
 thread, a reply, an agent comment kept, or one of Liran's left in), naming
 where: approved means nits and suggestions only, and #919, #968 and #991
-were approved beside a fresh Minor. `L.agentApproved`
+were approved beside a fresh Minor. It refuses one too while
+`L.openFindings` (from the review threads `prepare` reads) lists a published
+finding still waiting on the author: a thread from Liran's account, not
+resolved and not outdated, its first comment (marks and context stripped)
+rated Minor or worse (`⚠️ **Minor**`, after any `(line N)`, or his `Minor:`),
+and no comment in it from anyone else. #919 was approved again with five
+such threads open. A thread the author answered, or one on old code, stays
+the agent's call. `L.agentApproved`
 holds while that is the last reviewed commit, no run is due, and Liran's
 own latest approval (`myApprovedSha`, from the per-repo GraphQL query) is
 not of that commit. The row shows a green `agent-approved` pill. Nothing

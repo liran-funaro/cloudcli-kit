@@ -138,6 +138,7 @@ async function threads(repo, number) {
   }
 }
 
+export const reviewThreads = threads;
 export async function threadIds(repo, number) {
   return new Set((await threads(repo, number)).map((t) => t.id));
 }

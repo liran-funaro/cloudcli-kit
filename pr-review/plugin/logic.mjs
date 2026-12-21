@@ -427,7 +427,15 @@ function shapeErrors(d, saved) {
  */
 // The pr-review skill's severities that block an approval (it writes them as `**Minor**` and so on).
 const BLOCKING = /\*\*(?:Critical|Major|Minor)\*\*/;
-export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '' } = {}) {
+// A finding rated Minor or worse, as the agent writes it (`⚠️ **Minor** 🟡:`, after any `(line N)`) or as Liran does (`Minor:`).
+const RATED = /^\s*(?:\([^)]*\)\s*)?(?:⚠️\s*)?(?:\*\*)?(?:critical|major|minor)\b/i;
+// The published findings still waiting on the author: threads from Liran's account, open and on current code, rated
+// Minor or worse, that no one else has answered. Not the draft's own (`draftIds`): validateDesired reads those as written.
+export const openFindings = (threads, me, draftIds = new Set()) => threads
+  .filter((t) => !t.isResolved && !t.isOutdated && t.comments.nodes.length && t.comments.nodes.every((c) => c.author?.login === me)
+    && !draftIds.has(t.comments.nodes[0].id) && RATED.test(ownText(t.comments.nodes[0].body)))
+  .map((t) => ({ id: t.id, path: t.path, line: t.line ?? t.originalLine }));
+export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [] } = {}) {
   const shape = shapeErrors(desired, saved);
   if (shape.length) return { ok: false, errors: shape };
   const errors = [];
@@ -524,6 +532,8 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       ...plan.threads, ...plan.replies.map((r) => ({ ...r, path: `thread ${r.threadId}` }))];
     const open = draft.filter((x) => BLOCKING.test(x.body)).map((x) => `${x.path}${x.line == null ? '' : `:${x.line}`}`);
     if (open.length) errors.push(`"agentApproved" is true, but the draft has a Minor or worse finding (${open.join(', ')}): approved means nits and suggestions only. Set it to false while such a finding stands`);
+    const waiting = openFindings.map((t) => `thread ${t.id} at ${t.path}${t.line == null ? '' : `:${t.line}`}`);
+    if (waiting.length) errors.push(`"agentApproved" is true, but published findings rated Minor or worse are still open with no answer from the author (${waiting.join(', ')}): set it to false until they are addressed`);
   }
   // A block with no `body` (or `brief`) keeps the last one: sessions briefed before it existed were told to omit it.
   plan.summary = desired.body ?? previousSummary;

@@ -893,7 +893,8 @@ state, the mode, `imported` and the run status. A blue dot before the title mark
 badge counts: open, not a draft, and either at `pending-review` (a held review, a failed publish,
 or a draft of yours) or `agent-approved`. That green pill means the agent would approve the PR as
 it stands (its block's `agentApproved`, judged on every run; a block that approves while the draft
-still holds a Minor, Major or Critical finding, the agent's or yours, is sent back): it never approves on GitHub, and
+still holds a Minor, Major or Critical finding, the agent's or yours, or while one already published
+is open, on current code, and unanswered by anyone else, is sent back): it never approves on GitHub, and
 neither does the plugin, so the PR waits for your own review and approval. It holds for the commit
 the agent judged, goes when new commits wait for a run, and clears once you approve that commit. The row's actions (Open session, the log, Apply
 from session, Publish, Review now) are in its **⋯** menu on the right, so they take no width; a

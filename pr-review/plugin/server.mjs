@@ -431,7 +431,7 @@ async function missingSkills(e, cfg, deps) {
 function check(block, c, io, seen) {
   if (!block) return { ok: false, errors: ['no ```json block at the end of the reply'] };
   const v = L.validateDesired(block, c.tagged, c.threadIds, c.anchors, io.readText(path.join(c.dir, 'summary.md'), ''),
-    { saved: !!seen, previousBrief: io.readText(path.join(c.dir, 'brief.md'), '') });
+    { saved: !!seen, previousBrief: io.readText(path.join(c.dir, 'brief.md'), ''), openFindings: c.openFindings });
   const stale = v.ok && seen ? L.staleEdits(block, seen, c.tagged) : [];
   return stale.length ? { ok: false, errors: stale } : { ...v, block };
 }
@@ -570,8 +570,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
   if (baseline && (await io.reachable(clone, baseline))) fs.writeFileSync(since, await io.diff(clone, baseline, head));
   else if (baseline) notes.push(`The PR's history was rewritten (force-push): the last reviewed commit ${baseline} is gone, so there is no since-last.patch. Review the whole diff.patch.`);
   fs.writeFileSync(path.join(ctx, 'discussion.md'), await io.discussion(e.repo, n, e.lastEventAt ?? 0));
-  const threadIds = await io.threadIds(e.repo, n);
+  const threads = await io.reviewThreads(e.repo, n);
+  const threadIds = new Set(threads.map((t) => t.id));
   const live = await io.pendingReview(e.repo, n, me);
+  const openFindings = L.openFindings(threads, me, new Set((live?.comments ?? []).map((x) => x.id)));
   let posted = io.readJson(path.join(dir, 'posted.json'), null);
   // Released from the old body bug with no posted.json: what wasn't in the draft before the plugin's first write is the agent's.
   if (!posted && live && e.rebuildPosted) posted = postedFrom(live, new Set((firstBackup(dir, io)?.comments ?? []).map((x) => x.id)));
@@ -585,7 +587,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // The labels the agent may pick, the priority ones aside (the plugin adds those from `priority`).
   const labels = choosable(await io.repoLabels(e.repo), deps);
   fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
-  return { pr, head, wt, dir, ctx, live, tagged, threadIds, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree };
+  return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree };
 }
 
 // The PR's own skills back in its worktree, as its commit has them: between runs the worktree is clean.

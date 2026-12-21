@@ -125,6 +125,27 @@ const tests = [
     assert.equal(v([{ id: 'c1', body: '⚠️ **Nit** 🔵: smaller' }, { path: 'a.go', body: '⚠️ **Nit**: x' }], [{ id: 'c2', reason: 'r' }]).ok, true, 'nits only: approved');
     assert.equal(v([], [{ id: 'c2', reason: 'r' }]).ok, true, 'c1 left out is deleted: nothing stands');
     assert.equal(v([{ path: 'a.go', line: 2, body: '⚠️ **Minor**: new' }], [], { agentApproved: false }).ok, true, 'not approved: any finding');
+    // Published findings (#919: five open threads, the author silent, and still approved).
+    const me = 'liran-funaro';
+    const th = (id, bodies, o = {}) => ({ id, path: 'ci.yml', line: 116, isResolved: false, isOutdated: false,
+      comments: { nodes: bodies.map(([who, body], i) => ({ id: `${id}c${i}`, author: { login: who }, body })) }, ...o });
+    const threads = [
+      th('t1', [[me, 'minor: add -race to the Makefile']]),
+      th('t2', [[me, '<sub>🤖 AI-generated</sub>\n\n(line 40) ⚠️ **Major** 🔴: x\n\n<sub>🤖 AI-added context:</sub>\n\nmore']]),
+      th('t3', [[me, '⚠️ **Minor** 🟡: answered'], ['author', 'done']]),
+      th('t4', [[me, '⚠️ **Nit** 🔵: a nit']]),
+      th('t5', [[me, 'Minor: resolved']], { isResolved: true }),
+      th('t6', [[me, 'Minor: on old code']], { isOutdated: true }),
+      th('t7', [['author', 'Minor: their own note']]),
+      th('t8', [[me, '⚠️ **Minor**: in the draft']]),
+      th('t9', [[me, 'Is this a minor point? no rating']]),
+      th('t10', [[me, '⚠️ **Minor** 🟡: x'], [me, '<sub>🤖 AI-generated</sub>\n\nStill open.']]),
+    ];
+    assert.deepEqual(L.openFindings(threads, me, new Set(['t8c0'])).map((t) => t.id), ['t1', 't2', 't10'],
+      'his and the agent\'s rated Minor or worse, open, current and unanswered; not answered, resolved, outdated, nits, others\', the draft\'s or unrated');
+    const pub = (o) => L.validateDesired({ ...PRIO, agentApproved: true, comments: [], audit: [] }, L.tagOrigins(null, null), new Set(), new Map(), '', o);
+    assert.match((pub({ openFindings: L.openFindings(threads, me) }).errors ?? []).join(), /published findings rated Minor or worse are still open with no answer from the author \(thread t1 at ci\.yml:116, /);
+    assert.equal(pub({ openFindings: [] }).ok, true, 'none open: approved');
   }],
   ['recover running on start', () => {
     const s = L.recoverOnStart({ repos: {}, prs: { k: { status: 'running', runStartedAt: 5 }, j: { status: 'slow', runStartedAt: 9, recoverFrom: 3 }, i: { status: 'done' } } });
@@ -1213,7 +1234,7 @@ for (const [name, fn] of tests) {
       reachable: async () => true,
       latestSubmittedReviewSha: async () => null,
       discussion: async () => '# Discussion\n',
-      threadIds: async () => new Set(),
+      reviewThreads: async () => [],
       pendingReview: async () => null,
       sessionRows: async () => [],
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
@@ -1974,6 +1995,15 @@ for (const [name, fn] of tests) {
       assert.deepEqual(inputs, [['UpdatePullRequestReviewComment', { pullRequestReviewCommentId: 'f2', body: A('sharper') }]], 'f1 kept, f2 edited, nothing deleted');
       assert.deepEqual(posted().map((x) => x.at(-1)), [A('general'), A('sharper')]);
       assert.equal(w.pr1().status, 'reviewed');
+    }],
+    ['run: an approval with a published finding still open is sent back, and the second answer stands', async () => {
+      const t = { id: 'T1', path: 'a.go', line: 2, isResolved: false, isOutdated: false, comments: { nodes: [{ id: 'x1', author: { login: 'liran-funaro' }, body: 'Minor: rename it' }] } };
+      const w = world({ replies: [block({ body: 'x', comments: [], agentApproved: true }), block({ body: 'x', comments: [], agentApproved: false })],
+        io: { reviewThreads: async () => [t] } });
+      w.deps.config.requiredSkills = [];
+      await S.runOne(K, w.deps);
+      assert.match(w.calls.runAgent[1].message, /still open with no answer from the author \(thread T1 at a\.go:2\)/);
+      assert.deepEqual([w.pr1().status, w.pr1().agentApproved], ['reviewed', false]);
     }],
     ['run: 404 starts a new session', async () => {
       const w = world({ entries: entry({ sessionId: 's-old', briefed: true, promptId: PROMPT_ID, sessionFolder: undefined }), replies: [{ status: 404, error: 'Session "s-old" was not found' }, block({ body: 'x', comments: [] })] });
