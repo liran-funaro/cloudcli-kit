@@ -44,7 +44,7 @@ assert.equal(await abort('nope'), false, 'a session with no process is not abort
 
 // The websocket's abort: a held process (turn over, work running) is stopped too.
 const chatSrc = lift(mod('websocket/services/chat-websocket.service.js'), 'handleChatAbort');
-const handler = (run, background) => {
+const handler = (run, background, live = true) => {
   const out = { aborted: [], errors: [], completed: [] };
   const fn = new Function('readRequiredSessionId', 'sendProtocolError', 'chatRunRegistry', 'sessionsDb',
     `${chatSrc};return handleChatAbort`)(
@@ -52,7 +52,7 @@ const handler = (run, background) => {
     (ws, code) => out.errors.push(code),
     { getRun: () => run, completeRunIfCurrent: (r) => out.completed.push(r) },
     { getSessionById: () => ({ provider: 'claude' }) });
-  const deps = { runtime: { abort: async (p, id) => { out.aborted.push([p, id]); return true; }, hasBackgroundWork: () => background } };
+  const deps = { runtime: { abort: async (p, id) => { out.aborted.push([p, id]); return live; }, hasBackgroundWork: () => background } };
   return { run: () => fn({}, { sessionId: 's1' }, deps), out };
 };
 let h = handler({ status: 'running', provider: 'claude' }, false);
@@ -66,7 +66,35 @@ await h.run();
 assert.deepEqual(h.out.aborted, [['claude', 's1']], 'even when the run has left the registry: the provider comes from the session');
 h = handler({ status: 'completed', provider: 'claude' }, false);
 await h.run();
-assert.deepEqual([h.out.aborted, h.out.errors], [[], ['NO_ACTIVE_RUN']], 'nothing running: refused, as upstream does');
+assert.deepEqual([h.out.aborted, h.out.errors], [[['claude', 's1']], []],
+  'a turn the CLI started itself, to relay a finished task, is stopped though its run is over and no work is left');
+h = handler({ status: 'completed', provider: 'claude' }, false, false);
+await h.run();
+assert.deepEqual(h.out.errors, ['NO_ACTIVE_RUN'], 'no process to stop: refused, as upstream does');
+
+// Steer: with no running run, the message goes the way a send does, into the held
+// CLI, rather than being refused while that CLI works on.
+const steerSrc = lift(mod('websocket/services/chat-websocket.service.js'), 'handleChatSteer');
+const steerer = (run, attachments = []) => {
+  const out = { steered: [], sent: 0, errors: [], json: [] };
+  const fn = new Function('resolveSendTarget', 'UUID_PATTERN', 'randomUUID', 'readVerifiedAttachments',
+    'sendProtocolError', 'chatRunRegistry', 'isImageAttachmentDescriptor', 'sendJson',
+    `${steerSrc};return handleChatSteer`)(
+    () => ({ sessionId: 's1', provider: 'claude' }), /^m$/, () => 'm', () => attachments,
+    (ws, code) => out.errors.push(code), { getRun: () => run }, () => false, (ws, frame) => out.json.push(frame.kind));
+  const deps = { runtime: { steer: async () => { out.steered.push(1); return true; } } };
+  return { run: () => fn({}, { sessionId: 's1', content: 'go left', messageId: 'm' }, deps, async () => { out.sent += 1; }), out };
+};
+let st = steerer({ status: 'running' });
+await st.run();
+assert.deepEqual([st.out.steered.length, st.out.sent, st.out.errors], [1, 0, []], 'a running turn is steered, as upstream does');
+st = steerer({ status: 'completed' });
+await st.run();
+assert.deepEqual([st.out.steered.length, st.out.sent, st.out.errors, st.out.json], [0, 1, [], ['chat_steer_accepted']],
+  'no running run: the steer is sent, and the page is told it went');
+st = steerer(null, [{ path: 'x.png' }]);
+await st.run();
+assert.deepEqual([st.out.sent, st.out.errors], [0, ['STEER_UNAVAILABLE']], 'with attachments it is refused: a send would start a new run and end the held one');
 
 // The page: the abort callback and Esc follow canAbortSession, and the activity tab draws
 // its Stop button on its own condition. Both must hold while only background work runs.

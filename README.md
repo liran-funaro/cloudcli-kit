@@ -234,7 +234,8 @@ frontend: 26/27 applied -- sidebar default, model description, ctrl+enter to sen
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
 chat: applied stop always stops, stop stops the work, stop ends the process, waiting ceiling, ...,
-  token counter guard, ..., waiting route, stop reaches a held process
+  token counter guard, ..., waiting route, stop reaches a held process, steer reaches a held
+  process, steer takes the send, steer is handed the send
 token usage: applied counter after compaction
 file reads: upstream reader, ~ expanded
 worktrees: applied / broadcast: applied / sessions feed: applied
@@ -419,7 +420,11 @@ directions, so it ends the session's background work as well: every subagent, ba
 and Monitor is asked to stop, the turn is interrupted, and the CLI process is closed. Upstream
 interrupts the turn and lets go of the CLI's stdin, but a CLI with work left goes on running it.
 And a turn that already ended with work running could not be stopped at all: upstream answers
-`NO_ACTIVE_RUN`, and the page drops it. The kit's Stop reaches that held process too.
+`NO_ACTIVE_RUN`, and the page drops it. Neither could a turn the CLI starts on its own, to relay
+a background task that finished: the run is over, though the agent works on. The kit's Stop
+stops whatever process the session has, and a steer with no running run goes the way a send
+does, into that same CLI, which reads it at its next tool call (a steer with attachments is still
+refused: sending them starts a new run, which would end the held one).
 The page offers it there as well: upstream's *Background work…* tab draws no Stop, and Esc is
 unbound, because both wait for a turn. Patch 2 item (33) opens both gates while background work
 runs, so the tab's Stop and Esc work as they do during a turn.

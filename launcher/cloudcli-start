@@ -2104,15 +2104,39 @@ STOP_HELD = (                                             # (old, new, label)
     "    if (!run || run.status !== 'running') {\n"
     "        sendProtocolError(ws, 'NO_ACTIVE_RUN', `Session \"${sessionId}\" has no active run.`, sessionId);\n",
     "    if (!run || run.status !== 'running') {\n"
-    "        // KIT: a turn that ended with background work running leaves its\n"
-    "        // process held for that work. No run, but work: Stop stops it.\n"
+    "        // KIT: a run can be over while its process works on: held for its\n"
+    "        // background work, or in a turn the CLI started itself to relay a\n"
+    "        // finished task. Stop stops whatever process the session has.\n"
     "        const kitProvider = run?.provider ?? sessionsDb.getSessionById(sessionId)?.provider;\n"
-    "        if (kitProvider && dependencies.runtime.hasBackgroundWork?.(sessionId)) {\n"
-    "            await dependencies.runtime.abort(kitProvider, sessionId);\n"
+    "        if (kitProvider && await dependencies.runtime.abort(kitProvider, sessionId)) {\n"
     "            return;\n"
     "        }\n"
     "        sendProtocolError(ws, 'NO_ACTIVE_RUN', `Session \"${sessionId}\" has no active run.`, sessionId);\n",
     'stop reaches a held process')
+# Steer has the same gate: upstream refuses it unless the run is running, and
+# the runtime refuses it once its run has completed. A turn the CLI started on
+# its own -- relaying a finished task -- is neither, so the page's steer was
+# turned away while the agent worked on. With no running run, a text steer
+# goes the way a send does: into the held CLI (patch 10's route), which reads
+# it at the next tool call, or as a new run when no process is left.
+# Attachments are still refused: a send with them starts a fresh run, which
+# would end the held process and its work.
+STEER_HELD = [
+    ('steer reaches a held process', "    const run = chatRunRegistry.getRun(sessionId);\n"
+     "    const steered = run?.status === 'running'\n",
+     "    const run = chatRunRegistry.getRun(sessionId);\n"
+     "    // KIT: no running run -- the CLI may be in a turn of its own (patch 4).\n"
+     "    if (kitSend && run?.status !== 'running' && attachments.length === 0) {\n"
+     "        sendJson(ws, { kind: 'chat_steer_accepted', sessionId, messageId, timestamp: new Date().toISOString() });\n"
+     "        await kitSend();\n"
+     "        return;\n"
+     "    }\n"
+     "    const steered = run?.status === 'running'\n", 1),
+    ('steer takes the send', "async function handleChatSteer(ws, data, dependencies) {\n",
+     "async function handleChatSteer(ws, data, dependencies, kitSend = null) {\n", 1),
+    ('steer is handed the send', "                    await handleChatSteer(ws, data, dependencies);\n",
+     "                    await handleChatSteer(ws, data, dependencies, () => handleChatSend(ws, userId, data, dependencies));\n", 1),
+]
 
 # --- patch 5 ----------------------------------------------------------------
 # Raw: this is JS source, so a backslash in it belongs to the JS ('\n' is a
@@ -3041,6 +3065,11 @@ else:
 held_stop = edit(chat if chat is not None else open(cws).read(), *STOP_HELD)
 if held_stop is not None:
     chat = held_stop
+held_steer = group(chat if chat is not None else open(cws).read(), STEER_HELD,
+                   '  steer reaches a held process NOT applied -- anchors moved; a steer in a turn '
+                   'the CLI started itself is refused')
+if held_steer is not None:
+    chat = held_steer
 
 open(rtp, 'w').write(runtime)
 if service is not None:
