@@ -730,6 +730,32 @@ if (domAt >= 0) {
   assert.ok(hrefs.includes('https://github.com/Chaguar/committer/pull/933') && hrefs.includes('https://github.com/Chaguar/committer/pull/7'), 'PR links');
   const open = [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === '#933').querySelector('a[aria-label="Open session"]');
   assert.equal(open.getAttribute('href'), '/session/sess-1');
+  // Opened in the app, as CloudCLI's notifications do: its message switches to the chat tab and routes there, no reload.
+  {
+    const sw = new EventTarget();
+    const got = [];
+    sw.addEventListener('message', (m) => { got.push(m.data); fakeLoc.pathname = `/session/${m.data.sessionId}`; });
+    const fakeLoc = { pathname: '/', assigned: [], assign(u) { this.assigned.push(u); } };
+    Object.defineProperty(globalThis.navigator, 'serviceWorker', { value: sw, configurable: true });
+    globalThis.location = fakeLoc;
+    const click = (o = {}) => { const ev = new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, ...o }); open.dispatchEvent(ev); return ev.defaultPrevented; };
+    assert.equal(click(), true, 'no page load');
+    assert.deepEqual(got, [{ type: 'notification:navigate', sessionId: 'sess-1' }], 'the app is told which session');
+    assert.equal(click({ ctrlKey: true }), false, 'a modified click keeps the browser\'s new tab');
+    assert.equal(got.length, 1);
+    await new Promise((r) => setTimeout(r, 350));
+    assert.deepEqual(fakeLoc.assigned, [], 'it got there: nothing more');
+    // A CloudCLI that no longer takes the message: the page loads, as before.
+    const deaf = new EventTarget();
+    Object.defineProperty(globalThis.navigator, 'serviceWorker', { value: deaf, configurable: true });
+    fakeLoc.pathname = '/';
+    assert.equal(click(), true);
+    await new Promise((r) => setTimeout(r, 350));
+    assert.deepEqual(fakeLoc.assigned, ['/session/sess-1'], 'it falls back to loading the page');
+    Object.defineProperty(globalThis.navigator, 'serviceWorker', { value: undefined, configurable: true });
+    assert.equal(click(), false, 'no service worker: the link as it is');
+    delete globalThis.location;
+  }
   assert.ok(text.includes(`next run after ${hhmm(next)}`), 'next run time');
   assert.ok(text.includes('partial write — backup at /x'), 'failed detail');
   assert.ok(text.includes('read-only'), 'read-only marker');

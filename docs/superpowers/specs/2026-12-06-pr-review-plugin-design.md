@@ -967,7 +967,14 @@ order, newest end first. Each row shows:
   review body, under the AI disclosure line, when the review is published,
   or, when it is empty, "No PR summary needed: the comments say it all",
   with no Copy;
-- "Open session", plus "imported" or "Earlier session" where they apply.
+- "Open session", plus "imported" or "Earlier session" where they apply. A
+  plain click opens it in the app, the way a click on a CloudCLI
+  notification does: it dispatches the `notification:navigate` message its
+  service worker posts, which switches to the chat tab and routes to
+  `/session/<id>` with no reload (the plugin host has no navigation call).
+  With no service worker, or if the page is not at a session 300 ms later
+  (a CloudCLI that no longer takes the message), the link loads the page; a
+  modified or middle click keeps the browser's new tab.
 
 A blue dot before the title ("Needs you") marks a row whose `needsYou` is
 set: open, not a draft, and at `pending-review` or `agentApproved`. The

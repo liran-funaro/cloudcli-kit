@@ -183,6 +183,19 @@ function el(tag, props = {}, ...kids) {
   return n;
 }
 
+// Opens a session in the app without a reload, as a click on one of CloudCLI's notifications does: the message its
+// service worker posts switches to the chat tab and routes to the session. With no service worker (an insecure
+// origin), or a CloudCLI that no longer takes the message (the page is still not there a moment later), the link
+// loads the page as before. A modified or middle click keeps the browser's own handling (a new tab).
+function openInApp(ev, id) {
+  const sw = navigator.serviceWorker;
+  if (!sw || ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  ev.preventDefault();
+  const href = ev.currentTarget.getAttribute('href');
+  sw.dispatchEvent(new MessageEvent('message', { data: { type: 'notification:navigate', sessionId: id } }));
+  setTimeout(() => { if (!location.pathname.startsWith('/session/')) location.assign(href); }, 300);
+}
+
 function build(root, host) {
   const shadow = root.attachShadow({ mode: 'open' });
   const wrap = el('div', { class: 'wrap' });
@@ -336,8 +349,13 @@ function build(root, host) {
         for (const m of wrap.querySelectorAll('details.menu[open]')) if (m !== menu) m.open = false;
       } else if (openMenu === p.key) openMenu = null;
     });
-    if (p.sessionId) acts.append(action('a', 'Open session', 'Open session', { href: `/session/${encodeURIComponent(p.sessionId)}` }));
-    if (p.earlierSessionId) acts.append(action('a', 'Earlier session', 'Earlier session', { href: `/session/${encodeURIComponent(p.earlierSessionId)}` }));
+    const session = (label, id) => {
+      const a = action('a', label, label, { href: `/session/${encodeURIComponent(id)}` });
+      a.addEventListener('click', (ev) => openInApp(ev, id));
+      return a;
+    };
+    if (p.sessionId) acts.append(session('Open session', p.sessionId));
+    if (p.earlierSessionId) acts.append(session('Earlier session', p.earlierSessionId));
     if (p.liranChanges > 0) {
       const label = `${p.liranChanges} of your comments changed`;
       const b = action('button', `Log: ${label}`, label, { type: 'button' });
