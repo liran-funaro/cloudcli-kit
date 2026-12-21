@@ -1358,12 +1358,13 @@ for (const [name, fn] of tests) {
         'a re-run after his submit that added no comments (as #933 after its approval) is still published');
       assert.equal(L.needsRun(w.pr1(), open[0], mine, { me: 'liran-funaro' }).needed, false, 'needsRun ignores his own review');
       // New commits: waiting; the run that follows is pending-review until the poll sees no open draft.
-      assert.deepEqual(await see({ headSha: 'h2', myPending: false, mySubmittedAt: T - 30 * min }), ['waiting', true, false, 'waiting', false]);
+      assert.deepEqual(await see({ headSha: 'h2', myPending: false, mySubmittedAt: T - 30 * min }), ['waiting', true, true, 'waiting', true],
+        'waiting, though what GitHub says stands: a run with nothing to publish leaves it published (#991)');
       assert.equal((await S.handle(w.deps, 'GET', '/status')).prs[0].statusDetail, 'new commits since the last review', 'a waiting PR says why');
       w.deps.now = () => T + 70 * min; // past the hourly limit
       w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: true, mySubmittedAt: T - 30 * min })];
       await S.runOne(K, w.deps);
-      assert.deepEqual([w.pr1().status, w.pr1().published], ['reviewed', false], 'a run ends unpublished');
+      assert.deepEqual([w.pr1().status, w.pr1().published], ['reviewed', true], 'a run that left nothing in the draft to publish keeps it published (#991)');
       w.io.listOpenPRs = async (r) => open;
       assert.deepEqual(await see({ myPending: true, mySubmittedAt: T - 30 * min }), ['reviewed', false, false, 'pending-review', false], 'the run opened a draft');
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: T + 80 * min }), ['reviewed', false, true, 'published-review', true], 'published again');

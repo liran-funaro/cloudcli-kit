@@ -906,7 +906,9 @@ Status is one of:
 - `reviewed`, shown as `pending-review` or `published-review`: published
   when the poll sees no pending review of Liran's with anything in it, and
   at least one review he submitted (a re-run that only changes the summary
-  stays published), and set at once by a publish. The
+  stays published), and set at once by a publish. Every poll reads it,
+  whatever the status: one that cleared it during a run left a run with
+  nothing to publish pending-review with nothing pending (#991). The
   stored status stays `reviewed`, and publishing never affects runs;
 - `skipped`: Safety rule 2, with the files shown;
 - `failed`;

@@ -165,9 +165,10 @@ export async function pollOnce(deps) {
         Object.assign(e, { needsRun: true, reasons });
         if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
       }
-      // Display only: no draft of his is open (a run that adds comments opens one) and he has submitted a review.
+      // Display only (a reviewed row shows it): no draft of his is open (a run that adds comments opens one) and he has
+      // submitted a review. Read whatever the status: a poll during a run that then has nothing to publish (#991) left it false.
       // ponytail: a re-run that changes only the summary counts as published; time it against the run if that matters.
-      e.published = e.status === 'reviewed' && !pr.myPending && pr.mySubmittedAt != null;
+      e.published = !pr.myPending && pr.mySubmittedAt != null;
       e.myApprovedSha = pr.myApprovedSha ?? null; // the commit Liran last approved, his own approval only
       Object.assign(e, { myPending: !!pr.myPending, mySubmitted: pr.mySubmittedAt != null }); // for why a row is pending-review
       const deps_ = L.dependsOn(pr, all, e.dependsOn); // any open PR, his own too
