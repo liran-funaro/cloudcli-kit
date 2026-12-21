@@ -24,8 +24,9 @@ export const prKey = (repo, number) => `${repo}#${number}`;
 const ignored = (author, { me, ignoreAuthors = [] }) => author === me || ignoreAuthors.includes(author);
 const isBot = (e) => e.authorType === 'Bot' || /\[bot\]$/.test(e.author);
 
-export function shouldWatch(pr, opts) {
-  return pr.authorType !== 'Bot' && !ignored(pr.author, opts);
+// Liran's own PRs too (his review of them is held for him: see publishAfterRun); his own events never start a run.
+export function shouldWatch(pr, { ignoreAuthors = [] }) {
+  return pr.authorType !== 'Bot' && !ignoreAuthors.includes(pr.author);
 }
 
 export function needsRun(entry, pr, events, opts) {

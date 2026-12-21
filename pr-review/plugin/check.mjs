@@ -35,8 +35,8 @@ const tests = [
     assert.equal(L.decisionOf(null, ['COMMENTED', 'DISMISSED']), null);
     assert.equal(L.decisionOf(null, []), null);
   }],
-  ['watch skips me, bots, ignored', () => {
-    assert.equal(L.shouldWatch({ ...pr, author: 'liran-funaro' }, opts), false);
+  ['watch skips bots and ignored authors, not me', () => {
+    assert.equal(L.shouldWatch({ ...pr, author: 'liran-funaro' }, opts), true, 'his own PRs are reviewed too');
     assert.equal(L.shouldWatch({ ...pr, author: 'dependabot[bot]', authorType: 'Bot' }, opts), false);
     assert.equal(L.shouldWatch({ ...pr, author: 'coveralls' }, opts), false);
     assert.equal(L.shouldWatch(pr, opts), true);
@@ -1293,8 +1293,9 @@ for (const [name, fn] of tests) {
       await S.pollOnce(w.deps);
       let s = w.state();
       assert.equal(s.repos[REPO].importedAt, T);
-      assert.deepEqual(Object.keys(s.prs).sort(), [`${REPO}#1`, `${REPO}#2`]);
-      for (const e of Object.values(s.prs)) assert.deepEqual([e.status, e.needsRun, e.importable, e.imported, e.mode], ['new', true, true, undefined, 'auto']);
+      assert.deepEqual(Object.keys(s.prs).sort(), [`${REPO}#1`, `${REPO}#2`, `${REPO}#3`]);
+      for (const e of Object.values(s.prs)) assert.deepEqual([e.status, e.needsRun, e.importable, e.imported, e.mode], ['new', true, e.number !== 3, undefined, 'auto'],
+        'his own #3 too, but never importing his sessions on it');
       open.push(mkPr(5, { association: 'FIRST_TIME_CONTRIBUTOR' }));
       w.deps.now = () => T + 10 * min;
       await S.pollOnce(w.deps);
@@ -2551,7 +2552,7 @@ for (const [name, fn] of tests) {
       const cm = (id, body) => ({ id, threadId: 't' + id, path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, subjectType: 'LINE', body });
       const patch = 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
       const answer = (o = {}) => block({ body: 'Please split it.', comments: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { path: 'a.go', line: 2, body: 'new point' }], audit: agree('c2', 'c3'), ...o });
-      const mk = ({ replies = [answer()], association = 'MEMBER', body = '', entries = entry() } = {}) => {
+      const mk = ({ replies = [answer()], association = 'MEMBER', author, body = '', entries = entry() } = {}) => {
         const g = { live: { id: 'R', body, comments: [cm('c1', 'mine'), cm('c2', 'his edit'), cm('c3', 'his')] }, sent: [], submits: [], failSubmit: null };
         const send = async (query, { input }) => {
           const name = /mutation\(\$input:(\w+)Input/.exec(query)[1];
@@ -2567,7 +2568,7 @@ for (const [name, fn] of tests) {
           }
           return {};
         };
-        const w = world({ replies, entries, prs: { [REPO]: [mkPr(1, { association })] }, io: {
+        const w = world({ replies, entries, prs: { [REPO]: [mkPr(1, { association, ...(author ? { author } : {}) })] }, io: {
           diff: async () => patch, pendingReview: async () => structuredClone(g.live),
           applyPlan: (a) => realIo.applyPlan({ ...a, send }), publishReview: (a) => realIo.publishReview({ ...a, send }) } });
         w.deps.config.requiredSkills = [];
@@ -2626,6 +2627,19 @@ for (const [name, fn] of tests) {
           assert.ok(!g.sent.slice(before).some(([n]) => n === 'UpdatePullRequestReviewComment'), 'the next run puts no mark back');
           assert.deepEqual(await publishRpc(w), { result: 'published' });
           assert.deepEqual(g.submits[0].comments.map((x) => x[1]), ['mine', `${E}\n\nhis edit`, 'his', `${E}\n\nnew point, in his words`], 'nor does Publish; the kept one says he edited it');
+        }],
+        ['publish: his own PR is reviewed, told so, and held for him; agent-approved alone does not need him', async () => {
+          const me = 'liran-funaro';
+          const { w, g } = mk({ author: me, entries: entry({ author: me }), replies: [answer({ agentApproved: false })] });
+          await S.runOne(K, w.deps);
+          assert.match(w.calls.runAgent[0].message + fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8'), /This is Liran's own PR: the review is for him/);
+          assert.deepEqual([g.submits.length, w.pr1().statusDetail], [0, 'held: your own PR, press Publish'], 'never published on its own');
+          let row = S.statusJson(w.deps).prs[0];
+          assert.deepEqual([row.mine, row.status, row.needsYou], [true, 'pending-review', true], 'its findings wait for him');
+          assert.deepEqual(await publishRpc(w), { result: 'published' }, 'his Publish still posts it');
+          Object.assign(w.deps.state.prs[K], { agentApproved: true, agentApprovedSha: w.pr1().lastReviewedSha });
+          row = S.statusJson(w.deps).prs[0];
+          assert.deepEqual([row.agentApproved, row.needsYou], [true, false], 'he never approves his own: nothing for him to do');
         }],
         ['publish: without a reset, the next run would take every published comment for one Liran deleted', () => {
           const was = { id: 'R', body: '', comments: [cm('c1', 'mine'), cm('n1', 'new point')] };

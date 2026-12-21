@@ -1108,6 +1108,10 @@ and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom
 
 ### Publishing
 
+Your own PRs are reviewed too, as a trusted author's, but their review is only for you: it is
+always held (`held: your own PR, press Publish`), so nothing goes out under your name on your own PR
+unless you press Publish, and an agent-approved one does not count as needing you.
+
 The review goes out under your account, so everything the agent wrote is marked as AI-written:
 
 - each comment or reply the agent wrote starts with the line `<sub>🤖 AI-generated</sub>`, and one

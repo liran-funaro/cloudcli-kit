@@ -149,7 +149,8 @@ export async function pollOnce(deps) {
       const key = L.prKey(repo, pr.number);
       seen.add(key);
       const { needed, reasons } = L.needsRun(state.prs[key], pr, events[i], opts);
-      const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first, changedAt: now });
+      // Never his own PR's sessions: those are his work on it, not a review to continue.
+      const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first && pr.author !== opts.me, changedAt: now });
       Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
       // GitHub computes mergeability lazily: UNKNOWN until a query asks, so the last known state stands until then.
@@ -541,6 +542,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const ctx = contextDir(e);
   fs.mkdirSync(ctx, { recursive: true });
   const notes = [];
+  if (e.author === me) notes.push(`This is Liran's own PR: the review is for him, and the plugin holds it for him, never publishing it on its own. Write \`body\` and the comments to him as the author. \`agentApproved\` says whether he can ask others for review.`);
   if (skills.length) {
     notes.push(`The review skills in ${skills.map((s) => s.dir).join(', ')} are the versions ${skillsPr ? `in #${skillsPr}, not merged yet` : `on ${pr.baseRef}`}, put in place by the plugin for this run, not the PR's: \`git status\` shows them as changed. They are not part of the PR: review diff.patch.`);
   }
@@ -862,7 +864,7 @@ async function labelOnce(e, deps) {
   }
 }
 
-// After a run that wrote the draft. A read-only run is always held for Liran's Publish, and so is every
+// After a run that wrote the draft. A read-only run, and one of his own PR, is always held for Liran's Publish, and so is every
 // run when `autoPublish` is false, and every one where a comment of his in the draft as it is now has no
 // agree from the last block's audit (a doubt, or no verdict). The outcome goes in the run's details.
 async function publishAfterRun(e, cfg, deps, me, secrets, run) {
@@ -874,8 +876,8 @@ async function publishAfterRun(e, cfg, deps, me, secrets, run) {
     return { published: false };
   }
   if (!p) return {}; // no draft, or nothing in it: what is on GitHub is unchanged
-  if (e.mode !== 'auto' || !cfg.autoPublish) {
-    run.details.push(`held: ${e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
+  if (e.mode !== 'auto' || !cfg.autoPublish || e.author === me) {
+    run.details.push(`held: ${e.author === me ? 'your own PR' : e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
     return { published: false };
   }
   const verdict = new Map((e.audit ?? []).map((a) => [a.id, a.verdict]));
@@ -1077,7 +1079,7 @@ export function statusJson(deps) {
     lastPollAt: sched.lastPollAt, nextPollAt: sched.nextPollAt, running: sched.running, polling: !!sched.polling, pollErrors: sched.pollErrors,
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
-      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
+      key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
       publishable: e.status === 'reviewed' && !e.published, // the stored status: a queued or ranking row shows Publish, off
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
@@ -1095,7 +1097,7 @@ export function statusJson(deps) {
       agentApproved: L.agentApproved(e),
       doubts: doubtsOf(e, deps),
       pending: e.status === 'reviewed' && !e.published ? pendingOf(e, deps) : [], // what the open draft holds
-    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.status === 'pending-review' || p.agentApproved) })), // what the tab badge counts
+    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.status === 'pending-review' || (p.agentApproved && !p.mine)) })), // what the tab badge counts; he never approves his own
   };
 }
 

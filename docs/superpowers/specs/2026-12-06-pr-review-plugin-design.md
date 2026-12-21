@@ -47,7 +47,7 @@ keep working in it.
   pending review.
 - Running code from PRs by authors outside the repo's org or collaborators in
   a plugin-triggered run. Liran may run it himself in the session.
-- Reviewing Liran's own PRs or bot PRs.
+- Reviewing bot PRs.
 - Removing worktrees when a PR closes (v1 leaves them; add a cleanup when
   they pile up).
 - Notifications (Slack, push). The tab and GitHub are the morning view.
@@ -397,11 +397,15 @@ PR's files are the session's project files.
 
 For each repo, list open PRs (`gh api repos/O/R/pulls?state=open`, paginated).
 Skip these PRs:
-- authored by Liran (his login comes from `gh api user`, cached);
 - authored by a Bot-type account;
 - authored by anyone in `ignoreAuthors`.
 
-Drafts are included. A remaining PR **needs a run** if any of these hold:
+Drafts are included, and so are Liran's own PRs (his login comes from
+`gh api user`, cached): their review is for him, so `pr.md` says so, the
+run is always held (`held: your own PR, press Publish`), his sessions on
+them are never imported, and agent-approved alone does not set `needsYou`
+(the row's `mine`): he never approves his own. A remaining PR **needs a
+run** if any of these hold:
 
 - It has no state entry yet. When a repo is first watched, this is every
   open PR by someone else: 14 today, all queued (Liran's call).
