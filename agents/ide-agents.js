@@ -474,28 +474,33 @@
       if (!column) continue;
       let button = column.querySelector(':scope > .kit-queue-send');
       if (!held) { button?.remove(); continue; }
+      // Files only go in a new run, which stops the work: the send says so,
+      // and asks the server for exactly that.
+      const files = [...column.querySelectorAll(':scope > p')].some((p) => /^\d+ files? attached$/.test(p.textContent.trim()));
       if (!button) {
         button = el('button', 'kit-queue-send', 'Send now');
         button.type = 'button';
-        button.addEventListener('click', () => sendQueued());
+        button.addEventListener('click', () => sendQueued(button.dataset.stop === '1'));
         column.append(button);
       }
+      button.dataset.stop = files ? '1' : '';
       const failed = Date.now() - queueFailed.at < 5000;
       button.title = failed ? `Not sent: ${queueFailed.why}.`
-        : 'Sends it into the session now, without waiting for its background work. Background jobs keep running.';
+        : files ? 'Sends it now as a new turn. Files cannot go into the running session, so this stops its background work.'
+          : 'Sends it into the session now, without waiting for its background work. Background jobs keep running.';
       const busy = queueSending === state.sessionId;
       button.disabled = busy;
-      const label = busy ? 'Sending…' : failed ? 'Not sent' : 'Send now';
+      const label = busy ? 'Sending…' : failed ? 'Not sent' : files ? 'Send now · stops the background work' : 'Send now';
       if (button.textContent !== label) button.textContent = label;
     }
   }
-  async function sendQueued() {
+  async function sendQueued(stop = false) {
     if (queueSending) return;
     const id = state.sessionId;
     queueSending = id;
     decorateQueue();
     try {
-      await api('/send-queued', { method: 'POST' }, id);
+      await api(stop ? '/send-queued?stop=1' : '/send-queued', { method: 'POST' }, id);
     } catch (error) {
       queueSending = null;
       queueFailed = { at: Date.now(), why: error.message };

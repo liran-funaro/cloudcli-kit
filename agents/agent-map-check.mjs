@@ -184,6 +184,7 @@ server.close();
 // which upstream's queue holds back until that work ends. Refused otherwise.
 let liveQ = { running: true, keys: new Set(['k1']), hold: { since: Date.now() - 1000, until: Date.now() + 60_000 } };
 const queued = [];
+const stops = [];
 let queueAnswer = { status: 202, body: { sent: true } };
 const qApp = express();
 qApp.use(createKitAgentsRoutes({
@@ -191,12 +192,16 @@ qApp.use(createKitAgentsRoutes({
   liveOf: () => liveQ,
   stopTask: async () => false,
   interruptTurn: async () => false,
-  sendQueued: async (id) => { queued.push(id); return queueAnswer; },
+  sendQueued: async (id, where, how) => { queued.push(id); stops.push(how?.stop); return queueAnswer; },
 }));
 const qServer = qApp.listen(0);
 const qPost = (p) => fetch(`http://127.0.0.1:${qServer.address().port}${p}`, { method: 'POST' }).then((r) => r.status);
 assert.equal(await qPost('/s1/send-queued'), 202, 'a held session sends its queued message now');
 assert.deepEqual(queued, ['s1'], 'for that session');
+assert.deepEqual(stops, [false], 'a plain Send now never stops the work');
+assert.equal(await qPost('/s1/send-queued?stop=1'), 202, "the card's stopping send for a message with files");
+assert.deepEqual(stops, [false, true], 'reaches the sender as an explicit stop');
+queued.pop();
 queueAnswer = { status: 404, body: { error: 'nothing is queued' } };
 assert.equal(await qPost('/s1/send-queued'), 404, 'what the sender says goes back to the page');
 liveQ = { running: true, keys: new Set(['k1']), hold: null };

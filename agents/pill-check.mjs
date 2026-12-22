@@ -207,6 +207,18 @@ sendNow.click();
 await settle();
 assert.deepEqual(sends, ['/api/kit/agents/s2/send-queued'], 'the button asks the server to send this session\'s queued message');
 assert.equal(sendNow.textContent, 'Sending…', 'and says so until the card goes');
+// A queued message with files cannot go into the held process: only a new run
+// carries files, and it stops the work. So the card says so, and asks for that.
+for (const c of document.querySelectorAll('[class*="rounded-t-none"]')) c.remove();
+await window.eval('new Promise((r) => setTimeout(r, 3100))'); // the sent card is gone
+document.body.insertAdjacentHTML('beforeend', queuedCard.replace('<p>do Y next</p>', '<p>do Y next</p><p class="mt-0.5 text-xs">2 files attached</p>'));
+await window.eval('new Promise((r) => setTimeout(r, 3100))');
+const withFiles = document.querySelector('.kit-queue-send');
+assert.equal(withFiles?.textContent, 'Send now · stops the background work', 'a message with files says the send stops the work');
+assert.match(withFiles.title, /stops/i, 'and its title says so too');
+withFiles.click();
+await settle();
+assert.deepEqual(sends.at(-1), '/api/kit/agents/s2/send-queued?stop=1', 'and it asks for the stopping send explicitly');
 current = { ...current, hold: null, main: { ...current.main, running: true, interruptible: true } };
 await window.eval('new Promise((r) => setTimeout(r, 3100))');
 assert.equal(document.querySelector('.kit-queue-send'), null, 'a queue behind a running turn goes on its own when the turn ends: no button');

@@ -224,9 +224,9 @@ agrees, and an edit whose names do not resolve is skipped and reported.
 **The run says what it did.** On 1.37.14:
 
 ```
-frontend: 26/27 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
+frontend: 27/28 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
   steer menu keys, cli commands, cost chip, wait rows, worktree badge, autonomy chip, autonomy
-  chip, conversations, autonomy menu, stop while held, conversations by recency, conversation
+  chip, conversations, autonomy menu, stop while held, no background ask, conversations by recency, conversation
   click, session checkout, header sync, reply times, worktree picker, worktree picker refresh,
   clickable paths, token chip dash, bash diffs (upstream draws them), session tab, plugin badge,
   reviews tab
@@ -454,6 +454,16 @@ picked from the send menu, and Enter queues. The kit makes **Enter steer**:
   menu labels both. Elsewhere Ctrl+Enter is the send key, so Queue stays a menu choice.
 - **An escape hatch per tab:** `__cloudcliSteer = false` in the console puts Enter back on
   upstream's queue, with no reload.
+- **No dialog during background work.** Upstream asks before a message sent while background work
+  runs: "A new message starts a new turn, which stops that work". The CLI never asks. A message
+  between turns starts the next turn, and the work keeps running. The kit does the same: text goes
+  into the held process (below). A message with files, which only a new run can carry, is queued,
+  and its Queued card offers **Send now · stops the background work**, so the choice that stops
+  the work comes after you submit and says what it costs. The send menu's Send anyway and Queue
+  still do what they say, and so does the Mac's queue key. Resending an edit still asks: the held
+  process can't rewind, so the edit would land as a new message. The escape hatch brings the
+  dialog back (patch 2 item 34,
+  `node launcher/background-send-check.mjs <ide-*.js>`).
 
 **A steer waits for the call the turn is in.** Claude reads a steer at its next tool-call
 boundary, so a turn blocked in a long foreground call (a Bash that waits on a job) leaves the
@@ -494,10 +504,13 @@ turn that ended with background work running as unfinished until that work ends:
 behind a subagent waits for the subagent, however long it runs. While the process is held, the
 Queued card has a **Send now** button. It sends the message into the held process the same way,
 and background jobs keep running (`POST /api/kit/agents/:id/send-queued`; a 409 when nothing is
-held, or the message has files attached, since those start a fresh run that would stop the work):
+held). A message with files can't go into the held process, so its button reads **Send now · stops
+the background work**. It posts `?stop=1` and sends the message as a new run, as upstream's Send
+anyway does:
 
 ```
 [KIT] <session> sent its queued message into its held run
+[KIT] <session> sent its queued message, which has files, as a new run
 ```
 
 ## Waiting on background work
@@ -1250,6 +1263,7 @@ After an upgrade, run them all.
 | steer keys | `node launcher/steer-keys-check.mjs <ide-*.js>` |
 | terminal guard | `node launcher/terminal-guard-check.mjs <claude-runtime.provider.js>` |
 | Stop | `node launcher/stop-check.mjs <package dir>` |
+| a send during background work, without the dialog | `node launcher/background-send-check.mjs <ide-*.js>` |
 | fork a moved session | `node launcher/fork-check.mjs <package dir>` |
 | full-width chat | `node launcher/theme-width-check.mjs <package dir>` |
 | worktrees and the broadcast | `node launcher/worktree-check.mjs <projects-with-sessions-fetch.service.js> <session-upsert-broadcast.service.js>` |

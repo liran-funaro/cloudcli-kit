@@ -1007,6 +1007,36 @@ elif counts == (1, 1):
 else:
     missing.append('stop while held (%s matches)' % '/'.join(str(c) for c in counts))
 
+# (34) A send during background work goes without asking, as in the CLI.
+# Upstream asks first: "A new message starts a new turn, which stops that work".
+# With steering on, that is false for text, which goes into the held process
+# (patches 10 and 34) while the work keeps running. So text is sent as it is,
+# and a message with files, which only a new run can carry, is queued. Its
+# Queued card then offers the send that stops the work (agents/ide-agents.js).
+# An explicit menu choice still wins, and so does the Mac's queue key (item 5's
+# kitQueue). An open edit still asks: the held process cannot rewind, so an
+# edit sent into it would land as a new message on the unedited conversation.
+# `__cloudcliSteer = false` brings the dialog back. The file lists are read off
+# the upload just above the choice, and the edit's anchor off its send.
+if steer:
+    ASK = re.compile(r'(([\w$]+)=([\w$]+)\?\.presetBackgroundChoice\?\?)await ([\w$]+)\(([\w$]+)\);')
+    UP = re.compile(r'let ([\w$]+)=[\w$]+;if\(\1\.length===0&&([\w$]+)\.length>0\)try\{\1=await')
+    EDIT = re.compile(r'type:([\w$]+)\?"chat\.edit-send"')
+    ANYWAY = 'description:"Send now; this stops the background work"'
+    counts = (len(ASK.findall(s)), len(UP.findall(s)), len(EDIT.findall(s)), s.count(ANYWAY))
+    if '_kitNoBgAsk' in s:
+        missing.append('no background ask (already in place)')
+    elif counts == (1, 1, 1, 1):
+        uploaded, files = UP.search(s).groups()
+        editing = EDIT.search(s).group(1)
+        s = ASK.sub(lambda m: '%s(window.__cloudcliSteer!==!1&&!%s?(/*_kitNoBgAsk*/%s?.kitQueue||%s.length||%s.length'
+                    '?"queue":"sendAnyway"):await %s(%s));'
+                    % (m.group(1), editing, m.group(3), uploaded, files, m.group(4), m.group(5)), s, count=1)
+        s = s.replace(ANYWAY, 'description:"Send now; files attached stop the background work"', 1)
+        applied.append('no background ask')
+    else:
+        missing.append('no background ask (%s matches)' % '/'.join(str(c) for c in counts))
+
 # (19) The Conversations tab, kept in recency order while it is open. It is
 # fetched once when the tab opens, and upstream folds only renames into it from
 # the live project list -- so a conversation that just got a message stayed
