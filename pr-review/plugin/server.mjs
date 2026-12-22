@@ -803,6 +803,8 @@ async function write(e, c, v, deps, me, answerFile) {
       lastEventAt: e.answeredEventAt, lastRunLiranChanges: liranChanges, needsRun: false, reasons: [] });
   }
   savePosted(final);
+  // What the poll would see now: a run that emptied the draft leaves none open (#1000), until then a poll from before it said one was.
+  e.myPending = L.draftOpen(final ? [{ body: final.body, comments: { totalCount: final.comments.length } }] : []);
   return liranChanges;
 }
 

@@ -2060,6 +2060,22 @@ for (const [name, fn] of tests) {
       assert.match(w.calls.runAgent[1].message, /still open with no answer from the author \(thread T1 at a\.go:2\)/);
       assert.deepEqual([w.pr1().status, w.pr1().agentApproved], ['reviewed', false]);
     }],
+    ['run: one that empties the draft leaves none open, whatever the poll before it said (#1000)', async () => {
+      const live = { id: 'R', body: '', comments: [{ id: 'n1', threadId: 'tn1', path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, subjectType: 'LINE', body: 'old point' }] };
+      const send = async (query, { input }) => {
+        if (/DeletePullRequestReviewCommentInput/.test(query)) live.comments = live.comments.filter((x) => x.id !== input.id);
+        return {};
+      };
+      const w = world({ entries: entry({ myPending: true, status: 'reviewed', lastReviewedSha: 'h0' }), replies: [block({ body: '', comments: [] })],
+        io: { pendingReview: async () => (live.comments.length ? structuredClone(live) : null), applyPlan: (a) => realIo.applyPlan({ ...a, send }) } });
+      w.deps.config.requiredSkills = [];
+      fs.mkdirSync(w.record, { recursive: true });
+      fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify(live)); // n1 is the agent's
+      await S.runOne(K, w.deps);
+      assert.deepEqual([live.comments, w.pr1().myPending], [[], false], 'the agent dropped its point: no draft left');
+      const row = S.statusJson(w.deps).prs[0];
+      assert.deepEqual([row.status, row.statusDetail], ['reviewed', 'nothing to publish: the review left no comments']);
+    }],
     ['run: 404 starts a new session', async () => {
       const w = world({ entries: entry({ sessionId: 's-old', briefed: true, promptId: PROMPT_ID, sessionFolder: undefined }), replies: [{ status: 404, error: 'Session "s-old" was not found' }, block({ body: 'x', comments: [] })] });
       await S.runOne(K, w.deps);

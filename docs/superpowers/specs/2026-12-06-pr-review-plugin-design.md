@@ -913,7 +913,9 @@ Status is one of:
   the plugin left it, no PR summary, no draft of Liran's open) shows
   `reviewed` instead, `nothing to publish: the review left no comments`, with
   no Publish and no "Needs you", and sorts with published-review (#998, his
-  own PR, which he never reviews himself). The
+  own PR, which he never reviews himself). A run that writes sets
+  `myPending` from its own re-read of the draft, so one that empties it is
+  not left showing a draft of his a poll saw before it (#1000). The
   stored status stays `reviewed`, and publishing never affects runs;
 - `skipped`: Safety rule 2, with the files shown;
 - `failed`;
