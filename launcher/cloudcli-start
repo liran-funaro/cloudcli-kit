@@ -5156,6 +5156,41 @@ OWNPY
   rm -rf "$TD32"
 fi
 
+# --- patch 33: a fork finds the transcript wherever it lives ------------------
+# Upstream forks a Claude session by handing the SDK the session's folder, which
+# the SDK encodes into the ~/.claude/projects directory it looks in. A session
+# the folder chip moved (patch 14) keeps its transcript where the CLI first wrote
+# it, so the fork looked in the new folder's directory and failed: "Session <id>
+# not found in project directory for <folder>". With no folder the SDK searches
+# every project directory for the id, which is unique; the fork still lands
+# beside the transcript it copies. Upstream issue: none filed.
+FRK="$PKG/dist-server/server/modules/providers/list/claude/claude-fork.provider.js"
+if [[ -f $FRK ]]; then
+  if ! grep -q KIT "$FRK"; then
+    cp "$FRK" "$FRK.kitorig"
+  elif [[ -f $FRK.kitorig ]]; then
+    cp "$FRK.kitorig" "$FRK"
+  fi
+  if python3 - "$FRK" <<'FRKPY'
+import sys
+
+path = sys.argv[1]
+s = open(path).read()
+OLD = "            dir: input.projectPath,\n"
+NEW = ("            // KIT: no folder, so the SDK searches every project directory and a\n"
+       "            // session moved to another folder is still found (patch 33).\n")
+if s.count(OLD) != 1:
+    sys.exit('fork anchor moved (%d matches)' % s.count(OLD))
+open(path, 'w').write(s.replace(OLD, NEW, 1))
+print('fork anywhere: applied')
+FRKPY
+  then
+    node --check "$FRK" >/dev/null 2>&1 || { cp "$FRK.kitorig" "$FRK"; echo "WARNING: the fork patch broke syntax, reverted" >&2; }
+  else
+    echo "WARNING: fork anywhere NOT patched -- an anchor moved (error above); a moved session cannot be forked" >&2
+  fi
+fi
+
 # --- anchor self-check ------------------------------------------------------
 # Every patch above hangs off something upstream happens to do: a Tailwind
 # class, a CSS variable, a localStorage key. None of that is a published

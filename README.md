@@ -246,6 +246,7 @@ agent api sessions: applied
 plugin badge: applied
 reviews feed: applied
 own CLI stops: applied
+fork anywhere: applied
 anchors: 7/7 ok
 ```
 
@@ -684,6 +685,10 @@ whose folder was removed.
   until a process started after the move takes over. Claude sessions only.
 - **The choice outranks the row.** The next turn runs in the chosen folder even while a sync racing
   the move still has the row in the old project.
+- **A moved session can still be forked.** Upstream's fork hands the SDK the session's folder,
+  which the SDK turns into the `~/.claude/projects` directory it looks in, so a moved session's
+  transcript was not found there. Patch 33 passes no folder, so the SDK searches every project
+  directory for the id; the fork lands beside the transcript it copies.
 
 **A session a terminal has open is not resumed a second time.** The CLI registers each live
 process in `~/.claude/sessions/<pid>.json`. Before any turn starts (from the composer, the queue or
@@ -1220,6 +1225,7 @@ After an upgrade, run them all.
 | steer keys | `node launcher/steer-keys-check.mjs <ide-*.js>` |
 | terminal guard | `node launcher/terminal-guard-check.mjs <claude-runtime.provider.js>` |
 | Stop | `node launcher/stop-check.mjs <package dir>` |
+| fork a moved session | `node launcher/fork-check.mjs <package dir>` |
 | full-width chat | `node launcher/theme-width-check.mjs <package dir>` |
 | worktrees and the broadcast | `node launcher/worktree-check.mjs <projects-with-sessions-fetch.service.js> <session-upsert-broadcast.service.js>` |
 | cost key order | `node cost/key-check.mjs` |
