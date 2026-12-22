@@ -5,7 +5,7 @@ launcher that patches the installed package on every start (so an upgrade cannot
 anything), a Cost tab for the LiteLLM proxy behind it, and a few commands around it. One
 command installs it: `./install.sh`.
 
-Written against **CloudCLI 1.37.13** and **Claude Code 2.1.337**. Nothing here forks or vendors
+Written against **CloudCLI 1.37.14** and **Claude Code 2.1.337**. Nothing here forks or vendors
 CloudCLI. What changed between releases, and every piece the kit no longer carries with the
 reason it went, is in [history.md](history.md).
 
@@ -221,7 +221,7 @@ intended site from a coincidence. Minified names are never guessed: each comes f
 says which is which, a name that appears more than once is accepted only when every occurrence
 agrees, and an edit whose names do not resolve is skipped and reported.
 
-**The run says what it did.** On 1.37.13:
+**The run says what it did.** On 1.37.14:
 
 ```
 frontend: 26/27 applied -- sidebar default, model description, ctrl+enter to send, enter steers,
@@ -239,7 +239,8 @@ chat: applied stop always stops, stop stops the work, stop ends the process, wai
 token usage: applied counter after compaction
 file reads: upstream reader, ~ expanded
 worktrees: applied / broadcast: applied / sessions feed: applied
-session cwd: applied / session titles: applied / autonomy: applied / autonomy route: applied
+session cwd: applied / autonomy: applied / autonomy route: applied
+session titles: upstream names a chat after its title now (claudecodeui#2024); the kit stands down
 agent api auto: applied
 agent api sessions: applied
 plugin badge: applied
@@ -652,11 +653,6 @@ when none does. A folder chosen from the folder chip (below) outranks all of it.
 `CLOUDCLI_SESSION_CWD=0` turns it off. A project row left empty stays until you delete it in the UI.
 The kit writes `auth.db` only through the app's own session upsert, when the folder chip moves a
 session.
-
-**Its title is the one the CLI writes.** The CLI writes an `ai-title` into the transcript and
-updates it as the conversation moves on. A name the app generated (from the first prompt) gives way
-to it and follows it; a name you typed never does, and a CLI `/rename` outranks the AI title. Only
-the transcript's last 256 KB are read.
 
 **A resumed session runs where it lives.** The server takes a resumed session's directory from its
 own row, not from the browser, and logs a mismatch (`[KIT] <id> runs in <home>, not <sent> as
@@ -1220,7 +1216,7 @@ After an upgrade, run them all.
 | session checkout | `node launcher/session-checkout-check.mjs <ide-*.js>` |
 | transcript directory | `node launcher/session-cwd-check.mjs` |
 | resumed session's home | `node launcher/session-home-check.mjs <package dir>` |
-| session titles | `node launcher/session-title-check.mjs` |
+| session titles | `node launcher/session-title-check.mjs` (stands down on 1.37.14) |
 | steer keys | `node launcher/steer-keys-check.mjs <ide-*.js>` |
 | terminal guard | `node launcher/terminal-guard-check.mjs <claude-runtime.provider.js>` |
 | Stop | `node launcher/stop-check.mjs <package dir>` |

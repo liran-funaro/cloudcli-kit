@@ -10,6 +10,7 @@ all), is in git at `2aa4773`: `git show 2aa4773:README.md`.
 | Piece | What it did | Gone | Why |
 |---|---|---|---|
 | **Recent tab**, and the floating pill before it | every project's conversations in one list by recency, marked *working* or *your turn* | Aug 2026 | **Replaced by the kit's own Conversations patches.** The sidebar's Conversations tab became the default and gained the working and needs-an-answer dots and the session menu, so the tab was a second place to look at the same list. `install.sh` un-seeds what the pill left behind and only reports a still-installed plugin directory. `git log -- index.js` has the tab |
+| **Session titles** (patch 17's second half): a name the app generated from the first prompt gave way to the `ai-title` the CLI writes, and followed it | 1.37.14 | **Landed upstream**, [#2024](https://github.com/siteboon/claudecodeui/pull/2024), which superseded the kit's [#1681](https://github.com/siteboon/claudecodeui/pull/1681): a row created in CloudCLI carries a provisional name that Claude's title replaces once. Upstream does not follow later re-titles, nor rename rows created before its flag existed. The kit's code stays, standing down while `name_is_provisional` is in the synchronizer |
 | **Conversations row**: activity dot, spinner, session menu, and a refetch after rename or delete | drew a Conversations row the way the Projects list draws a session | 1.37.3 | **Landed upstream**, [#1157](https://github.com/siteboon/claudecodeui/pull/1157), which also patches the row in place rather than refetching |
 | **A plugin's skills when it also ships commands** | the server read either `commands/` or `skills/`, whichever it found first, so a plugin with both lost one | 1.37.3 | **Landed upstream**, [#1274](https://github.com/siteboon/claudecodeui/pull/1274) |
 | **Six token-counter members and the history counter** | read the per-call frame rather than the turn-summed `result`, skipped subagent traffic and `<synthetic>` zero rows, and sent a reading with the history | 1.37.3 | **Landed upstream** (`summarizeClaudeTokenUsage` and the per-call read). One guard is left: [#1288](https://github.com/siteboon/claudecodeui/pull/1288), open |
@@ -56,6 +57,15 @@ all), is in git at `2aa4773`: `git show 2aa4773:README.md`.
 ## Upgrade log
 
 The startup report and what moved, release by release. Patch numbers are the launcher's.
+
+### Upgrading to 1.37.14
+
+One patch stands down; the report is otherwise the same as on 1.37.13 (frontend 26/27, the
+compaction rows standing down). [#2024](https://github.com/siteboon/claudecodeui/pull/2024) names
+a chat started in CloudCLI after Claude's title, so patch 17's *session titles* half reports that
+upstream does it and applies nothing, and `session-title-check` stands down with it; *session
+cwd* applies as before. No other anchor moved. `cloudcli-model-check` still cannot read the
+`opus` alias out of the CLI (2.1.353 here), as on 1.37.13.
 
 ### Upgrading to 1.37.13
 

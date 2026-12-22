@@ -16,6 +16,11 @@ const PKG = process.env.CLOUDCLI_PKG
 const MOD = process.argv[2] ?? path.join(PKG, 'dist-server/server/modules/providers/list/claude',
     'claude-session-synchronizer.provider.js');
 const src = fs.readFileSync(MOD, 'utf8');
+if (!src.includes('kitTranscriptTitles') && src.includes('name_is_provisional')) {
+  // 1.37.14 (claudecodeui#2024) names the chat after Claude's title itself.
+  console.log('session title: stands down, upstream names a chat after its title now');
+  process.exit(0);
+}
 assert.ok(src.includes('kitTranscriptTitles'), `the session-title patch is not applied to ${MOD}`);
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-synctitle-'));

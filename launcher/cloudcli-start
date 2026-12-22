@@ -4174,7 +4174,11 @@ async function kitFirstPrompt(filePath) {
 // after a restart a name is judged against the first prompt alone.
 const kitTitledAs = new Map();
 '''
-s = s.replace(IMPORT, IMPORT + TITLE_HELPERS, 1)
+# 1.37.14 (claudecodeui#2024) names a chat started in CloudCLI after Claude's
+# title itself, through a provisional-name flag on the row: the kit stands down.
+TITLES = 'name_is_provisional' not in s
+if TITLES:
+    s = s.replace(IMPORT, IMPORT + TITLE_HELPERS, 1)
 
 OLD_NAME = '''        const existingSessionName = existingSession?.custom_name;
         if (existingSessionName && existingSessionName !== 'Untitled Claude Session') {'''
@@ -4200,12 +4204,14 @@ NEW_NAME = '''        const existingSessionName = existingSession?.custom_name;
             }
         }
         if (existingSessionName && existingSessionName !== 'Untitled Claude Session') {'''
-assert s.count(OLD_NAME) == 1, 'existing name anchor'
-s = s.replace(OLD_NAME, NEW_NAME, 1)
+if TITLES:
+    assert s.count(OLD_NAME) == 1, 'existing name anchor'
+    s = s.replace(OLD_NAME, NEW_NAME, 1)
 
 open(path, 'w').write(s)
 print('session cwd: applied')
-print('session titles: applied')
+print('session titles: applied' if TITLES else
+      'session titles: upstream names a chat after its title now (claudecodeui#2024); the kit stands down')
 SYNCPY
   then
     if node --check "$SYNC" >/dev/null 2>&1; then
