@@ -1385,6 +1385,10 @@ for (const [name, fn] of tests) {
         const p = (await S.handle(w.deps, 'GET', '/status')).prs[0];
         return [w.pr1().status, w.pr1().needsRun, w.pr1().published, p.status, p.published];
       };
+      assert.deepEqual(await see({ myPending: false, mySubmittedAt: null }), ['reviewed', false, false, 'reviewed', false], 'no comment and no summary: nothing is pending (#998)');
+      assert.deepEqual([(await S.handle(w.deps, 'GET', '/status')).prs[0].statusDetail, (await S.handle(w.deps, 'GET', '/badge')).count], ['nothing to publish: the review left no comments', 0]);
+      fs.mkdirSync(w.record, { recursive: true });
+      fs.writeFileSync(path.join(w.record, 'summary.md'), 'Please split it.');
       assert.deepEqual(await see({ myPending: false, mySubmittedAt: null }), ['reviewed', false, false, 'pending-review', false], 'summary only: nothing submitted yet');
       assert.deepEqual(await S.handle(w.deps, 'GET', '/badge'), { count: 1 }, 'the tab badge counts it');
       assert.equal((await S.handle(w.deps, 'GET', '/status')).prs[0].needsYou, true, 'and its row says so, for the dot');
@@ -2548,7 +2552,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([e.effort, e.effortWhy], ['hard', 'a new lock order'], 'its effort too');
           assert.deepEqual([S.statusJson(w.deps).prs[0].effort, S.statusJson(w.deps).prs[0].effortWhy], ['hard', 'a new lock order'], 'and /status carries it');
           assert.deepEqual([e.status, e.statusDetail, e.lastRunAt, e.lastReviewedSha], ['reviewed', 'applied from session', T - 10 * min, 'h1'], 'nothing else changes');
-          assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].rankSoon], ['pending-review', false]);
+          assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].rankSoon], ['reviewed', false]);
           assert.ok(!fs.existsSync(w.record) && !fs.existsSync(w.wt), 'no record, no worktree: nothing is prepared or written');
           await poll(w);
           assert.equal(w.calls.runAgent.length, 1, 'a ranked PR is not asked again');
@@ -2918,7 +2922,10 @@ for (const [name, fn] of tests) {
           fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', comments: [cm('c9', 'a point')] }));
           assert.equal(why({}), 'not published: press Publish', 'something waits in the draft');
           fs.rmSync(path.join(w.record, 'posted.json'));
+          assert.equal(why({ myPending: false, mySubmitted: false }), 'nothing to publish: the review left no comments', 'no draft and no summary: nothing waits (#998)');
+          assert.equal(row().publishable, false, 'so nothing to press');
           assert.equal(why({ myPending: true }), 'a draft of yours is open on GitHub');
+          fs.writeFileSync(path.join(w.record, 'summary.md'), 'Please split it.');
           assert.equal(why({ myPending: false, mySubmitted: false }), 'nothing published yet: no review of yours on GitHub');
           assert.equal(why({ myPending: false, mySubmitted: true }), 'not published yet: the next poll checks GitHub');
           assert.equal(why({ statusDetail: 'held: read-only review, press Publish' }), 'held: read-only review, press Publish', 'a detail that says why stands');

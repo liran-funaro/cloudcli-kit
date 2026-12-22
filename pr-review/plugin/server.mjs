@@ -1081,11 +1081,11 @@ export function statusJson(deps) {
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
-      publishable: e.status === 'reviewed' && !e.published, // the stored status: a queued or ranking row shows Publish, off
+      publishable: e.status === 'reviewed' && !e.published && !idle(e, deps), // the stored status: a queued or ranking row shows Publish, off
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
       ...(sched.ranking && sched.running === e.key ? { status: 'running', statusDetail: 'ranking' }
-        : { status: e.manual ? 'queued' : L.statusFor(e, now), statusDetail: e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
+        : { status: e.manual ? 'queued' : shownStatus(e, deps, now), statusDetail: e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
@@ -1110,8 +1110,16 @@ function doubtsOf(e, deps) {
   return doubts.filter((a) => ids.has(a.id)).map(({ path: p, line, why }) => ({ path: p, line, why }));
 }
 
+// Nothing waits on a reviewed, unpublished PR: the review left no comment and no PR summary, and no draft of
+// Liran's is open (#998, his own PR, which he never reviews himself).
+const idle = (e, deps) => e.status === 'reviewed' && !e.published && !e.myPending
+  && !pendingOf(e, deps).length && !deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'summary.md'), '').trim();
+// What the row shows: `reviewed` for an idle one, not pending-review, since nothing is pending.
+const shownStatus = (e, deps, now) => (idle(e, deps) ? 'reviewed' : L.statusFor(e, now));
+
 // Why a reviewed, unpublished PR is pending-review, when its detail says nothing (a held or failed publish says why).
 function pendingWhy(e, deps) {
+  if (idle(e, deps)) return 'nothing to publish: the review left no comments';
   if (L.statusFor(e, deps.now()) !== 'pending-review') return '';
   if (pendingOf(e, deps).length) return 'not published: press Publish';
   if (e.myPending) return 'a draft of yours is open on GitHub';

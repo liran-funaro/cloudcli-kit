@@ -908,7 +908,12 @@ Status is one of:
   at least one review he submitted (a re-run that only changes the summary
   stays published), and set at once by a publish. Every poll reads it,
   whatever the status: one that cleared it during a run left a run with
-  nothing to publish pending-review with nothing pending (#991). The
+  nothing to publish pending-review with nothing pending (#991). A
+  reviewed, unpublished row with nothing waiting (no comment in the draft as
+  the plugin left it, no PR summary, no draft of Liran's open) shows
+  `reviewed` instead, `nothing to publish: the review left no comments`, with
+  no Publish and no "Needs you", and sorts with published-review (#998, his
+  own PR, which he never reviews himself). The
   stored status stays `reviewed`, and publishing never affects runs;
 - `skipped`: Safety rule 2, with the files shown;
 - `failed`;

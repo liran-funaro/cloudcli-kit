@@ -156,8 +156,8 @@ const MERGE = {
 };
 const runClass = (st) => (/^(merged|closed)$/.test(st) ? st : st === 'failed' ? 'failed' : /^(running|slow)/.test(st) ? 'running' : /^queued/.test(st) ? 'busy'
   : st === 'pending-review' ? 'pending' : st === 'published-review' ? 'published' : '');
-// The order inside a repo: waiting (anything not reviewed), pending-review, published-review, approved, drafts.
-const rank = (p) => (p.draft || p.dependsOn?.length ? 4 : p.approved ? 3 : p.status === 'published-review' ? 2 : p.status === 'pending-review' ? 1 : 0);
+// The order inside a repo: waiting (anything not reviewed), pending-review, published-review (and reviewed, with nothing to publish), approved, drafts.
+const rank = (p) => (p.draft || p.dependsOn?.length ? 4 : p.approved ? 3 : p.status === 'published-review' || p.status === 'reviewed' ? 2 : p.status === 'pending-review' ? 1 : 0);
 // Inside a group: P0 first, a PR with no priority yet last.
 const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
 const EFFORTS = ['easy', 'medium', 'hard'];
