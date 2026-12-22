@@ -399,7 +399,16 @@ function build(root, host) {
       });
       acts.append(pub);
     }
-    if (p.status === 'skipped') {
+    if (p.authorBlocked) {
+      // Neither trusted nor allowed: no agent work until Liran allows the author, and then for all their PRs.
+      const allow = action('button', `Allow ${p.author}`, `Allow ${p.author} and review`, { type: 'button' });
+      allow.disabled = /^(merged|closed)/.test(p.status);
+      allow.addEventListener('click', () => {
+        if (!confirm(`${p.author} is ${p.association} in ${p.repo}, so their PRs start no review.\n\nAllow them? This PR and their other PRs are reviewed from now on, read-only and held for your Publish. Settings > Lists has the allowed authors.`)) return;
+        act(allow, `Allow ${p.author}`, 'allow the author', () => host.rpc('POST', 'run', { key: p.key }));
+      });
+      acts.append(allow);
+    } else if (p.status === 'skipped') {
       // Rule 2 skipped it: its own Claude files would load in the session. Liran may allow them as they are now.
       const files = p.statusDetail.replace(/^PR changes Claude settings: /, '');
       const any = action('button', 'Review anyway', 'Review anyway', { type: 'button' }); // the dialog names the files
@@ -496,7 +505,7 @@ function build(root, host) {
     const poll = input({ type: 'number', min: '1' }, String(s.pollMinutes));
     const perPr = input({ type: 'number', min: '1' }, String(s.perPrMinMinutes));
     const trusted = ASSOCIATIONS.map((a) => [a, ...check(a, s.trustedAssociations.includes(a))]);
-    const ignore = list(s.ignoreAuthors), skip = list(s.skipLabels), required = list(s.requiredSkills);
+    const allowed = list(s.allowAuthors), ignore = list(s.ignoreAuthors), skip = list(s.skipLabels), required = list(s.requiredSkills);
     const save = el('button', { type: 'submit', text: 'Save' });
     const cancel = el('button', { type: 'button', text: 'Cancel' });
     const names = (i) => i.value.split(/[\s,]+/).filter(Boolean);
@@ -506,9 +515,10 @@ function build(root, host) {
       set('Review skills', el('p', { class: 'hint', text: 'Where each repo\'s review skills come from. A PR that is no longer open falls back to the base branch.' }), ...skills.map((x) => x.el)),
       set('Publishing', autoLabel, el('p', { class: 'hint', text: 'Off: every review waits for Publish. A read-only review always does.' })),
       set('Schedule', field('Poll every (minutes)', poll), field('At most one run per PR every (minutes)', perPr)),
-      set('Trusted authors', el('p', { class: 'hint', text: 'A PR by one of these runs in auto mode: it may build and run tests. Any other runs read-only.' }),
+      set('Trusted authors', el('p', { class: 'hint', text: 'A PR by one of these runs in auto mode: it may build and run tests. Any other runs read-only, and one by an author with no commit in the repo yet is not reviewed until you allow them.' }),
         el('div', { class: 'checks' }, ...trusted.map((t) => t[2]))),
-      set('Lists', field('Ignored authors', ignore, 'Their PRs are not reviewed, and their comments start no run.'),
+      set('Lists', field('Allowed authors', allowed, 'Not trusted, but allowed: their PRs are reviewed read-only. Allow adds one from a PR\'s row.'),
+        field('Ignored authors', ignore, 'Their PRs are not reviewed, and their comments start no run.'),
         field('Skipped labels', skip, 'Repo labels the agent never picks.'),
         field('Required skills', required, 'The skills a run checks the agent invoked. Empty turns the check off.')),
       set('In the config file', el('p', {}, 'Repos: ', ...repos.flatMap((r, i) => [i ? ', ' : '', el('code', { text: `${r} → ${d.repos[r]}` })])),
@@ -523,7 +533,7 @@ function build(root, host) {
         skillsFrom: Object.fromEntries(skills.map((x) => [x.r, x.pr.checked ? Number(x.num.value) : 'base'])),
         autoPublish: auto.checked, pollMinutes: Number(poll.value), perPrMinMinutes: Number(perPr.value),
         trustedAssociations: trusted.filter((t) => t[1].checked).map((t) => t[0]),
-        ignoreAuthors: names(ignore), skipLabels: names(skip), requiredSkills: names(required),
+        allowAuthors: names(allowed), ignoreAuthors: names(ignore), skipLabels: names(skip), requiredSkills: names(required),
       };
       let r;
       try {

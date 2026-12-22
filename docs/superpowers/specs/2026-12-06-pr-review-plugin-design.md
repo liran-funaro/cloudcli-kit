@@ -297,6 +297,15 @@ The PR's contents are untrusted. Sessions run in the PR's own checkout, so the
 PR's files are the session's project files.
 
 1. **Mode by author (Liran's call).**
+   - A PR by an author with no commit in the repo (`FIRST_TIME_CONTRIBUTOR`,
+     `FIRST_TIMER`, `NONE`), unless that association is trusted, starts no
+     agent work until Liran allows the author: no run (the poll leaves it
+     `skipped` with `authorBlocked`, and the run checks again before it
+     fetches), no rank turn. Holding the review only kept it from being
+     published, after the agent's work was spent. **Allow** (`POST /run` on
+     such a PR) adds the author to `allowAuthors` in the config and queues
+     their PRs that never ran. Their PRs then run as any untrusted one does.
+     His own PRs are never blocked.
    - A PR whose `author_association` is in `trustedAssociations` runs in
      **`auto`** mode: it can build, test and benchmark, and the classifier
      blocks risky actions (pushing, submitting, exfiltration).

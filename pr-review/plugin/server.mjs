@@ -19,7 +19,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUSY = ['running', 'slow'];
 const DEFAULTS = {
   repos: {}, apiKey: '', cloudcliUrl: 'http://127.0.0.1:3001', pollMinutes: 10, perPrMinMinutes: 60, model: 'opus',
-  trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], promptFile: null,
+  trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: [], ignoreAuthors: ['coveralls'], promptFile: null,
   secretFiles: ['~/.config/secrets.sh'], pruneDays: 7, requiredSkills: ['pr-review', 'development', 'tests', 'ponytail:ponytail-review'],
   autoPublish: true, skipLabels: ['go'], // `go` ("Pull requests that update go code") fits every PR of a Go repo
   skillsFrom: {}, // per repo: where the review skills come from, 'base' (the default) or an open PR's number
@@ -155,6 +155,14 @@ export async function pollOnce(deps) {
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first && pr.author !== opts.me, changedAt: now });
       Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
+      const blocked = L.authorBlocked(pr, cfg, opts.me);
+      if (blocked) e.authorBlocked = true;
+      else delete e.authorBlocked;
+      // Never run, so nothing of its to show: the row says why. One reviewed before keeps its review, and runs no more.
+      if (blocked && !BUSY.includes(e.status)) {
+        e.needsRun = false;
+        if (['new', 'waiting'].includes(e.status)) Object.assign(e, { status: 'skipped', statusDetail: L.blockedDetail(pr) });
+      }
       // GitHub computes mergeability lazily: UNKNOWN until a query asks, so the last known state stands until then.
       if (pr.mergeState && pr.mergeState !== 'UNKNOWN') e.mergeState = pr.mergeState;
       if (L.TERMINAL.includes(e.status)) { // reopened (syncEnded below gives back what it put away)
@@ -162,7 +170,7 @@ export async function pollOnce(deps) {
         delete e.mergeChecked;
         delete e.endedAt;
       }
-      if (needed && !BUSY.includes(e.status)) { // a run records its own outcome; the next poll catches up
+      if (needed && !blocked && !BUSY.includes(e.status)) { // a run records its own outcome; the next poll catches up
         if (!e.needsRun) e.changedAt = now;
         Object.assign(e, { needsRun: true, reasons });
         if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
@@ -478,6 +486,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const open = await io.listOpenPRs(e.repo, me);
   const pr = open.find((p) => p.number === n);
   if (!pr) stop({ status: 'closed', statusDetail: '', needsRun: false });
+  if (L.authorBlocked(pr, cfg, me)) stop({ status: 'skipped', statusDetail: L.blockedDetail(pr), needsRun: false, reasons: [], authorBlocked: true });
   // Reopened, but what was put away is not all back yet (its session may still be in the clone).
   if (e.ended) stop({ status: 'waiting', statusDetail: 'reopened: its sessions are not back in place yet; retried on a later poll' });
   const head = await io.fetchHead(clone, e.repo, n, pr.baseRef);
@@ -986,11 +995,22 @@ async function tick(deps) {
 // "Review now": the PR runs next, once past the hourly limit, and asks the agent even if nothing changed.
 // With `allowClaude`, "Review anyway" on a PR skipped by rule 2: its Claude files may run as they were
 // when it was skipped, at that commit and any later one that leaves them so.
+// On a PR whose author is blocked, it allows the author first: added to `allowAuthors`, which covers their
+// other PRs too, from now on.
 function reviewNow(deps, key, allowClaude = false) {
   const e = stateOf(deps).prs[key];
   if (!e) return { error: `${key} is not a watched PR` };
   if (allowClaude && e.status !== 'skipped') return { error: `${key} is ${e.status}, not skipped` };
-  if ([...BUSY, ...L.TERMINAL, ...(allowClaude ? [] : ['skipped'])].includes(e.status)) return { error: `${key} is ${e.status}` };
+  const allowing = !!e.authorBlocked && !allowClaude;
+  if ([...BUSY, ...L.TERMINAL, ...(allowClaude || allowing ? [] : ['skipped'])].includes(e.status)) return { error: `${key} is ${e.status}` };
+  if (allowing) {
+    const saved = saveSettings(deps, { allowAuthors: [...normalizeConfig(deps.config ?? {}).allowAuthors, e.author] });
+    if (saved.error) return saved;
+    for (const o of Object.values(stateOf(deps).prs).filter((o) => o.authorBlocked && o.author === e.author)) {
+      delete o.authorBlocked;
+      if (o.status === 'skipped' && !o.lastReviewedSha) Object.assign(o, { status: 'waiting', statusDetail: '', needsRun: true, reasons: ['new'] });
+    }
+  }
   if (allowClaude && e.claudeHeld) Object.assign(e, { claudeAllowed: { ...e.claudeAllowed, ...e.claudeHeld } });
   else if (allowClaude) e.claudeAllowedSha = e.lastReviewedSha; // skipped before states were kept: its files as they are at that commit
   Object.assign(e, { needsRun: true, manual: true });
@@ -1115,6 +1135,7 @@ export function statusJson(deps) {
     autoPatchMissing: !!state.autoPatchMissing, sessionPatchMissing: !!state.sessionPatchMissing,
     prs: Object.values(state.prs).map((e) => ({
       key: e.key, repo: e.repo, number: e.number, title: e.title, author: e.author, mine: e.author === deps.me, draft: !!e.draft, approved: !!e.approved, published: !!e.published, mergeState: e.mergeState ?? null, mode: e.mode,
+      association: e.association ?? null, authorBlocked: !!e.authorBlocked,
       publishable: e.status === 'reviewed' && !e.published && !idle(e, deps), // the stored status: a queued or ranking row shows Publish, off
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
@@ -1183,6 +1204,7 @@ const SETTINGS = {
   pollMinutes: minutes,
   perPrMinMinutes: minutes,
   trustedAssociations: (v) => names(v) ?? (v.every((x) => ASSOCIATIONS.includes(x)) ? null : `must be among ${ASSOCIATIONS.join(', ')}`),
+  allowAuthors: names,
   ignoreAuthors: names,
   skipLabels: names,
   requiredSkills: names,

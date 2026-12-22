@@ -1066,6 +1066,7 @@ their clones are shown but changed only in the file. A refresh doesn't redraw ov
 | `pruneDays` | `7`: how long a merged or closed PR stays before its sessions, worktree and record are removed |
 | `model` | `opus` |
 | `trustedAssociations` | `OWNER`, `MEMBER`, `COLLABORATOR` |
+| `allowAuthors` | `[]`: authors with no commit in the repo yet whose PRs are reviewed anyway (read-only); **Allow** on a row adds one |
 | `ignoreAuthors` | `coveralls` |
 | `promptFile` | `null`: a replacement for [`review-prompt.md`](pr-review/plugin/review-prompt.md) |
 | `secretFiles` | `~/.config/secrets.sh`: `KEY=VALUE` files whose secret-named values join the secret scan |
@@ -1088,6 +1089,14 @@ them. **Review now** on a PR re-runs it that way.
 
 The PR is untrusted input, so:
 
+- **No review for an author who isn't a contributor yet**, unless you allow them. A PR whose
+  author is `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER` or `NONE` (no commit in the repo) and not in
+  `allowAuthors` starts no agent work: no run, no rank turn. Its row says `not a contributor`
+  and has **Allow <author>**. After a confirmation, that adds the author to `allowAuthors` in the
+  config and queues the PR, and their other PRs are queued too. An allowed author's PRs run
+  read-only like any untrusted one. A PR reviewed before its author was blocked keeps its review,
+  but its new commits start nothing. Your own PRs never wait, and **Settings > Lists** edits the
+  allowed authors.
 - **Auto mode only for trusted authors.** A PR whose `author_association` is in
   `trustedAssociations` runs in `auto` (it can build and test); any other runs in `default`, where
   only reads and your own allow rules run. The worktree's `.claude/settings.local.json` then also

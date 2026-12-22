@@ -61,7 +61,7 @@ export function pickNext(entries, now, perPrMinMinutes) {
 // A rank turn: a reviewed PR with no priority, effort or labels (reviewed before they existed) asks its own
 // session for them. Never one that waits for a review (that review ranks it), nor within an hour of a failed turn.
 // Unranked, or ranked on another scale than `scale` (the current one's id); none given, any priority counts.
-export const needsRank = (e, now, scale) => e.status === 'reviewed' && !e.needsRun && !e.ended && !!e.sessionId
+export const needsRank = (e, now, scale) => e.status === 'reviewed' && !e.needsRun && !e.ended && !!e.sessionId && !e.authorBlocked
   && (!PRIORITIES.includes(e.priority) || (!!scale && e.priorityScale !== scale) || !EFFORTS.includes(e.effort) || (e.labels === undefined && !e.labeled))
   && !(now - e.rankFailedAt < 60 * MIN);
 
@@ -71,6 +71,14 @@ export function pickRank(entries, now, scale) {
   return entries.find((e) => needsRank(e, now, scale))?.key ?? null;
 }
 
+// A PR by someone with no commit in the repo yet starts no agent work at all: no run, no rank turn. Liran
+// allows the author from the tab, and the allow list covers their later PRs. A CONTRIBUTOR has commits
+// there, so is reviewed read-only as before; a trusted association, and his own PRs, never wait.
+export const NON_CONTRIBUTORS = ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE'];
+export const authorBlocked = (pr, { trustedAssociations, allowAuthors = [] }, me) => pr.author !== me
+  && NON_CONTRIBUTORS.includes(pr.association) && !trustedAssociations.includes(pr.association)
+  && !allowAuthors.some((a) => a.toLowerCase() === pr.author?.toLowerCase());
+export const blockedDetail = (pr) => `not a contributor: ${pr.author} is ${pr.association} here; allow them to review their PRs`;
 export const chooseMode = (association, trusted) => (trusted.includes(association) ? 'auto' : 'default');
 
 // `.claude` itself matches too: a symlink by that name could point the session at any settings.

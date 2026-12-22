@@ -75,6 +75,12 @@ const tests = [
     const trusted = ['OWNER', 'MEMBER', 'COLLABORATOR'];
     assert.equal(L.chooseMode('MEMBER', trusted), 'auto');
     assert.equal(L.chooseMode('FIRST_TIME_CONTRIBUTOR', trusted), 'default');
+    const cfg = { trustedAssociations: trusted, allowAuthors: ['Syn'] };
+    const by = (author, association) => L.authorBlocked({ author, association }, cfg, 'liran');
+    assert.deepEqual(['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE', 'CONTRIBUTOR', 'MEMBER'].map((a) => by('x', a)), [true, true, true, false, false],
+      'only an author with no commit in the repo is blocked');
+    assert.deepEqual([by('syn', 'NONE'), by('liran', 'NONE'), L.authorBlocked({ author: 'x', association: 'NONE' }, { trustedAssociations: ['NONE'] }, 'liran')], [false, false, false],
+      'an allowed author (any case), his own PR, and a trusted association are not');
   }],
   ['claude config in diff', () => {
     assert.deepEqual(L.touchesClaudeConfig(['a/.claude/settings.json', '.mcp.json', 'src/x.go', 'docs/CLAUDE.md']), ['a/.claude/settings.json', '.mcp.json']);
@@ -683,6 +689,7 @@ if (domAt >= 0) {
       mini(36, 'waiting', { rankSoon: true }),
       mini(37, 'pending-review', { priority: 'P0', priorityWhy: 'urgent', dependsOn: [{ number: 32, commits: ['a'], open: true }] }),
       mini(38, 'published-review', { dependsOn: [{ number: 5, commits: ['c'], open: false }] }),
+      mini(39, 'skipped', { author: 'syn', association: 'FIRST_TIME_CONTRIBUTOR', authorBlocked: true, mode: 'default', statusDetail: 'not a contributor' }),
     ],
   };
   const calls = [];
@@ -694,7 +701,7 @@ if (domAt >= 0) {
     return p === 'status' ? status : p === 'settings' ? settingsData : { text: 'log line <b>1</b>' };
   } };
   const settingsData = { file: '/h/.config/cloudcli/pr-review.json', apiKeySet: true, repos: { 'Chaguar/committer': '/w/committer', 'Chaguar/common': '/w/common' },
-    settings: { autoPublish: true, pollMinutes: 10, perPrMinMinutes: 60, trustedAssociations: ['OWNER', 'MEMBER'], ignoreAuthors: ['coveralls'],
+    settings: { autoPublish: true, pollMinutes: 10, perPrMinMinutes: 60, trustedAssociations: ['OWNER', 'MEMBER'], allowAuthors: ['syn'], ignoreAuthors: ['coveralls'],
       skipLabels: ['go'], requiredSkills: ['pr-review', 'tests'], skillsFrom: { 'Chaguar/committer': 997 } } };
   const c = document.getElementById('c');
   await tab.mount(c, host);
@@ -706,11 +713,11 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Chaguar/committer · 14 open · 4 pending · 2 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
+  assert.deepEqual(heads, ['Chaguar/committer · 15 open · 4 pending · 2 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
     'merged and closed PRs go last, in one section for all repos; each header counts its rows');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
-  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#36', '#24', '#32', '#30', '#31', '#21', '#7', '#37', '#35', '#38', '#34'],
+  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#39', '#36', '#24', '#32', '#30', '#31', '#21', '#7', '#37', '#35', '#38', '#34'],
     'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts and PRs built on others, each by priority, none last, then the newest first');
   const dep = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`).querySelector('a.pill');
   assert.deepEqual([dep(37).textContent, dep(37).getAttribute('href'), dep(37).className], ['depends on #32', 'https://github.com/Chaguar/committer/pull/32', 'pill tag draft'],
@@ -955,6 +962,17 @@ if (domAt >= 0) {
   anyway().click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(posts.splice(0), [['run', { key: 'Chaguar/committer#23', allowClaude: true }]], 'a yes posts run with allowClaude');
+  const allow = () => buttons(liveRow(39), 'Allow syn and review')[0];
+  assert.deepEqual([!!allow(), reviewNow(39), buttons(liveRow(39), 'Review anyway')[0]], [true, undefined, undefined], 'a blocked author\'s PR has Allow only');
+  globalThis.confirm = (m) => { asked = m; return false; };
+  allow().click();
+  await tick();
+  assert.match(asked, /syn is FIRST_TIME_CONTRIBUTOR in Chaguar\/committer.*their other PRs are reviewed from now on/s, 'it asks first, naming what it allows');
+  assert.equal(posts.length, 0);
+  globalThis.confirm = () => true;
+  allow().click();
+  await tick();
+  assert.deepEqual(posts.splice(0), [['run', { key: 'Chaguar/committer#39' }]], 'a yes posts run');
   assert.equal(reviewNow(7).disabled, false, 'a failed PR can be reviewed now');
   const statusReads = calls.filter((p) => p === 'status').length;
   reviewNow(933).click();
@@ -1042,13 +1060,14 @@ if (domAt >= 0) {
   const checkbox = (t) => boxes.find((b) => b.parentElement.textContent.trim() === t);
   assert.deepEqual([checkbox('publish a trusted run\'s review when it ends').checked, checkbox('OWNER').checked, checkbox('COLLABORATOR').checked], [true, true, false]);
   const texts = [...form.querySelectorAll('input[type="text"]')].map((i) => i.value);
-  assert.deepEqual(texts, ['coveralls', 'go', 'pr-review, tests']);
+  assert.deepEqual(texts, ['syn', 'coveralls', 'go', 'pr-review, tests']);
   assert.match(form.textContent, /Chaguar\/committer → \/w\/committer.*API key: set\..*These are changed in \/h\/\.config\/cloudcli\/pr-review\.json/s, 'the repos and the key are shown, not edited');
   radio('Chaguar/committer', 'base').checked = true;
   prNum('Chaguar/common').value = '12';
   prNum('Chaguar/common').dispatchEvent(new dom.window.Event('input'));
   checkbox('COLLABORATOR').checked = true;
-  form.querySelectorAll('input[type="text"]')[2].value = 'pr-review  development,tests';
+  form.querySelectorAll('input[type="text"]')[0].value = 'syn, eve';
+  form.querySelectorAll('input[type="text"]')[3].value = 'pr-review  development,tests';
   form.querySelectorAll('input[type="number"]')[2].value = '5'; // the two PR numbers come first
   const statusCalls = calls.length;
   await refreshNow();
@@ -1057,7 +1076,7 @@ if (domAt >= 0) {
   form.querySelector('button[type="submit"]').click();
   await tick();
   assert.deepEqual(posts.at(-1), ['settings', { settings: { skillsFrom: { 'Chaguar/committer': 'base', 'Chaguar/common': 12 }, autoPublish: true, pollMinutes: 5, perPrMinMinutes: 60,
-    trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], ignoreAuthors: ['coveralls'], skipLabels: ['go'], requiredSkills: ['pr-review', 'development', 'tests'] } }], 'every setting, as he set it');
+    trustedAssociations: ['OWNER', 'MEMBER', 'COLLABORATOR'], allowAuthors: ['syn', 'eve'], ignoreAuthors: ['coveralls'], skipLabels: ['go'], requiredSkills: ['pr-review', 'development', 'tests'] } }], 'every setting, as he set it');
   const again = shadow.querySelector('form.settings');
   assert.equal(again.querySelector('p.err').textContent, 'pollMinutes must be a whole number of minutes, 1 or more <b>', 'a refusal shows in the panel, as text');
   assert.deepEqual([again.querySelectorAll('input[type="number"]')[2].value, again.querySelector('input[name="skills-Chaguar/common"][value="pr"]').checked], ['5', true], 'and what he typed stays');
@@ -1879,7 +1898,7 @@ for (const [name, fn] of tests) {
       assert.deepEqual([w.pr1().status, w.calls.runAgent.length], ['reviewed', 1]);
     }],
     ['run: a read-only PR\'s worktree denies the tools that would ask, and an auto one gets the auto list back', async () => {
-      let association = 'FIRST_TIME_CONTRIBUTOR';
+      let association = 'CONTRIBUTOR';
       const w = world({ replies: [block({ comments: [] }), block({ comments: [] })], io: { listOpenPRs: async () => [mkPr(1, { association })] } });
       const file = path.join(w.wt, '.claude', 'settings.local.json');
       await S.runOne(K, w.deps);
@@ -1892,6 +1911,34 @@ for (const [name, fn] of tests) {
       await S.runOne(K, w.deps);
       assert.equal(w.calls.runAgent[1].mode, 'auto');
       assert.equal(fs.readFileSync(file, 'utf8').trim(), AUTO_SETTINGS, 'rewritten when the mode changes');
+    }],
+    ['poll and run: a non-contributor\'s PR starts no agent work; Allow adds them to allowAuthors and reviews all their PRs', async () => {
+      const first = { author: 'syn', association: 'FIRST_TIME_CONTRIBUTOR' };
+      const open = [mkPr(1, first), mkPr(2, first), mkPr(3, { author: 'other', association: 'NONE' }), mkPr(4, { author: 'old', association: 'NONE' })];
+      const w = world({ prs: { [REPO]: open }, entries: { [`${REPO}#4`]: { key: `${REPO}#4`, repo: REPO, number: 4, status: 'reviewed', needsRun: false, lastReviewedSha: 'gone', sessionId: 's4' } },
+        io: { fetchHead: async () => { throw new Error('a blocked PR must not be fetched'); } } });
+      fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+      await S.pollOnce(w.deps);
+      const pr = (n) => w.state().prs[`${REPO}#${n}`];
+      for (const n of [1, 2, 3]) assert.deepEqual([pr(n).status, pr(n).needsRun, pr(n).authorBlocked], ['skipped', false, true], `#${n} waits for Liran`);
+      assert.match(pr(1).statusDetail, /^not a contributor: syn is FIRST_TIME_CONTRIBUTOR here/);
+      assert.deepEqual([pr(4).status, pr(4).needsRun, pr(4).authorBlocked], ['reviewed', false, true], 'one reviewed before keeps its review, and a new head runs nothing');
+      assert.equal(L.needsRank(pr(4), T, null), false, 'nor a rank turn');
+      assert.equal(S.statusJson(w.deps).prs.find((p) => p.number === 1).authorBlocked, true, '/status carries it');
+      w.deps.state.prs[`${REPO}#1`].needsRun = true; // a --once, or a queue from before the gate
+      await S.runOne(`${REPO}#1`, w.deps);
+      assert.deepEqual([pr(1).status, w.calls.runAgent], ['skipped', undefined], 'the run checks it too, before any fetch');
+      w.io.fetchHead = async (c, repo, num) => 'h' + num;
+      const r = await S.handle(w.deps, 'POST', '/run', { key: `${REPO}#1` });
+      assert.equal(r.error, undefined);
+      assert.deepEqual(JSON.parse(fs.readFileSync(w.paths.config, 'utf8')).allowAuthors, ['syn'], 'syn is in the config\'s allow list');
+      assert.equal((fs.statSync(w.paths.config).mode & 0o777).toString(8), '600');
+      await S.settled();
+      assert.deepEqual([pr(1).status, pr(1).mode, w.calls.runAgent[0].mode], ['reviewed', 'default', 'default'], '#1 is reviewed, read-only');
+      assert.deepEqual([pr(2).authorBlocked, pr(2).needsRun], [undefined, true], 'and syn\'s #2 is queued for its review');
+      assert.equal(pr(3).authorBlocked, true, 'another non-contributor still waits');
+      await S.pollOnce(w.deps);
+      assert.deepEqual([pr(2).authorBlocked, pr(3).status], [undefined, 'skipped'], 'a poll keeps syn allowed');
     }],
     ['run: the org\'s other repos are refreshed, opened read-only to the session and listed in pr.md; one that fails is left out', async () => {
       const org = [{ repo: REPO, branch: 'main' }, { repo: 'O/rfcs', branch: 'main' }, { repo: 'O/sdk', branch: 'dev' }, { repo: 'O/gone', branch: 'main' }];
@@ -2222,7 +2269,7 @@ for (const [name, fn] of tests) {
       const got = await S.handle(w.deps, 'GET', '/settings');
       assert.ok(!JSON.stringify(got).includes('cloudcli-key-123456'), 'the key never reaches the tab');
       assert.deepEqual([got.apiKeySet, got.repos, got.file, got.settings.pollMinutes, got.settings.skillsFrom, Object.keys(got.settings).sort()],
-        [true, { [REPO]: w.clone }, w.paths.config, 10, {}, ['autoPublish', 'ignoreAuthors', 'perPrMinMinutes', 'pollMinutes', 'requiredSkills', 'skillsFrom', 'skipLabels', 'trustedAssociations']], 'defaults filled in');
+        [true, { [REPO]: w.clone }, w.paths.config, 10, {}, ['allowAuthors', 'autoPublish', 'ignoreAuthors', 'perPrMinMinutes', 'pollMinutes', 'requiredSkills', 'skillsFrom', 'skipLabels', 'trustedAssociations']], 'defaults filled in');
       const save = (settings) => S.handle(w.deps, 'POST', '/settings', { settings });
       const file = () => JSON.parse(fs.readFileSync(w.paths.config, 'utf8'));
       for (const [bad, why] of [[{ pollMinutes: 0 }, /pollMinutes must be a whole number of minutes, 1 or more/], [{ perPrMinMinutes: 1.5 }, /perPrMinMinutes must be/],
@@ -2742,7 +2789,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual(L.tagOrigins(null, null).deleted, []);
         }],
         ['publish: a read-only run is held, and Publish posts it through the same step', async () => {
-          const { w, g } = mk({ association: 'FIRST_TIME_CONTRIBUTOR' });
+          const { w, g } = mk({ association: 'CONTRIBUTOR' });
           await S.runOne(K, w.deps);
           assert.deepEqual([g.submits.length, w.pr1().status, w.pr1().statusDetail, w.pr1().published], [0, 'reviewed', 'held: read-only review, press Publish', false]);
           assert.deepEqual(g.live.comments.map((x) => x.body), [`${A}\n\nmine`, `${E}\n\nhis edit`, 'his', `${A}\n\nnew point`], 'held, but already marked: a submit on GitHub is marked too');
@@ -2921,9 +2968,9 @@ for (const [name, fn] of tests) {
           failing.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1' })];
           const r = await quiet(() => S.pollOnce(failing.w.deps));
           assert.deepEqual(r.errors, ['O/r#1: label failed: gh: HTTP 403'], 'a failure shows in the tab\'s banner');
-          const held = mk({ association: 'FIRST_TIME_CONTRIBUTOR' });
+          const held = mk({ association: 'CONTRIBUTOR' });
           await S.runOne(K, held.w.deps);
-          held.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', association: 'FIRST_TIME_CONTRIBUTOR', myPending: true, mySubmittedAt: null })];
+          held.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', association: 'CONTRIBUTOR', myPending: true, mySubmittedAt: null })];
           await S.pollOnce(held.w.deps);
           assert.equal(held.w.calls.labelPR, undefined, 'a held review is not labelled before it is published');
         }],
