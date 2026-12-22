@@ -1071,7 +1071,7 @@ their clones are shown but changed only in the file. A refresh doesn't redraw ov
 | `promptFile` | `null`: a replacement for [`review-prompt.md`](pr-review/plugin/review-prompt.md) |
 | `secretFiles` | `~/.config/secrets.sh`: `KEY=VALUE` files whose secret-named values join the secret scan |
 | `requiredSkills` | `pr-review`, `development`, `tests`, `ponytail:ponytail-review`: the skills a run checks the agent invoked; `[]` turns the check off |
-| `autoPublish` | `true`: publish a trusted run's review when it ends; `false` holds every review for **Publish**. A read-only review is always held |
+| `autoPublish` | `true`: publish a review when it ends, a read-only one too; `false` holds every review for **Publish**. A review of your own PR is always held |
 | `skipLabels` | `["go"]`: repo labels the agent never picks and the plugin never adds (`go`, Dependabot's "Pull requests that update go code", fits every PR of a Go repo) |
 | `skillsFrom` | `{}`: per repo, where the review skills come from: `"base"` (the default, the base branch as it is now) or an open PR's number, such as a PR that updates them (`{"Chaguar/committer": 997}`). Once that PR is no longer open, the base branch is used |
 
@@ -1094,7 +1094,7 @@ The PR is untrusted input, so:
   `allowAuthors` starts no agent work: no run, no rank turn. Its row says `not a contributor`
   and has **Allow <author>**. After a confirmation, that adds the author to `allowAuthors` in the
   config and queues the PR, and their other PRs are queued too. An allowed author's PRs run
-  read-only like any untrusted one. A PR reviewed before its author was blocked keeps its review,
+  read-only like any untrusted one, and their reviews publish when they end. A PR reviewed before its author was blocked keeps its review,
   but its new commits start nothing. Your own PRs never wait, and **Settings > Lists** edits the
   allowed authors.
 - **Auto mode only for trusted authors.** A PR whose `author_association` is in
@@ -1160,8 +1160,9 @@ The review goes out under your account, so everything the agent wrote is marked 
 
 At the end of a run that wrote the draft, the plugin submits it as a `COMMENT` review, never an
 approval or a change request. A run whose draft has no comments and no PR summary publishes
-nothing. A **read-only** run (an author outside `trustedAssociations`) is always held: the row says
-`held: read-only review, press Publish`. With `autoPublish` set to `false`, every review is held
+nothing. A **read-only** run (an author outside `trustedAssociations`) publishes as a trusted one
+does: the author gate decides who is reviewed at all, and a read-only run has no tools to reach a
+secret with. With `autoPublish` set to `false`, every review is held
 (`held: autoPublish is off, press Publish`). A draft that was open before this change, or that you
 started yourself, is published only when its next run writes it, or when you press **Publish**:
 loading the plugin publishes nothing. **Publish** (POST `/publish`) asks first, naming the PR ("Publish

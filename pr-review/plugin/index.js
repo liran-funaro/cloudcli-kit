@@ -501,7 +501,7 @@ function build(root, host) {
       return { r, pr, num, el: el('div', { class: 'field' }, el('span', { class: 'name', text: r }),
         el('label', {}, base, ' its base branch'), el('label', {}, pr, ' open PR #'), num) };
     });
-    const [auto, autoLabel] = check('publish a trusted run\'s review when it ends', s.autoPublish);
+    const [auto, autoLabel] = check('publish a review when it ends', s.autoPublish);
     const poll = input({ type: 'number', min: '1' }, String(s.pollMinutes));
     const perPr = input({ type: 'number', min: '1' }, String(s.perPrMinMinutes));
     const trusted = ASSOCIATIONS.map((a) => [a, ...check(a, s.trustedAssociations.includes(a))]);
@@ -513,7 +513,7 @@ function build(root, host) {
       el('p', { class: 'meta', text: 'PR Reviews settings' }),
       settingsError && el('p', { class: 'err', text: settingsError }),
       set('Review skills', el('p', { class: 'hint', text: 'Where each repo\'s review skills come from. A PR that is no longer open falls back to the base branch.' }), ...skills.map((x) => x.el)),
-      set('Publishing', autoLabel, el('p', { class: 'hint', text: 'Off: every review waits for Publish. A read-only review always does.' })),
+      set('Publishing', autoLabel, el('p', { class: 'hint', text: 'Off: every review waits for Publish. A review of your own PR always does.' })),
       set('Schedule', field('Poll every (minutes)', poll), field('At most one run per PR every (minutes)', perPr)),
       set('Trusted authors', el('p', { class: 'hint', text: 'A PR by one of these runs in auto mode: it may build and run tests. Any other runs read-only, and one by an author with no commit in the repo yet is not reviewed until you allow them.' }),
         el('div', { class: 'checks' }, ...trusted.map((t) => t[2]))),

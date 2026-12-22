@@ -204,7 +204,7 @@ a proposal) as one, in the prompt's comment format (Chaguar/rfcs has no
 `.claude/` at all). `skipLabels` (default
 `["go"]`) are repo labels left out of `labels.md` and the rank turn's list,
 and dropped from the agent's pick when the PR is labelled. `autoPublish` false holds
-every review for **Publish** (a read-only one is always held). `skillsFrom`
+every review for **Publish** (a review of his own PR is always held). `skillsFrom`
 (default `{}`) says per repo where the review skills come from: `"base"` (the
 default) or an open PR's number; anything else is a config problem. `prepare`
 reads that copy (`refs/pr-review/<n>-base`, or `fetchHead` of that PR while it
@@ -768,10 +768,11 @@ AI-written message clearly marked as from a bot.
   does.
 - **Nothing to publish.** No pending review, or one with no comments and an
   empty PR summary: nothing is submitted, so no empty review is posted.
-- **The hold.** A read-only run (mode `default`, an untrusted author) is
-  never published automatically: the detail says `held: read-only review,
-  press Publish`. With `autoPublish: false`, every run is held (`held:
-  autoPublish is off, press Publish`). A run is also held unless every
+- **The hold.** A read-only run (mode `default`, an untrusted author)
+  publishes as a trusted one does (Liran's call): the author gate decides who
+  is reviewed at all, and holding it after the work was spent saved nothing.
+  With `autoPublish: false`, every run is held (`held: autoPublish is off,
+  press Publish`). A run is also held unless every
   `liran-*` comment in the draft as `toPublish` reads it has an agree in
   `e.audit`, compared by id: `held: the agent doubts N of your comments`,
   or `held: N of your comments were not audited` (added since, edited by

@@ -1058,7 +1058,7 @@ if (domAt >= 0) {
     [true, '997', true, ''], 'each repo\'s skills source');
   const boxes = [...form.querySelectorAll('input[type="checkbox"]')];
   const checkbox = (t) => boxes.find((b) => b.parentElement.textContent.trim() === t);
-  assert.deepEqual([checkbox('publish a trusted run\'s review when it ends').checked, checkbox('OWNER').checked, checkbox('COLLABORATOR').checked], [true, true, false]);
+  assert.deepEqual([checkbox('publish a review when it ends').checked, checkbox('OWNER').checked, checkbox('COLLABORATOR').checked], [true, true, false]);
   const texts = [...form.querySelectorAll('input[type="text"]')].map((i) => i.value);
   assert.deepEqual(texts, ['syn', 'coveralls', 'go', 'pr-review, tests']);
   assert.match(form.textContent, /Chaguar\/committer → \/w\/committer.*API key: set\..*These are changed in \/h\/\.config\/cloudcli\/pr-review\.json/s, 'the repos and the key are shown, not edited');
@@ -2788,10 +2788,15 @@ for (const [name, fn] of tests) {
           assert.deepEqual(L.tagOrigins(null, was).deleted.map((x) => x.id), ['c1', 'n1'], 'why posted.json goes');
           assert.deepEqual(L.tagOrigins(null, null).deleted, []);
         }],
-        ['publish: a read-only run is held, and Publish posts it through the same step', async () => {
+        ['publish: a read-only run publishes as a trusted one does; held by autoPublish, Publish posts it through the same step', async () => {
+          const ro = mk({ association: 'CONTRIBUTOR' });
+          await S.runOne(K, ro.w.deps);
+          assert.deepEqual([ro.w.pr1().mode, ro.g.submits.length, ro.w.pr1().published], ['default', 1, true], 'read-only, and published when it ends');
+          assert.match(ro.w.pr1().statusDetail, /^published/);
           const { w, g } = mk({ association: 'CONTRIBUTOR' });
+          w.deps.config.autoPublish = false;
           await S.runOne(K, w.deps);
-          assert.deepEqual([g.submits.length, w.pr1().status, w.pr1().statusDetail, w.pr1().published], [0, 'reviewed', 'held: read-only review, press Publish', false]);
+          assert.deepEqual([g.submits.length, w.pr1().status, w.pr1().statusDetail, w.pr1().published], [0, 'reviewed', 'held: autoPublish is off, press Publish', false]);
           assert.deepEqual(g.live.comments.map((x) => x.body), [`${A}\n\nmine`, `${E}\n\nhis edit`, 'his', `${A}\n\nnew point`], 'held, but already marked: a submit on GitHub is marked too');
           assert.ok(fs.existsSync(posted(w)));
           assert.deepEqual([S.statusJson(w.deps).prs[0].status, S.statusJson(w.deps).prs[0].publishable], ['pending-review', true], 'the tab offers Publish');
@@ -2968,9 +2973,10 @@ for (const [name, fn] of tests) {
           failing.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1' })];
           const r = await quiet(() => S.pollOnce(failing.w.deps));
           assert.deepEqual(r.errors, ['O/r#1: label failed: gh: HTTP 403'], 'a failure shows in the tab\'s banner');
-          const held = mk({ association: 'CONTRIBUTOR' });
+          const held = mk();
+          held.w.deps.config.autoPublish = false;
           await S.runOne(K, held.w.deps);
-          held.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', association: 'CONTRIBUTOR', myPending: true, mySubmittedAt: null })];
+          held.w.io.listOpenPRs = async () => [mkPr(1, { headSha: 'h1', myPending: true, mySubmittedAt: null })];
           await S.pollOnce(held.w.deps);
           assert.equal(held.w.calls.labelPR, undefined, 'a held review is not labelled before it is published');
         }],

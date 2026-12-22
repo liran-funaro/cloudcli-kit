@@ -908,7 +908,7 @@ async function labelOnce(e, deps) {
   }
 }
 
-// After a run that wrote the draft. A read-only run, and one of his own PR, is always held for Liran's Publish, and so is every
+// After a run that wrote the draft. One of his own PR is always held for Liran's Publish, and so is every
 // run when `autoPublish` is false, and every one where a comment of his in the draft as it is now has no
 // agree from the last block's audit (a doubt, or no verdict). The outcome goes in the run's details.
 async function publishAfterRun(e, cfg, deps, me, secrets, run) {
@@ -920,8 +920,9 @@ async function publishAfterRun(e, cfg, deps, me, secrets, run) {
     return { published: false };
   }
   if (!p) return {}; // no draft, or nothing in it: what is on GitHub is unchanged
-  if (e.mode !== 'auto' || !cfg.autoPublish || e.author === me) {
-    run.details.push(`held: ${e.author === me ? 'your own PR' : e.mode !== 'auto' ? 'read-only review' : 'autoPublish is off'}, press Publish`);
+  // A read-only run publishes as any other does: who may be reviewed at all is the author gate's call (authorBlocked).
+  if (!cfg.autoPublish || e.author === me) {
+    run.details.push(`held: ${e.author === me ? 'your own PR' : 'autoPublish is off'}, press Publish`);
     return { published: false };
   }
   const verdict = new Map((e.audit ?? []).map((a) => [a.id, a.verdict]));
