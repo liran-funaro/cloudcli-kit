@@ -1797,6 +1797,8 @@ for (const [name, fn] of tests) {
           const lacks = mk([[skill('pr-review', 'ponytail:ponytail-review')]], { have: ['pr-review'] });
           await S.runOne(K, lacks.deps);
           assert.deepEqual([lacks.calls.runAgent.length, lacks.pr1().statusDetail], [1, '']);
+          assert.match(fs.readFileSync(path.join(lacks.ctx, 'pr.md'), 'utf8'), /This repo has no `development`, `tests` skills: skip them .*review it as one/, 'and the agent is told so (Chaguar/rfcs)');
+          assert.doesNotMatch(fs.readFileSync(path.join(lacks.ctx, 'pr.md'), 'utf8'), /no `pr-review`/, 'not the one it has');
           const plugin = mk([[skill('pr-review')]], { have: ['pr-review'] });
           await S.runOne(K, plugin.deps);
           assert.match(plugin.calls.runAgent[1].message, /^You did not invoke these skills: ponytail:ponytail-review\./, 'a plugin skill is always required');

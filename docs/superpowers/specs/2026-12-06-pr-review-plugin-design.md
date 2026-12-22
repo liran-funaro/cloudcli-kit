@@ -197,7 +197,11 @@ edits apply without a restart:
 Each repo maps to Liran's local clone, which the worktrees are made from.
 `promptFile` null means the shipped `review-prompt.md`. `secretFiles` are
 shell-style env files whose values join the secret scan (Safety rule 4). `requiredSkills` are the skills a run checks the agent
-invoked (step 3); an empty list turns the check off. `skipLabels` (default
+invoked (step 3); an empty list turns the check off. A repo skill the
+worktree lacks is not checked, and `pr.md` tells the agent to skip it and
+review against what the repo itself sets out, a design document (an RFC or
+a proposal) as one, in the prompt's comment format (Chaguar/rfcs has no
+`.claude/` at all). `skipLabels` (default
 `["go"]`) are repo labels left out of `labels.md` and the rank turn's list,
 and dropped from the agent's pick when the PR is labelled. `autoPublish` false holds
 every review for **Publish** (a read-only one is always held). `skillsFrom`

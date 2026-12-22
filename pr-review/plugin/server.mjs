@@ -543,6 +543,9 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const ctx = contextDir(e);
   fs.mkdirSync(ctx, { recursive: true });
   const notes = [];
+  // A repo without them (Chaguar/rfcs: design documents, no .claude/ at all): the agent is told so, not sent after skills that are not there.
+  const absent = cfg.requiredSkills.filter((s) => !s.includes(':') && !fs.existsSync(path.join(wt.path, '.claude', 'skills', s, 'SKILL.md')));
+  if (absent.length) notes.push(`This repo has no ${absent.map((s) => `\`${s}\``).join(', ')} skill${absent.length > 1 ? 's' : ''}: skip ${absent.length > 1 ? 'them' : 'it'} (the plugin does not ask for ${absent.length > 1 ? 'them' : 'it'}), and review against what the repo itself sets out (its README and contributing guide, and its templates). Keep the comment format the prompt describes. If the PR is a design document (an RFC or a proposal), review it as one: whether the problem and its scope are clear, whether the design solves it, what it leaves out or gets wrong against the code it describes, and what is unclear or contradictory; a comment goes on the line it is about.`);
   if (e.author === me) notes.push(`This is Liran's own PR: the review is for him, and the plugin holds it for him, never publishing it on its own. Write \`body\` and the comments to him as the author. \`agentApproved\` says whether he can ask others for review.`);
   if (skills.length) {
     notes.push(`The review skills in ${skills.map((s) => s.dir).join(', ')} are the versions ${skillsPr ? `in #${skillsPr}, not merged yet` : `on ${pr.baseRef}`}, put in place by the plugin for this run, not the PR's: \`git status\` shows them as changed. They are not part of the PR: review diff.patch.`);
