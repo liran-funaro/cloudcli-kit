@@ -234,8 +234,8 @@ frontend: 26/27 applied -- sidebar default, model description, ctrl+enter to sen
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
 chat: applied stop always stops, stop stops the work, stop ends the process, waiting ceiling, ...,
-  token counter guard, ..., waiting route, stop reaches a held process, steer reaches a held
-  process, steer takes the send, steer is handed the send
+  relay state, ..., relay release, token counter guard, ..., waiting route, stop reaches a held
+  process, steer reaches a held process, steer takes the send, steer is handed the send
 token usage: applied counter after compaction
 file reads: upstream reader, ~ expanded
 worktrees: applied / broadcast: applied / sessions feed: applied
@@ -481,6 +481,13 @@ background work survives:
 
 A resumed turn carries text only (a message with attachments starts a fresh run), and it runs with
 the model and effort its process was started with.
+
+That includes work armed by the turn that relays a finished task. A task that completes mid-turn
+leaves nothing outstanding when the turn ends, so upstream closes stdin then. But the CLI still
+relays that task in a turn of its own, and if that turn starts a new watch, the watch lives in a
+process no message can reach: the hold is drawn, and the next message stops the watch. The kit
+waits 5 seconds for the relay turn before closing stdin, so the relay turn's own end decides
+whether to hold (patch 34).
 
 **A queued message can go now, too.** Upstream's Queue sends "when this finishes", and it counts a
 turn that ended with background work running as unfinished until that work ends: a message queued
@@ -1233,7 +1240,7 @@ After an upgrade, run them all.
 | Reviews tab | `node launcher/reviews-tab-check.mjs <package dir>` |
 | `~/` reads | `node launcher/file-read-check.mjs <package dir>` |
 | header follows updates | `node launcher/header-sync-check.mjs <package dir>` |
-| message into a held run | `node launcher/held-resume-check.mjs <package dir>` |
+| message into a held run, and into the relay turn's work | `node launcher/held-resume-check.mjs <package dir>` |
 | reply times | `node launcher/reply-times-check.mjs <package dir>` |
 | wait rows | `node launcher/rows-check.mjs <ide-*.js> <package dir> <transcript.jsonl>` |
 | session checkout | `node launcher/session-checkout-check.mjs <ide-*.js>` |

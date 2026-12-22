@@ -1,4 +1,4 @@
-// Checks the held-run resume (patches 5 and 10) against the installed runtime.
+// Checks the held-run resume (patches 5, 10 and 34) against the installed runtime.
 //
 //   node launcher/held-resume-check.mjs <package dir>
 //
@@ -102,5 +102,61 @@ await settle();
 assert.equal(released, true, 'the hold ends when the work does');
 emit(null);
 await done;
+
+// A task that completes mid-turn leaves nothing outstanding when the turn
+// ends, but the CLI still relays it in a turn of its own, and that turn can
+// arm new work. Closing stdin at the first result left that work in a process
+// nothing could reach: the page drew the hold, and a message sent then started
+// a new run that stopped it.
+released = false;
+read.length = 0;
+const relay = [];
+const relayDone = queryClaudeSDK('watch it', { sessionId: 'app-relay', cwd },
+  { send: (m) => { relay.push(m); }, userId: null }, context);
+emit({ type: 'system', subtype: 'init', session_id: N });
+emit({ type: 'assistant', session_id: N, parent_tool_use_id: null,
+  message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_a', name: 'Bash',
+    input: { command: 'sleep 1', run_in_background: true } }] } });
+emit({ type: 'system', subtype: 'task_started', session_id: N, task_id: 'a1', tool_use_id: 'toolu_a',
+  description: 'sleep', task_type: 'local_bash' });
+emit({ type: 'system', subtype: 'task_notification', session_id: N, task_id: 'a1', tool_use_id: 'toolu_a',
+  status: 'completed', summary: 'a1 done', output_file: '' });
+emit({ type: 'result', subtype: 'success', session_id: N, result: 'armed', duration_ms: 1, num_turns: 1 });
+await settle();
+assert.equal(released, false, 'a task that completed mid-turn keeps stdin open for the turn that relays it');
+emit({ type: 'system', subtype: 'init', session_id: N });
+emit({ type: 'assistant', session_id: N, parent_tool_use_id: null,
+  message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_w', name: 'Bash',
+    input: { command: 'sleep 600', run_in_background: true } }] } });
+emit({ type: 'system', subtype: 'task_started', session_id: N, task_id: 'w1', tool_use_id: 'toolu_w',
+  description: 'watch', task_type: 'local_bash' });
+emit({ type: 'result', subtype: 'success', session_id: N, result: 'watching', duration_ms: 1, num_turns: 1 });
+await settle();
+assert.equal(released, false, 'work armed in the relay turn is held');
+const relayed = claudeRuntime.resumeHeld('app-relay', 'one more thing', { send: () => {} });
+assert.ok(relayed, 'and a message sent now goes into that process');
+emit({ type: 'system', subtype: 'task_notification', session_id: N, task_id: 'w1', tool_use_id: 'toolu_w',
+  status: 'stopped', summary: 'w1 stopped', output_file: '' });
+emit({ type: 'system', subtype: 'init', session_id: N });
+emit({ type: 'result', subtype: 'success', session_id: N, result: 'ok', duration_ms: 1, num_turns: 1 });
+await relayed;
+emit(null);
+await relayDone;
+
+// And when no relay turn comes (the CLI read the result inside the turn), the
+// process still goes after a short grace, not at the hold's ceiling.
+released = false;
+const quiet = queryClaudeSDK('quick', { sessionId: 'app-quiet', cwd },
+  { send: () => {}, userId: null }, context);
+emit({ type: 'system', subtype: 'init', session_id: N });
+emit({ type: 'system', subtype: 'task_started', session_id: N, task_id: 'q1', tool_use_id: 'toolu_q',
+  description: 'sleep', task_type: 'local_bash' });
+emit({ type: 'system', subtype: 'task_notification', session_id: N, task_id: 'q1', tool_use_id: 'toolu_q',
+  status: 'completed', summary: 'q1 done', output_file: '' });
+emit({ type: 'result', subtype: 'success', session_id: N, result: 'done', duration_ms: 1, num_turns: 1 });
+await new Promise((resolve) => { setTimeout(resolve, 6000); });
+assert.equal(released, true, 'with no relay turn, stdin closes after the grace');
+emit(null);
+await quiet;
 fs.rmSync(cwd, { recursive: true, force: true });
 console.log('held resume: all checks passed');

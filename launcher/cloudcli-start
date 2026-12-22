@@ -2736,6 +2736,83 @@ waiting = group(runtime, WAIT,
 if waiting is not None:
     runtime = waiting
 
+# --- patch 34: the turn that relays a finished task keeps its stdin ----------
+# Upstream closes stdin when a turn ends with nothing outstanding. But a task
+# that completed MID-turn has not been relayed yet: the CLI queues its
+# notification and runs it as a turn of its own right after the `result`. With
+# stdin already closed, work that relay turn arms (a new watch, say) lives in a
+# process nothing can reach. The hold was drawn and the tab offered Stop, but a
+# message sent then could not go in, started a new run, and that run stopped the
+# work. So when a task settled during the turn, the release waits a short grace
+# for the relay turn's `init`. The relay's own `result` then holds or releases as
+# usual. With no relay turn (the CLI read the result inside the turn), the
+# process goes once the grace is over.
+RELAY = [
+    ('relay state',
+     '    let sawTaskEventThisTurn = false;\n',
+     '    let sawTaskEventThisTurn = false;\n'
+     '    // KIT: a task settled this turn, so the CLI owes a relay turn (patch 34).\n'
+     '    let kitRelayedThisTurn = false;\n'
+     '    let kitRelayTimer = null;\n'
+     '    const KIT_RELAY_GRACE_MS = 5000;\n',
+     1),
+    ('relay seen',
+     "            if (message.type === 'system' && message.subtype === 'task_started') {\n"
+     '                sawTaskEventThisTurn = true;\n'
+     '            }\n',
+     "            if (message.type === 'system' && message.subtype === 'task_started') {\n"
+     '                sawTaskEventThisTurn = true;\n'
+     '            }\n'
+     '            // KIT: relayed in a turn of its own unless it was stopped (patch 34).\n'
+     "            if (message.type === 'system' && message.subtype === 'task_notification' && message.status !== 'stopped') {\n"
+     '                kitRelayedThisTurn = true;\n'
+     '            }\n',
+     1),
+    ('relay started',
+     "            if (steerFollowUpTimer && message.type === 'system' && message.subtype === 'init') {\n",
+     '            // KIT: the relay turn has started; its own result settles the hold (patch 34).\n'
+     "            if (kitRelayTimer && message.type === 'system' && message.subtype === 'init') {\n"
+     '                clearTimeout(kitRelayTimer);\n'
+     '                kitRelayTimer = null;\n'
+     '            }\n'
+     "            if (steerFollowUpTimer && message.type === 'system' && message.subtype === 'init') {\n",
+     1),
+    ('relay waits',
+     '            sawTaskEventThisTurn = false;\n',
+     '            sawTaskEventThisTurn = false;\n'
+     '            const kitRelayOwed = kitRelayedThisTurn;\n'
+     '            kitRelayedThisTurn = false;\n',
+     1),
+    ('relay release',
+     '                // `maybeReleasePromptStream`).\n'
+     '                heldForBackgroundWork = false;\n'
+     '                maybeReleasePromptStream();\n'
+     '            }\n'
+     '        };\n',
+     '                // `maybeReleasePromptStream`).\n'
+     '                heldForBackgroundWork = false;\n'
+     '                // KIT: not while the relay turn for a settled task is still to\n'
+     '                // come; closing stdin now strands what it arms (patch 34).\n'
+     '                if (kitRelayOwed) {\n'
+     '                    kitRelayTimer = setTimeout(() => {\n'
+     '                        kitRelayTimer = null;\n'
+     '                        maybeReleasePromptStream();\n'
+     '                    }, KIT_RELAY_GRACE_MS);\n'
+     '                    kitRelayTimer.unref?.();\n'
+     '                }\n'
+     '                else {\n'
+     '                    maybeReleasePromptStream();\n'
+     '                }\n'
+     '            }\n'
+     '        };\n',
+     1),
+]
+relayed = group(runtime, RELAY,
+                '  relay turn NOT applied -- anchors moved; work armed by the turn that '
+                'relays a finished task cannot be steered and is stopped by the next message')
+if relayed is not None:
+    runtime = relayed
+
 # --- patch 14: pin the model alias this deployment can actually serve ---------
 # The CLI resolves a bare family alias to the NEWEST model in it, and 2.1.280
 # moved `opus` from claude-opus-5 to claude-opus-5-5. Behind a gateway whose team
