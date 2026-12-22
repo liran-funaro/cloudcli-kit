@@ -1257,7 +1257,7 @@ for (const [name, fn] of tests) {
     tmps.push(tmp);
     const clone = path.join(tmp, 'clone');
     fs.mkdirSync(clone);
-    const paths = { config: path.join(tmp, 'config.json'), state: path.join(tmp, 'state.json'), claudeSettings: path.join(tmp, 'settings.json') };
+    const paths = { config: path.join(tmp, 'config.json'), state: path.join(tmp, 'state.json'), claudeSettings: path.join(tmp, 'settings.json'), refs: path.join(tmp, 'refs') };
     fs.writeFileSync(paths.claudeSettings, JSON.stringify({ env: { SOME_TOKEN: 'env-secret-value-1' } }));
     fs.writeFileSync(paths.state, JSON.stringify({ repos, prs: entries }));
     const calls = {};
@@ -1284,6 +1284,8 @@ for (const [name, fn] of tests) {
       latestSubmittedReviewSha: async () => null,
       discussion: async () => '# Discussion\n',
       reviewThreads: async () => [],
+      orgRepos: async () => [],
+      refCopy: async (dir, repo) => { log('refCopy', [dir, repo]); return 'c0ffee1234'; },
       pendingReview: async () => null,
       sessionRows: async () => [],
       runAgent: async (a) => { log('runAgent', a); const r = replies[n++]; return typeof r === 'string' ? { status: 200, sessionId: a.sessionId ?? 's-new', text: r } : r; },
@@ -1310,7 +1312,8 @@ for (const [name, fn] of tests) {
   };
   const K = `${REPO}#1`;
   const AUTO_SETTINGS = '{"permissions":{"deny":["Read(~/.ssh/**)","Read(~/.config/**)","Read(~/.claude/**)","Read(~/.claude-code-ui/**)","Read(~/.cloudcli/**)","AskUserQuestion","ExitPlanMode","Bash(gh:*)",'
-    + '"Read(~/.local/share/cloudcli-pr-review/**)","Edit(~/.local/share/cloudcli-pr-review/**)","Write(~/.local/share/cloudcli-pr-review/**)"]}}';
+    + '"Read(~/.local/share/cloudcli-pr-review/**)","Edit(~/.local/share/cloudcli-pr-review/**)","Write(~/.local/share/cloudcli-pr-review/**)",'
+    + '"Edit(~/.cache/cloudcli-pr-review/**)","Write(~/.cache/cloudcli-pr-review/**)"]}}';
   // An imported PR whose matching session lives in its own folder, `<clone>.sdlr`.
   const setup = (folderSettings, replies) => {
     const w = world({ entries: entry({ importable: true, status: 'new', reasons: ['new'] }), replies });
@@ -1889,6 +1892,26 @@ for (const [name, fn] of tests) {
       await S.runOne(K, w.deps);
       assert.equal(w.calls.runAgent[1].mode, 'auto');
       assert.equal(fs.readFileSync(file, 'utf8').trim(), AUTO_SETTINGS, 'rewritten when the mode changes');
+    }],
+    ['run: the org\'s other repos are refreshed, opened read-only to the session and listed in pr.md; one that fails is left out', async () => {
+      const org = [{ repo: REPO, branch: 'main' }, { repo: 'O/rfcs', branch: 'main' }, { repo: 'O/sdk', branch: 'dev' }, { repo: 'O/gone', branch: 'main' }];
+      const w = world({ io: { orgRepos: async (o) => { assert.equal(o, 'O'); return org; },
+        refCopy: async (dir, repo, branch) => { if (repo === 'O/gone') throw new Error('not found'); w.calls.refCopy = [...(w.calls.refCopy ?? []), [dir, repo, branch]]; return 'c0ffee1234'; } } });
+      await S.runOne(K, w.deps);
+      const refs = (r) => path.join(w.paths.refs, r);
+      assert.deepEqual(w.calls.refCopy, [[refs('O/rfcs'), 'O/rfcs', 'main'], [refs('O/sdk'), 'O/sdk', 'dev']], 'every repo but the one under review');
+      const perms = JSON.parse(fs.readFileSync(path.join(w.wt, '.claude', 'settings.local.json'), 'utf8')).permissions;
+      assert.deepEqual(perms.additionalDirectories, [refs('O/rfcs'), refs('O/sdk')]);
+      assert.deepEqual(perms.deny, JSON.parse(AUTO_SETTINGS).permissions.deny, 'Edit and Write stay denied there');
+      const md = fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8');
+      assert.match(md, /The other O repos, each at its default branch's tip/);
+      assert.ok(md.includes(`- O/sdk (dev c0ffee12): ${refs('O/sdk')}`));
+      assert.doesNotMatch(md, /O\/gone/);
+      assert.equal(w.pr1().status, 'reviewed', 'a copy that fails does not stop the run');
+      const lone = world({ io: { orgRepos: async () => { throw new Error('HTTP 404'); } } });
+      await S.runOne(K, lone.deps);
+      assert.equal(fs.readFileSync(path.join(lone.wt, '.claude', 'settings.local.json'), 'utf8').trim(), AUTO_SETTINGS, 'a user, not an org: no other repos');
+      assert.equal(lone.pr1().status, 'reviewed');
     }],
     ...(() => {
       // Liran's c2 edited and c3 removed; the real applyPlan with a GraphQL fake that fails on mutation `failAt`.

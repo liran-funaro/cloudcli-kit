@@ -301,11 +301,27 @@ export async function labelPR(repo, number, priority, labels = [], gh = (args) =
 const git = (clone, args, o = {}) => run('git', ['-C', clone, ...args], o);
 
 // With `baseRef`, the base branch's tip comes too (as refs/pr-review/<N>-base), so the merge base exists in a stale clone.
+const GH_CREDENTIALS = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'];
 export async function fetchHead(clone, repo, number, baseRef) {
-  await git(clone, ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'fetch', '--quiet', '--no-write-fetch-head',
+  await git(clone, [...GH_CREDENTIALS, 'fetch', '--quiet', '--no-write-fetch-head',
     `https://github.com/${repo}.git`, `+pull/${number}/head:refs/pr-review/${number}`,
     ...(baseRef ? [`+refs/heads/${baseRef}:refs/pr-review/${number}-base`] : [])]);
   return (await git(clone, ['rev-parse', `refs/pr-review/${number}`])).trim();
+}
+
+// The org's other repos, for a review that needs to read them. An owner that is a user, not an org, has none here.
+export const orgRepos = async (org) =>
+  (await rest(`orgs/${org}/repos?per_page=100`)).filter((r) => !r.archived).map((r) => ({ repo: r.full_name, branch: r.default_branch }));
+
+// A plugin-owned copy of `repo` at `branch`'s tip, never one of Liran's checkouts. Shallow, and put back
+// exactly on every refresh, so whatever a run changed in it is gone by the next.
+export async function refCopy(dir, repo, branch) {
+  fs.mkdirSync(dir, { recursive: true });
+  if (!fs.existsSync(path.join(dir, '.git'))) await git(dir, ['init', '--quiet']);
+  await git(dir, [...GH_CREDENTIALS, 'fetch', '--quiet', '--depth', '1', `https://github.com/${repo}.git`, `refs/heads/${branch}`]);
+  await git(dir, ['checkout', '--quiet', '--force', '--detach', 'FETCH_HEAD']);
+  await git(dir, ['clean', '-fdxq']);
+  return (await git(dir, ['rev-parse', 'HEAD'])).trim();
 }
 
 const worktreeOf = (clone, number) => `${clone}.pr-review.${number}`; // matchSession accepts project paths of the form clone + '.'

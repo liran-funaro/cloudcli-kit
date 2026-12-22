@@ -1039,6 +1039,14 @@ with no transcript to read it says `skill check skipped: no transcript`. A repo 
 only where the session's folder has it; a plugin skill (`plugin:name`) always is. A saved answer
 applied without asking the agent is not checked.
 
+Every review can read the other repos of its PR's org (for Chaguar, all its repos that aren't
+archived, a new one included once it exists), at their default branch's tip. They are the plugin's
+own shallow copies in `~/.cache/cloudcli-pr-review/repos/<owner>/<repo>`, never your checkouts,
+refreshed before every run and put back exactly, so nothing a run changed in one outlives it. The
+run's `settings.local.json` opens them as `additionalDirectories` and denies `Edit` and `Write`
+there, and `pr.md` lists each with its commit. A copy that can't be refreshed is left out of that
+run, which goes on without it, and the run's details say so.
+
 Config is `~/.config/cloudcli/pr-review.json` (mode 600, read again on every poll). `install.sh`
 seeds it once and never overwrites it. The tab's **Settings** opens a panel in place of the list
 for the settings below that you'd change: where each repo's review skills come from, publishing,

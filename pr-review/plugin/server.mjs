@@ -27,11 +27,12 @@ const DEFAULTS = {
 const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
   'Read(~/.local/share/cloudcli-pr-review/**)', 'Edit(~/.local/share/cloudcli-pr-review/**)', 'Write(~/.local/share/cloudcli-pr-review/**)',
+  'Edit(~/.cache/cloudcli-pr-review/**)', 'Write(~/.cache/cloudcli-pr-review/**)', // the org's other repos, read-only
 ];
 // Read-only runs also deny every tool that would ask: nobody answers, so it would only hang until the timeout.
 const READ_ONLY_DENY = ['Bash', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'NotebookEdit'];
-export const settingsLocal = (mode) =>
-  JSON.stringify({ permissions: { deny: mode === 'auto' ? DENY : [...DENY, ...READ_ONLY_DENY] } }) + '\n';
+export const settingsLocal = (mode, dirs = []) =>
+  JSON.stringify({ permissions: { deny: mode === 'auto' ? DENY : [...DENY, ...READ_ONLY_DENY], ...(dirs.length && { additionalDirectories: dirs }) } }) + '\n';
 const EXCLUDES = ['.pr-review*/', '.claude/settings.local.json'];
 const IMPORT = 'The PR review plugin now maintains your pending draft for this PR. ';
 const REBRIEF = 'The review instructions changed. These replace the ones you were given before:\n\n';
@@ -64,6 +65,7 @@ export const defaultPaths = () => ({
   config: path.join(os.homedir(), '.config', 'cloudcli', 'pr-review.json'),
   state: path.join(os.homedir(), '.local', 'share', 'cloudcli-pr-review', 'state.json'),
   claudeSettings: path.join(os.homedir(), '.claude', 'settings.json'),
+  refs: path.join(os.homedir(), '.cache', 'cloudcli-pr-review', 'repos'), // matches the Edit/Write denies in DENY
 });
 const pathsOf = (deps) => (deps.paths ??= defaultPaths());
 
@@ -521,7 +523,8 @@ async function prepare(e, cfg, deps, clone, me, run) {
     excluded.add(clone);
   }
   const mode = L.chooseMode(pr.association, cfg.trustedAssociations);
-  writeIfDifferent(path.join(wt.path, '.claude', 'settings.local.json'), settingsLocal(mode));
+  const related = await relatedRepos(e.repo, deps, run);
+  writeIfDifferent(path.join(wt.path, '.claude', 'settings.local.json'), settingsLocal(mode, related.map((r) => r.dir)));
   // Recorded before they are put in place, with the worktree, so a crash partway leaves what to put back.
   Object.assign(e, { worktree: wt.path, skillsDirs: skills.map((s) => s.dir) });
   save(deps);
@@ -547,6 +550,10 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const absent = cfg.requiredSkills.filter((s) => !s.includes(':') && !fs.existsSync(path.join(wt.path, '.claude', 'skills', s, 'SKILL.md')));
   if (absent.length) notes.push(`This repo has no ${absent.map((s) => `\`${s}\``).join(', ')} skill${absent.length > 1 ? 's' : ''}: skip ${absent.length > 1 ? 'them' : 'it'} (the plugin does not ask for ${absent.length > 1 ? 'them' : 'it'}), and review against what the repo itself sets out (its README and contributing guide, and its templates). Keep the comment format the prompt describes. If the PR is a design document (an RFC or a proposal), review it as one: whether the problem and its scope are clear, whether the design solves it, what it leaves out or gets wrong against the code it describes, and what is unclear or contradictory; a comment goes on the line it is about.`);
   if (e.author === me) notes.push(`This is Liran's own PR: the review is for him, and the plugin holds it for him, never publishing it on its own. Write \`body\` and the comments to him as the author. \`agentApproved\` says whether he can ask others for review.`);
+  if (related.length) {
+    notes.push([`The other ${e.repo.split('/')[0]} repos, each at its default branch's tip, refreshed for this run: read them to check the PR against the code and documents it touches, uses or describes. They are read-only copies: change nothing there, and their skills are not this review's.`,
+      ...related.map((r) => `- ${r.repo} (${r.branch} ${r.sha.slice(0, 8)}): ${r.dir}`)].join('\n'));
+  }
   if (skills.length) {
     notes.push(`The review skills in ${skills.map((s) => s.dir).join(', ')} are the versions ${skillsPr ? `in #${skillsPr}, not merged yet` : `on ${pr.baseRef}`}, put in place by the plugin for this run, not the PR's: \`git status\` shows them as changed. They are not part of the PR: review diff.patch.`);
   }
@@ -594,6 +601,28 @@ async function prepare(e, cfg, deps, clone, me, run) {
   const labels = choosable(await io.repoLabels(e.repo), deps);
   fs.writeFileSync(path.join(ctx, 'labels.md'), labels.map((l) => `- \`${l.name}\`${l.description ? `: ${l.description}` : ''}`).join('\n') + '\n');
   return { pr, head, wt, dir, ctx, live, tagged, threadIds, openFindings, anchors: L.diffAnchors(patch), events, lastEventAt, mode, labels: labels.map((l) => l.name), skillsTree };
+}
+
+// Every other repo of the PR's org, refreshed: a copy that can't be is left out of this run, not a reason to stop it.
+async function relatedRepos(repo, deps, run) {
+  const org = repo.split('/')[0];
+  let repos;
+  try {
+    repos = (await deps.io.orgRepos(org)).filter((r) => r.repo !== repo);
+  } catch (err) {
+    run.details.push(`the other ${org} repos are not open to this run: listing them failed (${err.message})`);
+    return [];
+  }
+  const out = await Promise.all(repos.map(async (r) => {
+    const dir = path.join(pathsOf(deps).refs, r.repo);
+    try {
+      return { ...r, dir, sha: await deps.io.refCopy(dir, r.repo, r.branch) };
+    } catch (err) {
+      run.details.push(`${r.repo} is not open to this run: refreshing its copy failed (${err.message})`);
+      return null;
+    }
+  }));
+  return out.filter(Boolean);
 }
 
 // The PR's own skills back in its worktree, as its commit has them: between runs the worktree is clean.

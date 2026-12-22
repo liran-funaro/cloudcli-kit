@@ -270,9 +270,18 @@ the panel is open, the tab's refresh neither fetches nor redraws.
 - **`.claude/settings.local.json` in each worktree,** written by the plugin
   (and excluded the same way, if the repo doesn't already ignore it). It
   denies access to secret locations and the record dir (Safety rule 4), and
-  in `default` mode also every tool that would ask (rule 1). Its content
+  in `default` mode also every tool that would ask (rule 1). It opens the
+  org's other repos as `additionalDirectories` (see below). Its content
   depends on the mode, and it is rewritten when it differs, so a PR whose
   mode changes gets the right file.
+- **The org's other repos:** `~/.cache/cloudcli-pr-review/repos/<owner>/<repo>`,
+  one shallow copy of each repo of the PR's org that isn't archived (listed
+  on every run, so a new one joins), at its default branch's tip. The plugin
+  owns them, never Liran's checkouts. Before every run each is fetched and
+  checked out by force, then cleaned, so nothing a run changed survives.
+  `Edit` and `Write` are denied there in every mode. One that fails to
+  refresh is left out of the run; a listing that fails (an owner that is a
+  user) leaves them all out.
 - **Plugin state:** `~/.local/share/cloudcli-pr-review/state.json`, one entry
   per PR (below). Write it atomically (temp file, then rename).
 - **Imported sessions** keep their own folder (see Import). Their `context/`
@@ -487,7 +496,8 @@ a new session in a new worktree, and import never runs again for that repo.
    `context/`:
    - `pr.md`: title, author and association, base/head, draft or not,
      description, labels, the linked issue numbers mentioned in the body, and
-     the mode this run has (so the agent knows whether it may run code).
+     the mode this run has (so the agent knows whether it may run code), and
+     the org's other repos, each with its branch, commit and path.
    - `diff.patch`: the full diff against the merge base.
    - `since-last.patch`: the diff from the baseline SHA to the new head, when
      there is a baseline and it is still reachable. After a force-push, `pr.md`
