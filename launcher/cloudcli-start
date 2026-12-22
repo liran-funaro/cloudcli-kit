@@ -5178,7 +5178,7 @@ check() {                            # check <label> <file> <literal>
 }
 if [[ -n $VER ]]; then
   check "sidebar density"    "$AJS"  'relative h-full flex-shrink-0 border-r border-border/50'
-  check "chat font size"     "$AJS"  'font-serif'
+  check "chat font size"     "$AJS"  'font-chat'
   check "inline-code chip"   "$AJS"  'prose-invert'
   check "accent variable"    "$ACSS" '--primary:'
   check "accent substitution" "$ACSS" 'blue-'

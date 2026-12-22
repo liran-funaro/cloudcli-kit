@@ -68,8 +68,11 @@
 }
 
 /* --- chat typography ------------------------------------------------------
-   Upstream renders every message as .font-serif .prose-sm, i.e. 14px
+   Upstream renders every message as .font-chat .prose-sm, i.e. 14px
    Merriweather serif. The IDE uses a 16px system sans for chat.
+   Since 1.37.14 (claudecodeui#2025) .font-chat reads --chat-font-family,
+   which Settings > Appearance sets on <html> when a font is chosen: the
+   system sans is its fallback here, so a font picked there still wins.
    font-size is in rem, so it also wins inside the text-sm user bubbles.
 
    The two sizes pull in opposite directions on purpose: the conversation is
@@ -82,14 +85,18 @@
   font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica,
                Arial, sans-serif;
 }
+.font-chat {
+  font-family: var(--chat-font-family, -apple-system, BlinkMacSystemFont,
+               "Helvetica Neue", Helvetica, Arial, sans-serif);
+}
 .prose-sm {
   font-size: 1rem;                   /* other prose panels: help, plans, ... */
   line-height: 1.6;                  /* markdown.preview.lineHeight */
 }
-/* Message bodies only -- every chat variant carries .font-serif, and the
-   plain-text user bubble is .break-words.font-serif.text-sm. */
-.prose.font-serif,
-.font-serif[class~="text-sm"] {
+/* Message bodies only -- every chat variant carries .font-chat, and the
+   plain-text user bubble is .break-words.font-chat.text-sm. */
+.prose.font-chat,
+.font-chat[class~="text-sm"] {
   font-size: var(--ide-chat-font-size);
 }
 /* Code blocks stay at editor.fontSize whatever the body does, which is what
