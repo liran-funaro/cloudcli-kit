@@ -233,7 +233,8 @@ frontend: 27/28 applied -- sidebar default, model description, ctrl+enter to sen
   MISSING: compaction rows (upstream draws compaction now; the kit rows would double it)
 agent map: applied
 models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (with the unit's pin)
-chat: applied stop always stops, stop stops the work, stop ends the process, waiting ceiling, ...,
+chat: applied stop always stops, stop stops the work, stop ends the process, takeover ends the
+  process, waiting ceiling, ...,
   relay state, ..., relay release, token counter guard, ..., waiting route, stop reaches a held
   process, steer reaches a held process, steer takes the send, steer is handed the send
 token usage: applied counter after compaction
@@ -428,6 +429,9 @@ a background task that finished: the run is over, though the agent works on. The
 stops whatever process the session has, and a steer with no running run goes the way a send
 does, into that same CLI, which reads it at its next tool call (a steer with attachments is still
 refused: sending them starts a new run, which would end the held one).
+A new run that takes over the session closes the process it replaces, too. Upstream only
+interrupts it and closes its stdin, which a CLI waiting on background work ignores: it lived on
+beside the new run, still busy, and the page showed it working where no Stop could reach it.
 The page offers it there as well: upstream's *Background work…* tab draws no Stop, and Esc is
 unbound, because both wait for a turn. Patch 2 item (33) opens both gates while background work
 runs, so the tab's Stop and Esc work as they do during a turn. And when the CLI is busy with no
@@ -519,9 +523,11 @@ When a turn ends with a background shell or a Monitor still running, CloudCLI ho
 stdin open so the work can report back in a follow-up turn. Three things make that hold useful:
 
 - **It lasts as long as the work said it needs.** Upstream's floor is 30 minutes. A turn that
-  armed a longer Monitor gets a hold of that Monitor's `timeout_ms` plus two minutes (an hour for
-  a `persistent` one), bounded at an hour, and the CLI is given the same bound. The timer
-  measures silence, so a Monitor that keeps reporting is never cut off.
+  armed a longer Monitor or background Bash gets a hold of its `timeout_ms` or `timeout` plus two
+  minutes (4 hours for a `persistent` Monitor), bounded at 4 hours, and the CLI is given the same
+  bound. The timer measures silence, so a Monitor that keeps reporting is never cut off. The
+  bound was an hour, and a 2-hour audit outlived it: once the hold ended, the CLI's stdin was
+  closed while the audit ran on, so the process could take no message.
 - **Its countdown is on the [agent map](#the-agent-map)'s pill**, with what is running.
 - **How it ended is a line in the transcript:**
 

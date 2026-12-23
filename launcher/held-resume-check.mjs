@@ -29,6 +29,7 @@ const queue = [];
 const read = [];
 let wake = null;
 let released = false;
+let closes = 0;
 const emit = (message) => { queue.push(message); wake?.(); };
 const createQuery = ({ prompt }) => {
   void (async () => {
@@ -47,7 +48,7 @@ const createQuery = ({ prompt }) => {
       yield next;
     }
   })();
-  return Object.assign(iterator, { interrupt: async () => {}, stopTask: async () => {} });
+  return Object.assign(iterator, { interrupt: async () => {}, stopTask: async () => {}, close: () => { closes += 1; } });
 };
 const sessions = new ClaudeSessionsProvider({ getLiveRunStartTime: () => null });
 const context = {
@@ -158,5 +159,29 @@ await new Promise((resolve) => { setTimeout(resolve, 6000); });
 assert.equal(released, true, 'with no relay turn, stdin closes after the grace');
 emit(null);
 await quiet;
+
+// A job that names a longer deadline than the default hold is held that long:
+// a 2-hour audit outlived a 60-minute hold, and once stdin closed the process
+// it lived in could take no message and was never ended.
+const armed = [];
+void queryClaudeSDK('audit', { sessionId: 'app-take', cwd }, { send: (m) => { armed.push(m); }, userId: null }, context);
+emit({ type: 'system', subtype: 'init', session_id: N });
+emit({ type: 'assistant', session_id: N, parent_tool_use_id: null,
+  message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_t', name: 'Bash',
+    input: { command: 'audit', run_in_background: true, timeout: 7200000 } }] } });
+emit({ type: 'system', subtype: 'task_started', session_id: N, task_id: 't1', tool_use_id: 'toolu_t',
+  description: 'audit', task_type: 'local_bash' });
+emit({ type: 'result', subtype: 'success', session_id: N, result: 'armed', duration_ms: 1, num_turns: 1 });
+await settle();
+const holding = armed.find((m) => m.wait?.phase === 'holding');
+assert.ok(holding && holding.wait.ms >= 7200000, `the hold lasts as long as the job asked for (${holding?.wait?.ms} ms)`);
+
+// And a run that takes over the session ends the process it replaces. Upstream
+// interrupts it and closes its stdin, which a CLI waiting on background work
+// ignores: it lived on beside the new run, still busy, where Stop never reached.
+const before = closes;
+void queryClaudeSDK('next', { sessionId: 'app-take', cwd }, { send: () => {}, userId: null }, context);
+await settle();
+assert.ok(closes > before, 'a takeover ends the process it replaces');
 fs.rmSync(cwd, { recursive: true, force: true });
 console.log('held resume: all checks passed');

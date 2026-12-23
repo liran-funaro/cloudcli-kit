@@ -2129,6 +2129,20 @@ STOP_ALL = [
      '        catch {\n'
      '            // Already closed by the unanswered-interrupt path above.\n'
      '        }\n', 1),
+    # A takeover is a stop too. Upstream interrupts the run it replaces and
+    # closes its stdin; a CLI waiting on background work ignores both, lives on
+    # beside the new run still busy, and nothing tracks it any more, so Stop
+    # cannot reach it (a 2-hour audit kept one alive after its hold ran out).
+    ('takeover ends the process',
+     '        existing.releaseInput?.();\n',
+     '        existing.releaseInput?.();\n'
+     '        // KIT: and the process goes: nothing tracks it after this (patch 4).\n'
+     '        try {\n'
+     '            existing.instance.close?.();\n'
+     '        }\n'
+     '        catch {\n'
+     '            // Already gone.\n'
+     '        }\n', 1),
 ]
 STOP_HELD = (                                             # (old, new, label)
     "    if (!run || run.status !== 'running') {\n"
@@ -2261,9 +2275,14 @@ export async function kitInterruptTurn(sessionId) {
 WAIT_BLOCK = r'''
 // KIT: the outer bound on a hold, and what the CLI itself is given. Upstream's
 // 30 minutes is a floor: the tools name their own deadlines (a Monitor's
-// timeout_ms is up to an hour), and work that cannot report before its container
-// is torn down can only ever look like work that never reported.
-const KIT_WAIT_CEILING_MAX_MS = 60 * 60 * 1000;
+// timeout_ms is up to an hour, a background Bash's timeout 2 hours and more),
+// and work that cannot report before its container is torn down can only ever
+// look like work that never reported. Worse, a hold that ends before its work
+// closes stdin on a live CLI: it can take no message, and the next one starts a
+// run beside it.
+// ponytail: a fixed 4 h; a job armed for longer still outlives its hold. Read
+// BASH_MAX_TIMEOUT_MS here if one ever does.
+const KIT_WAIT_CEILING_MAX_MS = 4 * 60 * 60 * 1000;
 /**
  * KIT: the holds in progress, by session key: when the process is let go if
  * nothing reports. The agents pill (patch 26) reads it; nothing here does.
@@ -2292,8 +2311,8 @@ function kitFor(ms) {
 /**
  * KIT: how long the work a message starts says it needs, in ms. A Monitor names
  * its own deadline; a persistent one names none, so it gets the outer bound. A
- * background shell carries the Bash timeout, which is capped well inside the
- * floor and so never stretches anything. Zero means "no opinion".
+ * background shell carries the Bash timeout, which can run to hours (a 2-hour
+ * audit outlived the old 1-hour bound). Zero means "no opinion".
  */
 function kitArmedWaitMs(sdkMessage) {
     const content = sdkMessage?.message?.content;
