@@ -59,6 +59,50 @@ const tests = [
         assert.deepEqual(F.afterReview(e({ fixOpen: true, fixState: 'fixing' }), ['c1']), { fixWaiting: [], fixDisputes: {}, fixState: 'fixing', request: false }, 'a round is open');
         assert.deepEqual(F.actionable(req, ['c2']).map((c) => c.id), ['c1', 'c3']);
       }],
+      ['handoff: the command checks the file, adds the head and drops it in the inbox', async () => {
+        const { spawnSync, execFileSync } = await import('node:child_process');
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-review-handoff-'));
+        try {
+          const data = path.join(home, '.local', 'share', 'cloudcli-pr-review');
+          const rec = path.join(data, 'prs', 'O__r', '1');
+          fs.mkdirSync(rec, { recursive: true });
+          const state = (fixer) => fs.writeFileSync(path.join(data, 'state.json'), JSON.stringify({ repos: {}, prs: { 'O/r#1': { key: 'O/r#1', repo: 'O/r', number: 1, ...(fixer && { fixerSessionId: 's-fix' }) } } }));
+          state(true);
+          fs.writeFileSync(path.join(rec, 'fix-request.json'), JSON.stringify(req));
+          const repo = path.join(home, 'repo');
+          fs.mkdirSync(repo);
+          const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { encoding: 'utf8' }).trim();
+          git('init', '-q');
+          git('commit', '-q', '--allow-empty', '-m', 'one');
+          const sha = git('rev-parse', 'HEAD');
+          const file = path.join(home, 'h.json');
+          const run = (body, key = 'O/r#1') => {
+            fs.writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body));
+            return spawnSync(process.execPath, [new URL('./handoff.mjs', import.meta.url).pathname, key, file], { cwd: repo, env: { ...process.env, HOME: home }, encoding: 'utf8' });
+          };
+          const inbox = path.join(data, 'inbox');
+          const files = () => (fs.existsSync(inbox) ? fs.readdirSync(inbox) : []);
+          let r = run({ fixed: [{ id: 'c1', note: 'guarded' }], waiting: [{ id: 'c3', question: 'split how?' }] });
+          assert.equal(r.status, 0, r.stderr);
+          assert.match(r.stdout, /handed off: 1 fixed, 0 disputed, 1 waiting/);
+          assert.equal(files().length, 1);
+          const got = JSON.parse(fs.readFileSync(path.join(inbox, files()[0]), 'utf8'));
+          assert.deepEqual([got.key, got.head, got.fixed, got.waiting, typeof got.at], ['O/r#1', sha, [{ id: 'c1', note: 'guarded' }], [{ id: 'c3', question: 'split how?' }], 'number']);
+          assert.match(files()[0], /^O__r__1-\d+\.json$/);
+          r = run({ fixed: [{ id: 'c9', note: 'x' }] });
+          assert.deepEqual([r.status, /c9 is not a comment in the request/.test(r.stderr + r.stdout), files().length], [1, true, 1], 'a bad file writes nothing');
+          r = run('{ not json');
+          assert.deepEqual([r.status, files().length], [1, 1]);
+          r = run({}, 'O/r#7');
+          assert.deepEqual([r.status, /O\/r#7 is not a PR the plugin watches/.test(r.stderr)], [1, true]);
+          state(false);
+          r = run({});
+          assert.deepEqual([r.status, /has no fixer/.test(r.stderr)], [1, true]);
+          assert.ok(!files().some((f) => f.endsWith('.tmp')), 'nothing half-written is left');
+        } finally {
+          fs.rmSync(home, { recursive: true, force: true });
+        }
+      }],
       ['fix: the request, the hand-off for the reviewer, and the row\'s words', () => {
         const m = F.requestMessage({ key: 'O/r#1', branch: 'feat', head: 'h1abcdef', comments: F.actionable(req, ['c2']), command: 'node /p/handoff.mjs' });
         for (const t of ['O/r#1', 'feat', '- c1 a.go:3', '> nil check', '- c3 c.go', 'node /p/handoff.mjs O/r#1 <file>', 'ask Liran', 'end your turn', '"waiting"']) assert.ok(m.includes(t), t);
@@ -1970,7 +2014,7 @@ for (const [name, fn] of tests) {
     ['poll and run: a non-contributor\'s PR starts no agent work; Allow adds them to allowAuthors and reviews all their PRs', async () => {
       const first = { author: 'syn', association: 'FIRST_TIME_CONTRIBUTOR' };
       const open = [mkPr(1, first), mkPr(2, first), mkPr(3, { author: 'other', association: 'NONE' }), mkPr(4, { author: 'old', association: 'NONE' })];
-      const w = world({ prs: { [REPO]: open }, entries: { [`${REPO}#4`]: { key: `${REPO}#4`, repo: REPO, number: 4, status: 'reviewed', needsRun: false, lastReviewedSha: 'gone', sessionId: 's4' } },
+      const w = world({ prs: { [REPO]: open }, replies: [block({ body: 'review', comments: [] }), block({ body: 'review', comments: [] })], entries: { [`${REPO}#4`]: { key: `${REPO}#4`, repo: REPO, number: 4, status: 'reviewed', needsRun: false, lastReviewedSha: 'gone', sessionId: 's4' } },
         io: { fetchHead: async () => { throw new Error('a blocked PR must not be fetched'); } } });
       fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
       await S.pollOnce(w.deps);
@@ -1990,7 +2034,7 @@ for (const [name, fn] of tests) {
       assert.equal((fs.statSync(w.paths.config).mode & 0o777).toString(8), '600');
       await S.settled();
       assert.deepEqual([pr(1).status, pr(1).mode, w.calls.runAgent[0].mode], ['reviewed', 'default', 'default'], '#1 is reviewed, read-only');
-      assert.deepEqual([pr(2).authorBlocked, pr(2).needsRun], [undefined, true], 'and syn\'s #2 is queued for its review');
+      assert.deepEqual([pr(2).authorBlocked, pr(2).status], [undefined, 'reviewed'], 'and syn\'s #2 is reviewed too');
       assert.equal(pr(3).authorBlocked, true, 'another non-contributor still waits');
       await S.pollOnce(w.deps);
       assert.deepEqual([pr(2).authorBlocked, pr(3).status], [undefined, 'skipped'], 'a poll keeps syn allowed');

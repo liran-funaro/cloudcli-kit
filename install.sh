@@ -158,7 +158,7 @@ fi
 if [[ $PR_REVIEW == 1 ]]; then
   echo "pr reviews:"
   mkdir -p "$PLUGINS/pr-review"
-  for f in manifest.json index.js server.mjs logic.mjs io.mjs review-prompt.md icon.svg; do
+  for f in manifest.json index.js server.mjs logic.mjs io.mjs fix.mjs handoff.mjs review-prompt.md icon.svg; do
     cp -f "$REPO/pr-review/plugin/$f" "$PLUGINS/pr-review/$f"
   done
   echo "  installed $PLUGINS/pr-review"
