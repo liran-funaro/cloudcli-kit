@@ -55,11 +55,13 @@ export function afterReview(e, draftIds) {
   const fixDisputes = Object.fromEntries(Object.entries(e.fixDisputes ?? {}).filter(([id]) => inDraft.has(id)));
   // Disputed twice and still kept by the reviewer: Liran decides it.
   const fixWaiting = [...new Set([...(e.fixWaiting ?? []), ...Object.keys(fixDisputes).filter((id) => fixDisputes[id] >= 2)])].filter((id) => inDraft.has(id));
-  const out = { fixWaiting, fixDisputes };
+  // A loop that had stopped (or failed) and gets new comments is a new episode: its count starts again.
+  const fixRound = ['done', 'waiting-for-you', 'error'].includes(e.fixState) ? 0 : (e.fixRound ?? 0);
+  const out = { fixWaiting, fixDisputes, fixRound };
   if (e.fixOpen) return { ...out, fixState: e.fixState, request: false };
   const open = draftIds.filter((id) => !fixWaiting.includes(id));
   if (!open.length) return { ...out, fixState: fixWaiting.length ? 'waiting-for-you' : 'done', request: false };
-  if ((e.fixRound ?? 0) >= FIX_ROUNDS) return { ...out, fixState: 'paused', request: false };
+  if (fixRound >= FIX_ROUNDS) return { ...out, fixState: 'paused', request: false };
   return { ...out, fixState: 'fixing', request: true };
 }
 

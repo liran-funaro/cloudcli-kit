@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import * as L from './logic.mjs';
 import * as F from './fix.mjs';
+import { inboxName } from './handoff.mjs';
 
 const MIN = 60000;
 const DAY = 24 * 60 * MIN;
@@ -979,7 +980,7 @@ function startNext(deps) {
 }
 // ---- The fix loop (Liran's own PRs; the rules are in fix.mjs)
 
-const FIX_NEEDS_YOU = ['waiting-for-you', 'paused', 'not-pushed', 'error']; // a loop that is fixing, or done, needs nothing from Liran
+const FIX_NEEDS_YOU = ['done', 'waiting-for-you', 'paused', 'not-pushed', 'error']; // only a loop that is fixing needs nothing from Liran
 const fixCalls = new Set(); // fixer requests in flight: never awaited by a run
 const HANDOFF = `node ${path.join(HERE, 'handoff.mjs')}`;
 
@@ -987,6 +988,7 @@ const HANDOFF = `node ${path.join(HERE, 'handoff.mjs')}`;
 // `resend`: the open round's request again, after a 409 or a restart.
 async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } = {}) {
   if (!e.fixerSessionId || e.ended || L.TERMINAL.includes(e.status)) return;
+  if (handoffWaiting(e, deps)) return; // the fixer already answered: its sweep queues the review, and the request comes after it
   const file = path.join(recordDir(deps, e.repo, e.number), 'fix-request.json');
   let request;
   if (resend) request = deps.io.readJson(file, null);
@@ -994,9 +996,9 @@ async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } =
     const live = await deps.io.pendingReview(e.repo, e.number, await login(deps));
     const comments = live?.comments ?? [];
     const next = F.afterReview(e, comments.map((c) => c.id));
-    Object.assign(e, { fixWaiting: next.fixWaiting, fixDisputes: next.fixDisputes, fixState: next.fixState });
+    Object.assign(e, { fixWaiting: next.fixWaiting, fixDisputes: next.fixDisputes, fixState: next.fixState, fixRound: next.fixRound });
     if (next.request) {
-      request = { key: e.key, round: (e.fixRound ?? 0) + 1, head: head ?? null,
+      request = { key: e.key, round: next.fixRound + 1, head: head ?? null,
         comments: comments.map((c) => ({ id: c.id, path: c.path, line: c.line, body: c.body, waiting: e.fixWaiting.includes(c.id) })) };
       deps.io.writeJsonAtomic(file, request);
       Object.assign(e, { fixOpen: true, fixRound: request.round, fixRequestHead: request.head, fixUndelivered: false });
@@ -1005,14 +1007,19 @@ async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } =
   save(deps);
   if (!request) return;
   const sessionId = e.fixerSessionId;
+  const round = e.fixRound;
   const cfg = normalizeConfig(deps.config);
   const message = F.requestMessage({ key: e.key, branch: e.headRef ?? '?', head: request.head, comments: F.actionable(request, e.fixWaiting ?? []), command: HANDOFF });
   // Not awaited: the fixer's turn may last hours (it asks Liran things); the review queue goes on.
   const p = deps.io.runAgent({ url: `${cfg.cloudcliUrl}/api/agent`, apiKey: cfg.apiKey, projectPath: e.fixerFolder, sessionId, message, mode: 'auto' })
     .then((r) => {
-      if (e.fixerSessionId !== sessionId) return; // unassigned or changed meanwhile
+      if (e.fixerSessionId !== sessionId || e.fixRound !== round || !e.fixOpen) return; // unassigned, changed, a newer round, or answered
       if (r.status === 404) Object.assign(e, { fixState: 'error', fixError: 'fixer session not found', fixOpen: false, fixUndelivered: false });
-      else if (r.status >= 200 && r.status < 300) e.fixUndelivered = false;
+      else if (r.status >= 200 && r.status < 300) {
+        // Its turn is over (or Liran stopped it): with no hand-off, the round would wait for ever and hold the PR's reviews.
+        if (handoffWaiting(e, deps)) e.fixUndelivered = false;
+        else Object.assign(e, { fixState: 'error', fixError: 'the fixer ended its turn without a hand-off', fixOpen: false, fixUndelivered: false });
+      }
       else {
         e.fixUndelivered = true; // 409: Liran is mid-turn there; sent again on a later poll
         if (r.status !== 409) console.error(`pr-review: ${e.key}: fixer request failed (${r.status}): ${r.error}`);
@@ -1068,6 +1075,7 @@ export async function sweepInbox(deps) {
     if (pushed) {
       Object.assign(e, { needsRun: true, manual: true, reasons: ['handoff'], fixState: 'fixing' });
       delete e.fixHead;
+      delete e.fixError;
     } else Object.assign(e, { fixState: 'not-pushed', fixHead: h.head });
     sched.skip.delete(e.key);
     taken++;
@@ -1078,6 +1086,13 @@ export async function sweepInbox(deps) {
   }
   return taken;
 }
+
+// A hand-off of this PR's in the inbox, not swept yet.
+const handoffWaiting = (e, deps) => {
+  const dir = inboxOf(deps);
+  const prefix = inboxName(e.key, '').replace(/\.json$/, ''); // `<owner>__<repo>__<N>-`
+  return fs.existsSync(dir) && fs.readdirSync(dir).some((f) => f.startsWith(prefix) && f.endsWith('.json'));
+};
 
 // For check.mjs: resolves once no fixer request is in flight.
 export async function fixSettled() {
@@ -1103,10 +1118,10 @@ async function assignFixer(deps, key, sessionId) {
   const e = stateOf(deps).prs[key];
   if (!e) return { error: `${key} is not a watched PR` };
   if (e.author !== (await login(deps))) return { error: 'a fixer is only for your own PRs' };
+  const s = sessionId === null ? null : (await fixerSessions(deps, key)).find((x) => x.sessionId === sessionId);
+  if (sessionId !== null && !s) return { error: `${sessionId} is not one of your sessions` }; // the current fixer stays
   for (const f of FIX_FIELDS) delete e[f];
-  if (sessionId !== null) {
-    const s = (await fixerSessions(deps, key)).find((x) => x.sessionId === sessionId);
-    if (!s) return { error: `${sessionId} is not one of your sessions` };
+  if (s) {
     Object.assign(e, { fixerSessionId: s.sessionId, fixerFolder: s.folder, fixerName: s.name, fixRound: 0, fixWaiting: [], fixDisputes: {} });
     if (e.lastReviewedSha && !BUSY.includes(e.status)) await nextRound(e, deps);
   }

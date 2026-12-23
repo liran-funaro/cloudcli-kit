@@ -216,6 +216,15 @@ reason in his comments log.
   disputed) a comment that was waiting for Liran: the sign that he answered,
   visible without reading the transcript. *(The number and the reset rule:
   my call.)*
+- **A fixer turn that ends with no hand-off** (it forgot, or Liran stopped
+  it) stops the loop with `the fixer ended its turn without a hand-off`, so
+  the open round no longer holds the PR's reviews. A later hand-off picks it
+  up. A request's late answer never touches a newer round. *(From the final
+  review.)*
+- A run that ends while a hand-off waits in the inbox sends no request: the
+  hand-off's review comes next, and the request after it. A stopped loop
+  (`done`, `waiting-for-you`, `error`) starts its round count again when a
+  later review leaves new comments. *(From the final review.)*
 - Unassign, a merge, or a close stops the loop. A fixer session that's gone
   (404) stops it and shows `fixer session not found`.
 

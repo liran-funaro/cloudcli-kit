@@ -48,16 +48,21 @@ const tests = [
       }],
       ['fix: afterReview decides the next step', () => {
         const e = (o) => ({ fixWaiting: [], fixDisputes: {}, fixRound: 1, fixState: 'fixing', ...o });
-        assert.deepEqual(F.afterReview(e(), ['c1']), { fixWaiting: [], fixDisputes: {}, fixState: 'fixing', request: true });
-        assert.deepEqual(F.afterReview(e(), []), { fixWaiting: [], fixDisputes: {}, fixState: 'done', request: false });
-        assert.deepEqual(F.afterReview(e({ fixWaiting: ['c1', 'gone'] }), ['c1']), { fixWaiting: ['c1'], fixDisputes: {}, fixState: 'waiting-for-you', request: false },
+        assert.deepEqual(F.afterReview(e(), ['c1']), { fixWaiting: [], fixDisputes: {}, fixRound: 1, fixState: 'fixing', request: true });
+        assert.deepEqual(F.afterReview(e(), []), { fixWaiting: [], fixDisputes: {}, fixRound: 1, fixState: 'done', request: false });
+        assert.deepEqual(F.afterReview(e({ fixWaiting: ['c1', 'gone'] }), ['c1']), { fixWaiting: ['c1'], fixDisputes: {}, fixRound: 1, fixState: 'waiting-for-you', request: false },
           'only waiting ones left, and a waiting id that left the draft is pruned');
-        assert.deepEqual(F.afterReview(e({ fixDisputes: { c3: 2, c9: 1 } }), ['c1', 'c3']), { fixWaiting: ['c3'], fixDisputes: { c3: 2 }, fixState: 'fixing', request: true },
+        assert.deepEqual(F.afterReview(e({ fixDisputes: { c3: 2, c9: 1 } }), ['c1', 'c3']), { fixWaiting: ['c3'], fixDisputes: { c3: 2 }, fixRound: 1, fixState: 'fixing', request: true },
           'disputed twice and kept: Liran decides');
         assert.deepEqual(F.afterReview(e({ fixRound: F.FIX_ROUNDS }), ['c1']).fixState, 'paused');
         assert.equal(F.FIX_ROUNDS, 5);
-        assert.deepEqual(F.afterReview(e({ fixOpen: true, fixState: 'fixing' }), ['c1']), { fixWaiting: [], fixDisputes: {}, fixState: 'fixing', request: false }, 'a round is open');
+        assert.deepEqual(F.afterReview(e({ fixOpen: true, fixState: 'fixing' }), ['c1']), { fixWaiting: [], fixDisputes: {}, fixRound: 1, fixState: 'fixing', request: false }, 'a round is open');
         assert.deepEqual(F.actionable(req, ['c2']).map((c) => c.id), ['c1', 'c3']);
+        for (const fixState of ['done', 'waiting-for-you', 'error']) {
+          assert.deepEqual([F.afterReview(e({ fixState, fixRound: F.FIX_ROUNDS }), ['c1']).fixState, F.afterReview(e({ fixState, fixRound: F.FIX_ROUNDS }), ['c1']).fixRound], ['fixing', 0],
+            `a loop that stopped (${fixState}) starts its count again when new comments come`);
+        }
+        assert.equal(F.afterReview(e({ fixRound: 3 }), ['c1']).fixRound, 3, 'a running loop keeps its count');
       }],
       ['handoff: the command checks the file, adds the head and drops it in the inbox', async () => {
         const { spawnSync, execFileSync } = await import('node:child_process');
@@ -2076,7 +2081,8 @@ for (const [name, fn] of tests) {
       const ME = 'liran-funaro';
       const draft = { id: 'R', body: '', comments: [{ id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body: 'nil check' }] };
       const reply = () => block({ body: 'review', comments: [], audit: agree('c1') });
-      const mkFix = ({ author = ME, entries = entry({ author }), fixer = async () => ({ status: 200 }), replies = [reply(), reply(), reply()] } = {}) => {
+      // The default fixer is busy (409): its round stays open, as a real fixer's does until it hands off.
+      const mkFix = ({ author = ME, entries = entry({ author }), fixer = async () => ({ status: 409 }), replies = [reply(), reply(), reply()] } = {}) => {
         const w = world({ prs: { [REPO]: [mkPr(1, { author, headRef: 'feat' })] }, entries, replies });
         w.draft = structuredClone(draft); // the draft GitHub has, as each read sees it
         w.io.pendingReview = async () => structuredClone(w.draft);
@@ -2181,6 +2187,7 @@ for (const [name, fn] of tests) {
           assert.match(w.calls.runAgent[1].message, /the fixer handed off/);
           const e = w.pr1();
           assert.deepEqual([e.fixHandoffs, e.fixState, e.fixOpen, S.statusJson(w.deps).prs[0].statusDetail], [undefined, 'done', false, 'fix loop done'], 'nothing left: the loop is done');
+          assert.equal(S.statusJson(w.deps).prs[0].needsYou, true, 'a finished loop is Liran\'s turn: it counts in the badge');
         }],
         ['fix loop: unknown ids are dropped, a bad file and one for a PR with no fixer go to rejected/ with the error', async () => {
           const w = mkFix({ replies: [reply(), reply()] });
@@ -2267,6 +2274,79 @@ for (const [name, fn] of tests) {
           await S.fixSettled();
           assert.deepEqual([w.pr1().fixWaiting, w.pr1().fixRound, w.pr1().fixState], [[], 1, 'fixing'], 'he answered: round 1 again, not 5 (paused)');
         }],
+        ['fix loop: a fixer turn that ends without a hand-off stops the loop with an error, and a later hand-off picks it up', async () => {
+          const w = mkFix({ fixer: async () => ({ status: 200 }) });
+          await w.round(); // its turn ends at once, with no hand-off
+          let e = w.deps.state.prs[K];
+          assert.deepEqual([e.fixState, e.fixOpen, e.fixError], ['error', false, 'the fixer ended its turn without a hand-off']);
+          assert.deepEqual([S.statusJson(w.deps).prs[0].statusDetail, S.statusJson(w.deps).prs[0].needsYou], ['the fixer ended its turn without a hand-off', true]);
+          w.io.listOpenPRs = async () => [mkPr(1, { author: ME, headRef: 'feat', headSha: 'h2' })];
+          await S.pollOnce(w.deps);
+          assert.equal(w.deps.state.prs[K].needsRun, true, 'the PR\'s reviews go on');
+          const late = mkFix({ fixer: async () => ({ status: 200, aborted: true }) });
+          await late.round();
+          assert.equal(late.deps.state.prs[K].fixState, 'error', 'a turn Liran stopped counts the same');
+          const handed = mkFix();
+          handed.fixer = async () => { handed.drop({ note: 'done' }); return { status: 200 }; }; // hands off, then its turn ends
+          await handed.round();
+          assert.equal(handed.deps.state.prs[K].fixState, 'fixing', 'a hand-off in the inbox is not an error');
+        }],
+        ['fix loop: an older request\'s answer never touches a newer round', async () => {
+          let release;
+          const w = mkFix({ fixer: () => new Promise((r) => { release = r; }) });
+          await w.assign();
+          await S.runOne(K, w.deps); // round 1, its turn still going
+          const first = release;
+          w.drop({ note: 'r1' });
+          w.fixer = async () => ({ status: 409 });
+          await S.sweepInbox(w.deps);
+          await S.settled();
+          await new Promise((r) => setTimeout(r, 0));
+          const e = w.deps.state.prs[K];
+          assert.deepEqual([e.fixRound, e.fixUndelivered], [2, true], 'round 2 got a 409');
+          first({ status: 200 });
+          await S.fixSettled();
+          assert.deepEqual([e.fixRound, e.fixUndelivered, e.fixState], [2, true, 'fixing'], 'round 1\'s late answer changes nothing');
+        }],
+        ['fix loop: a hand-off waiting in the inbox when a run ends gets no stale request, nor does a resend', async () => {
+          const held = [];
+          const w = mkFix({ fixer: () => new Promise((r) => held.push(r)), replies: [reply(), reply(), reply()] });
+          await w.assign();
+          await S.runOne(K, w.deps);
+          let open;
+          w.gate = new Promise((r) => { open = r; });
+          w.drop({ note: 'first' }, 1000);
+          await S.sweepInbox(w.deps); // the second review starts, held at the gate
+          w.drop({ note: 'second, after Liran answered' }, 2000);
+          open();
+          await S.settled();
+          assert.deepEqual([w.calls.runAgent.length, w.calls.fixer.length, w.deps.state.prs[K].fixRound], [3, 2, 2],
+            'the run that ended with a hand-off waiting sent nothing; the one after it asked round 2');
+          for (const r of held) r({ status: 200 });
+          await S.fixSettled();
+          const r = mkFix({ entries: entry({ author: ME, status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, fixerSessionId: 's-fix', fixerFolder: '/w', fixerName: 'PR 1 work',
+            fixRound: 1, fixState: 'fixing', fixOpen: true, fixUndelivered: true, fixWaiting: [], fixDisputes: {}, fixRequestHead: 'h1' }) });
+          fs.mkdirSync(r.record, { recursive: true });
+          fs.writeFileSync(path.join(r.record, 'fix-request.json'), JSON.stringify({ key: K, round: 1, head: 'h1', comments: [{ id: 'c1', path: 'a.go', line: 3, body: 'nil check', waiting: false }] }));
+          fs.writeFileSync(r.paths.config, JSON.stringify(r.deps.config));
+          r.drop({ fixed: [{ id: 'c1', note: 'x' }] });
+          await S.handle(r.deps, 'POST', '/poll');
+          await S.settled();
+          await S.fixSettled();
+          assert.deepEqual([r.calls.fixer?.length, r.deps.state.prs[K].fixRound], [1, 2], 'no resend of round 1, which the fixer already answered: only round 2\'s request');
+          assert.deepEqual(r.inbox(), [], 'the hand-off was taken');
+        }],
+        ['fix loop: assigning a session that is not his leaves the current fixer', async () => {
+          const w = mkFix();
+          await w.assign();
+          assert.match((await w.assign('s-nope')).error, /not one of your sessions/);
+          assert.equal(w.deps.state.prs[K].fixerSessionId, 's-fix');
+        }],
+        ['fix loop: a loop that finished starts its round count again on the next review', async () => {
+          const w = mkFix({ entries: entry({ author: ME, fixerSessionId: 's-fix', fixerFolder: '/w', fixerName: 'PR 1 work', fixRound: 5, fixState: 'done', fixWaiting: [], fixDisputes: {} }) });
+          await S.runOne(K, w.deps);
+          assert.deepEqual([w.deps.state.prs[K].fixState, w.deps.state.prs[K].fixRound, w.calls.fixer?.length], ['fixing', 1, 1], 'asked as round 1, not paused');
+        }],
         ['fix loop: the inbox is swept by every poll', async () => {
           const w = mkFix();
           await w.round();
@@ -2277,7 +2357,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([w.inbox(), w.calls.runAgent.length], [[], 2]);
         }],
         ['fix loop: after a restart, an undelivered request is sent on the first poll', async () => {
-          const w = mkFix({ entries: entry({ author: ME, status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, fixerSessionId: 's-fix', fixerFolder: '/w', fixerName: 'PR 1 work',
+          const w = mkFix({ fixer: async () => ({ status: 200 }), entries: entry({ author: ME, status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, fixerSessionId: 's-fix', fixerFolder: '/w', fixerName: 'PR 1 work',
             fixRound: 1, fixState: 'fixing', fixOpen: true, fixUndelivered: true, fixWaiting: [], fixDisputes: {}, fixRequestHead: 'h1' }) });
           fs.mkdirSync(w.record, { recursive: true });
           fs.writeFileSync(path.join(w.record, 'fix-request.json'), JSON.stringify({ key: K, round: 1, head: 'h1', comments: [{ id: 'c1', path: 'a.go', line: 3, body: 'nil check', waiting: false }] }));

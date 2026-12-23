@@ -1175,7 +1175,11 @@ the fixer, it hands off again and the loop picks up.
 
 While a request is out, a push or new discussion starts no review of that PR: the hand-off does.
 The loop stops when nothing actionable is left: `fix loop done`, or `waiting for you: N comments
-need your call`, which counts in the badge.
+need your call`. Either counts in the badge; a loop that is fixing never does. A loop that stopped
+starts its round count again when a later review leaves new comments.
+
+While the review runs, a hand-off already in the inbox holds back that review's request: the fixer
+has answered, so its hand-off queues the next review, and the request follows that.
 
 - **Pause.** Five rounds without a step from you pause it (`fix loop paused after 5 rounds`), with
   **Continue fix loop** in the menu. A hand-off that resolves a comment that was waiting for you
@@ -1184,7 +1188,9 @@ need your call`, which counts in the badge.
 - **Push not on GitHub.** A hand-off at a commit GitHub doesn't have yet shows `not pushed: <sha>`
   until the push lands.
 - **Faults.** A busy fixer session (409) gets the request again on a later poll, and a gone one
-  stops the loop with `fixer session not found`. A bad hand-off file goes to `inbox/rejected/`
+  stops the loop with `fixer session not found`. A fixer turn that ends (or that you stop) with no
+  hand-off stops it with `the fixer ended its turn without a hand-off`, so the PR's reviews go on;
+  a hand-off the fixer sends later picks the loop up again. A bad hand-off file goes to `inbox/rejected/`
   with its error.
 - **What never runs the command.** Review sessions are denied running `handoff.mjs`.
 
