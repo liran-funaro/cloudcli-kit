@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import * as L from './logic.mjs';
+import * as F from './fix.mjs';
 
 const MIN = 60000;
 const DAY = 24 * 60 * MIN;
@@ -28,6 +29,7 @@ const DENY = [
   'Read(~/.ssh/**)', 'Read(~/.config/**)', 'Read(~/.claude/**)', 'Read(~/.claude-code-ui/**)', 'Read(~/.cloudcli/**)', 'AskUserQuestion', 'ExitPlanMode', 'Bash(gh:*)',
   'Read(~/.local/share/cloudcli-pr-review/**)', 'Edit(~/.local/share/cloudcli-pr-review/**)', 'Write(~/.local/share/cloudcli-pr-review/**)',
   'Edit(~/.cache/cloudcli-pr-review/**)', 'Write(~/.cache/cloudcli-pr-review/**)', // the org's other repos, read-only
+  'Bash(node *handoff.mjs*)', // the fix loop's hand-off is the fixer's, never a review session's
 ];
 // Read-only runs also deny every tool that would ask: nobody answers, so it would only hang until the timeout.
 const READ_ONLY_DENY = ['Bash', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'NotebookEdit'];
@@ -153,7 +155,7 @@ export async function pollOnce(deps) {
       const { needed, reasons } = L.needsRun(state.prs[key], pr, events[i], opts);
       // Never his own PR's sessions: those are his work on it, not a review to continue.
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first && pr.author !== opts.me, changedAt: now });
-      Object.assign(e, { title: pr.title, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
+      Object.assign(e, { title: pr.title, headRef: pr.headRef, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
       const blocked = L.authorBlocked(pr, cfg, opts.me);
       if (blocked) e.authorBlocked = true;
@@ -170,7 +172,7 @@ export async function pollOnce(deps) {
         delete e.mergeChecked;
         delete e.endedAt;
       }
-      if (needed && !blocked && !BUSY.includes(e.status)) { // a run records its own outcome; the next poll catches up
+      if (needed && !blocked && !e.fixOpen && !BUSY.includes(e.status)) { // an open fix round waits for its hand-off // a run records its own outcome; the next poll catches up
         if (!e.needsRun) e.changedAt = now;
         Object.assign(e, { needsRun: true, reasons });
         if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
@@ -209,6 +211,10 @@ export async function pollOnce(deps) {
     }
   }
   await syncEnded(state, cfg, deps, errors);
+  // A fixer request that never got in (409, a restart): the same round, sent again.
+  for (const e of Object.values(state.prs)) {
+    if (e.fixOpen && e.fixUndelivered && !BUSY.includes(e.status)) await nextRound(e, deps, { resend: true }).catch((err) => errors.push(`${e.key}: fix loop: ${err.message}`));
+  }
   save(deps);
   return { errors };
 }
@@ -418,6 +424,7 @@ async function review(e, cfg, deps, run) {
     }
     const liranChanges = await write(e, c, v, deps, me, files.answer);
     const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
+    if (e.author === me && e.fixerSessionId) await nextRound(e, deps, { head: c.head }).catch((err) => run.details.push(`fix loop: ${err.message}`.slice(0, 300)));
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
       lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], skillsTree: c.skillsTree, ...pub, // `published` stands when nothing was left to publish
@@ -539,7 +546,7 @@ async function prepare(e, cfg, deps, clone, me, run) {
   save(deps);
   await io.overlaySkills(wt.path, skillsRev, skills);
   const skillsTree = skills.length ? skills.map((s) => `${s.dir} ${s.tree}`).join(', ') : undefined;
-  Object.assign(e, { worktree: wt.path, mode, title: pr.title, draft: pr.draft });
+  Object.assign(e, { worktree: wt.path, mode, title: pr.title, draft: pr.draft, headRef: pr.headRef });
   if (e.importable && !e.sessionFolder) await importSession(e, clone, deps);
   e.sessionFolder ??= wt.path;
   // Rule 2 for a session in its own folder, on every run: that folder's settings load instead of the PR's.
@@ -957,6 +964,96 @@ function startNext(deps) {
     startNext(deps);
   });
 }
+// ---- The fix loop (Liran's own PRs; the rules are in fix.mjs)
+
+const FIX_NEEDS_YOU = ['waiting-for-you', 'paused', 'not-pushed', 'error']; // a loop that is fixing, or done, needs nothing from Liran
+const fixCalls = new Set(); // fixer requests in flight: never awaited by a run
+const HANDOFF = `node ${path.join(HERE, 'handoff.mjs')}`;
+
+// After a review (or on assigning, or Continue): ask the fixer about the draft's open comments, if any.
+// `resend`: the open round's request again, after a 409 or a restart.
+async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } = {}) {
+  if (!e.fixerSessionId || e.ended || L.TERMINAL.includes(e.status)) return;
+  const file = path.join(recordDir(deps, e.repo, e.number), 'fix-request.json');
+  let request;
+  if (resend) request = deps.io.readJson(file, null);
+  else {
+    const live = await deps.io.pendingReview(e.repo, e.number, await login(deps));
+    const comments = live?.comments ?? [];
+    const next = F.afterReview(e, comments.map((c) => c.id));
+    Object.assign(e, { fixWaiting: next.fixWaiting, fixDisputes: next.fixDisputes, fixState: next.fixState });
+    if (next.request) {
+      request = { key: e.key, round: (e.fixRound ?? 0) + 1, head: head ?? null,
+        comments: comments.map((c) => ({ id: c.id, path: c.path, line: c.line, body: c.body, waiting: e.fixWaiting.includes(c.id) })) };
+      deps.io.writeJsonAtomic(file, request);
+      Object.assign(e, { fixOpen: true, fixRound: request.round, fixRequestHead: request.head, fixUndelivered: false });
+    }
+  }
+  save(deps);
+  if (!request) return;
+  const sessionId = e.fixerSessionId;
+  const cfg = normalizeConfig(deps.config);
+  const message = F.requestMessage({ key: e.key, branch: e.headRef ?? '?', head: request.head, comments: F.actionable(request, e.fixWaiting ?? []), command: HANDOFF });
+  // Not awaited: the fixer's turn may last hours (it asks Liran things); the review queue goes on.
+  const p = deps.io.runAgent({ url: `${cfg.cloudcliUrl}/api/agent`, apiKey: cfg.apiKey, projectPath: e.fixerFolder, sessionId, message, mode: 'auto' })
+    .then((r) => {
+      if (e.fixerSessionId !== sessionId) return; // unassigned or changed meanwhile
+      if (r.status === 404) Object.assign(e, { fixState: 'error', fixError: 'fixer session not found', fixOpen: false, fixUndelivered: false });
+      else if (r.status >= 200 && r.status < 300) e.fixUndelivered = false;
+      else {
+        e.fixUndelivered = true; // 409: Liran is mid-turn there; sent again on a later poll
+        if (r.status !== 409) console.error(`pr-review: ${e.key}: fixer request failed (${r.status}): ${r.error}`);
+      }
+      save(deps);
+    }, (err) => { e.fixUndelivered = true; console.error(`pr-review: ${e.key}: fixer request failed: ${err.message}`); save(deps); });
+  fixCalls.add(p);
+  p.finally(() => fixCalls.delete(p));
+}
+
+// For check.mjs: resolves once no fixer request is in flight.
+export async function fixSettled() {
+  while (fixCalls.size) await Promise.all([...fixCalls]);
+}
+
+const REVIEW_FOLDER = /\.pr-review\.\d+$/;
+// The picker: Liran's sessions, the PR's clone first, then the newest. Never a review session.
+async function fixerSessions(deps, key) {
+  const e = stateOf(deps).prs[key];
+  const clone = e && deps.config ? normalizeConfig(deps.config).repos[e.repo] : null;
+  const inClone = (p) => !!clone && (p === clone || p.startsWith(`${clone}/`));
+  const rows = (await deps.io.sessionRows()).filter((r) => r.project_path && !REVIEW_FOLDER.test(r.project_path));
+  rows.sort((a, b) => (inClone(b.project_path) - inClone(a.project_path)) || String(b.updated_at).localeCompare(String(a.updated_at)));
+  return rows.slice(0, 30).map((r) => ({ sessionId: r.session_id, name: r.custom_name || r.session_id, folder: r.project_path, updatedAt: r.updated_at }));
+}
+
+const FIX_FIELDS = ['fixerSessionId', 'fixerFolder', 'fixerName', 'fixRound', 'fixState', 'fixWaiting', 'fixDisputes', 'fixOpen', 'fixUndelivered',
+  'fixError', 'fixRequestHead', 'fixHead', 'fixHandoffs'];
+
+// Assign (a session id) or unassign (null) the fixer of one of Liran's PRs.
+async function assignFixer(deps, key, sessionId) {
+  const e = stateOf(deps).prs[key];
+  if (!e) return { error: `${key} is not a watched PR` };
+  if (e.author !== (await login(deps))) return { error: 'a fixer is only for your own PRs' };
+  for (const f of FIX_FIELDS) delete e[f];
+  if (sessionId !== null) {
+    const s = (await fixerSessions(deps, key)).find((x) => x.sessionId === sessionId);
+    if (!s) return { error: `${sessionId} is not one of your sessions` };
+    Object.assign(e, { fixerSessionId: s.sessionId, fixerFolder: s.folder, fixerName: s.name, fixRound: 0, fixWaiting: [], fixDisputes: {} });
+    if (e.lastReviewedSha && !BUSY.includes(e.status)) await nextRound(e, deps);
+  }
+  save(deps);
+  return statusJson(deps);
+}
+
+// "Continue fix loop", on a paused one: the round count starts again.
+async function continueFix(deps, key) {
+  const e = stateOf(deps).prs[key];
+  if (e?.fixState !== 'paused') return { error: `${key} has no paused fix loop` };
+  e.fixRound = 0;
+  await nextRound(e, deps);
+  return statusJson(deps);
+}
+
 // For check.mjs: resolves once no run is going.
 export async function settled() {
   while (sched.runP) await sched.runP;
@@ -1141,7 +1238,9 @@ export function statusJson(deps) {
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
       ...(sched.ranking && sched.running === e.key ? { status: 'running', statusDetail: 'ranking' }
-        : { status: e.manual ? 'queued' : shownStatus(e, deps, now), statusDetail: e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
+        : { status: e.manual ? 'queued' : shownStatus(e, deps, now), statusDetail: (e.status === 'reviewed' && F.fixWhy(e)) || e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
+      fixer: e.fixerSessionId ? { sessionId: e.fixerSessionId, name: e.fixerName ?? e.fixerSessionId } : null,
+      fixState: e.fixState ?? null, fixRound: e.fixRound ?? 0, fixWaiting: e.fixWaiting?.length ?? 0,
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
       earlierSessionId: e.earlierSessionId ?? null, imported: !!e.imported, prUrl: `https://github.com/${e.repo}/pull/${e.number}`,
@@ -1154,7 +1253,7 @@ export function statusJson(deps) {
       agentApproved: L.agentApproved(e),
       doubts: doubtsOf(e, deps),
       pending: e.status === 'reviewed' && !e.published ? pendingOf(e, deps) : [], // what the open draft holds
-    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.status === 'pending-review' || (p.agentApproved && !p.mine)) })), // what the tab badge counts; he never approves his own
+    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.fixState ? FIX_NEEDS_YOU.includes(p.fixState) : (p.status === 'pending-review' || (p.agentApproved && !p.mine))) })), // what the tab badge counts; he never approves his own
   };
 }
 
@@ -1253,7 +1352,10 @@ export async function handle(deps, method, target, body) {
     const e = stateOf(deps).prs[url.searchParams.get('key')];
     return { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' };
   }
-  if (method === 'POST' && ['/poll', '/run', '/apply', '/publish'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
+  if (method === 'GET' && url.pathname === '/sessions') return { sessions: await fixerSessions(deps, url.searchParams.get('key')) };
+  if (method === 'POST' && ['/poll', '/run', '/apply', '/publish', '/fixer', '/fix-continue'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
+  if (method === 'POST' && url.pathname === '/fixer') return assignFixer(deps, String(body?.key ?? ''), typeof body?.sessionId === 'string' ? body.sessionId : null);
+  if (method === 'POST' && url.pathname === '/fix-continue') return continueFix(deps, String(body?.key ?? ''));
   if (method === 'POST' && url.pathname === '/poll') {
     await pollNow(deps);
     return statusJson(deps);

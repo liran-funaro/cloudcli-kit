@@ -1431,7 +1431,7 @@ for (const [name, fn] of tests) {
   const K = `${REPO}#1`;
   const AUTO_SETTINGS = '{"permissions":{"deny":["Read(~/.ssh/**)","Read(~/.config/**)","Read(~/.claude/**)","Read(~/.claude-code-ui/**)","Read(~/.cloudcli/**)","AskUserQuestion","ExitPlanMode","Bash(gh:*)",'
     + '"Read(~/.local/share/cloudcli-pr-review/**)","Edit(~/.local/share/cloudcli-pr-review/**)","Write(~/.local/share/cloudcli-pr-review/**)",'
-    + '"Edit(~/.cache/cloudcli-pr-review/**)","Write(~/.cache/cloudcli-pr-review/**)"]}}';
+    + '"Edit(~/.cache/cloudcli-pr-review/**)","Write(~/.cache/cloudcli-pr-review/**)","Bash(node *handoff.mjs*)"]}}';
   // An imported PR whose matching session lives in its own folder, `<clone>.sdlr`.
   const setup = (folderSettings, replies) => {
     const w = world({ entries: entry({ importable: true, status: 'new', reasons: ['new'] }), replies });
@@ -2039,6 +2039,99 @@ for (const [name, fn] of tests) {
       await S.pollOnce(w.deps);
       assert.deepEqual([pr(2).authorBlocked, pr(3).status], [undefined, 'skipped'], 'a poll keeps syn allowed');
     }],
+    ...(() => {
+      // The fix loop on Liran's own #1: his draft has c1, the fixer is s-fix in the clone.
+      const ME = 'liran-funaro';
+      const draft = { id: 'R', body: '', comments: [{ id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body: 'nil check' }] };
+      const reply = () => block({ body: 'review', comments: [], audit: agree('c1') });
+      const mkFix = ({ author = ME, entries = entry({ author }), fixer = async () => ({ status: 200 }) } = {}) => {
+        const w = world({ prs: { [REPO]: [mkPr(1, { author, headRef: 'feat' })] }, entries, replies: [reply(), reply(), reply()],
+          io: { pendingReview: async () => structuredClone(draft) } });
+        w.io.sessionRows = async () => [
+          { session_id: 's-other', custom_name: 'other work', project_path: '/elsewhere', updated_at: '2026-12-06 03:00:00' },
+          { session_id: 's-rev', custom_name: 'PR 1 review', project_path: `${w.clone}.pr-review.1`, updated_at: '2026-12-06 04:00:00' },
+          { session_id: 's-fix', custom_name: 'PR 1 work', project_path: w.clone, updated_at: '2026-12-06 01:00:00' }];
+        const review = w.io.runAgent;
+        w.fixer = fixer;
+        w.io.runAgent = (a) => (a.sessionId === 's-fix' ? ((w.calls.fixer ??= []).push(a), w.fixer(a)) : review(a));
+        w.assign = (sessionId = 's-fix') => S.handle(w.deps, 'POST', '/fixer', { key: K, sessionId });
+        return w;
+      };
+      return [
+        ['fix loop: assigning a fixer lists Liran\'s sessions, refuses another\'s PR, and unassign clears it', async () => {
+          const w = mkFix();
+          const list = (await S.handle(w.deps, 'GET', `/sessions?key=${encodeURIComponent(K)}`)).sessions;
+          assert.deepEqual(list.map((x) => x.sessionId), ['s-fix', 's-other'], 'the clone\'s first, then the newest; never a review session');
+          assert.deepEqual(list[0], { sessionId: 's-fix', name: 'PR 1 work', folder: w.clone, updatedAt: '2026-12-06 01:00:00' });
+          assert.match((await w.assign('s-nope')).error, /not one of your sessions/);
+          assert.equal((await w.assign()).error, undefined);
+          const e = w.pr1();
+          assert.deepEqual([e.fixerSessionId, e.fixerFolder, e.fixerName, e.fixRound, e.fixWaiting, e.fixDisputes], ['s-fix', w.clone, 'PR 1 work', 0, [], {}]);
+          assert.equal(w.calls.fixer, undefined, 'no review yet: nothing to ask');
+          assert.deepEqual(S.statusJson(w.deps).prs[0].fixer, { sessionId: 's-fix', name: 'PR 1 work' });
+          await S.handle(w.deps, 'POST', '/fixer', { key: K, sessionId: null });
+          assert.deepEqual(Object.keys(w.pr1()).filter((k) => k.startsWith('fix')), [], 'unassign clears the loop');
+          const other = mkFix({ author: 'arner' });
+          assert.match((await other.assign()).error, /only for your own PRs/);
+          const forged = mkFix({ author: 'arner', entries: entry({ author: 'arner', fixerSessionId: 's-fix', fixerFolder: '/x' }) });
+          await S.runOne(K, forged.deps);
+          assert.equal(forged.calls.fixer, undefined, 'a review of someone else\'s PR asks no fixer');
+        }],
+        ['fix loop: an own PR\'s review sends the fixer one request in auto mode and never waits for it', async () => {
+          let release;
+          const w = mkFix({ fixer: () => new Promise((r) => { release = r; }) });
+          await w.assign();
+          await S.runOne(K, w.deps); // resolves while the fixer's turn is still going
+          assert.equal(w.calls.fixer.length, 1);
+          const a = w.calls.fixer[0];
+          assert.deepEqual([a.mode, a.model, a.projectPath, a.sessionId], ['auto', undefined, w.clone, 's-fix']);
+          for (const t of ['- c1 a.go:3', '> nil check', '`feat`', 'handoff.mjs O/r#1 <file>']) assert.ok(a.message.includes(t), t);
+          const e = w.pr1();
+          assert.deepEqual([e.status, e.fixState, e.fixRound, e.fixOpen, e.fixRequestHead], ['reviewed', 'fixing', 1, true, 'h1']);
+          const req = JSON.parse(fs.readFileSync(path.join(w.record, 'fix-request.json'), 'utf8'));
+          assert.deepEqual([req.key, req.round, req.head, req.comments], [K, 1, 'h1', [{ id: 'c1', path: 'a.go', line: 3, body: 'nil check', waiting: false }]]);
+          const row = S.statusJson(w.deps).prs[0];
+          assert.deepEqual([row.statusDetail, row.fixState, row.needsYou], ['fixing (round 1)', 'fixing', false], 'nothing for Liran while it fixes');
+          release({ status: 200, text: 'done' });
+          await S.fixSettled();
+          assert.equal(w.pr1().fixUndelivered, false);
+        }],
+        ['fix loop: a 409 is sent again on the next poll without a new round; a 404 stops with fixer session not found', async () => {
+          const w = mkFix({ fixer: async () => ({ status: 409, error: 'busy' }) });
+          await w.assign();
+          await S.runOne(K, w.deps);
+          await S.fixSettled();
+          assert.equal(w.pr1().fixUndelivered, true);
+          w.io.listOpenPRs = async () => [mkPr(1, { author: ME, headRef: 'feat' })];
+          await S.pollOnce(w.deps);
+          await S.fixSettled();
+          assert.deepEqual([w.calls.fixer.length, w.pr1().fixRound], [2, 1], 'sent again, same round');
+          w.fixer = async () => ({ status: 404, error: 'gone' });
+          await S.pollOnce(w.deps);
+          await S.fixSettled();
+          const e = w.pr1();
+          assert.deepEqual([e.fixState, e.fixOpen, S.statusJson(w.deps).prs[0].statusDetail, S.statusJson(w.deps).prs[0].needsYou], ['error', false, 'fixer session not found', true]);
+        }],
+        ['fix loop: while a round is open, a push starts no review', async () => {
+          const w = mkFix();
+          await w.assign();
+          await S.runOne(K, w.deps);
+          await S.fixSettled();
+          w.io.listOpenPRs = async () => [mkPr(1, { author: ME, headRef: 'feat', headSha: 'h2' })];
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.pr1().fixOpen, w.pr1().needsRun], [true, false], 'the hand-off starts the next review, not the push');
+        }],
+        ['fix loop: after a restart, an undelivered request is sent on the first poll', async () => {
+          const w = mkFix({ entries: entry({ author: ME, status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, fixerSessionId: 's-fix', fixerFolder: '/w', fixerName: 'PR 1 work',
+            fixRound: 1, fixState: 'fixing', fixOpen: true, fixUndelivered: true, fixWaiting: [], fixDisputes: {}, fixRequestHead: 'h1' }) });
+          fs.mkdirSync(w.record, { recursive: true });
+          fs.writeFileSync(path.join(w.record, 'fix-request.json'), JSON.stringify({ key: K, round: 1, head: 'h1', comments: [{ id: 'c1', path: 'a.go', line: 3, body: 'nil check', waiting: false }] }));
+          await S.pollOnce(w.deps);
+          await S.fixSettled();
+          assert.deepEqual([w.calls.fixer?.length, w.calls.fixer?.[0].projectPath, w.pr1().fixUndelivered, w.pr1().fixRound], [1, '/w', false, 1]);
+        }],
+      ];
+    })(),
     ['run: the org\'s other repos are refreshed, opened read-only to the session and listed in pr.md; one that fails is left out', async () => {
       const org = [{ repo: REPO, branch: 'main' }, { repo: 'O/rfcs', branch: 'main' }, { repo: 'O/sdk', branch: 'dev' }, { repo: 'O/gone', branch: 'main' }];
       const w = world({ io: { orgRepos: async (o) => { assert.equal(o, 'O'); return org; },

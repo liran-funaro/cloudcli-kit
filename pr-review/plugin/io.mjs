@@ -97,7 +97,7 @@ export async function listOpenPRs(repo, login) {
     const d = decisions.get(p.number);
     return {
       repo, number: p.number, nodeId: p.node_id, title: p.title, author: p.user.login, authorType: p.user.type,
-      association: p.author_association, draft: p.draft, headSha: p.head.sha, baseRef: p.base.ref, baseSha: p.base.sha,
+      association: p.author_association, draft: p.draft, headSha: p.head.sha, headRef: p.head.ref, baseRef: p.base.ref, baseSha: p.base.sha,
       body: p.body ?? '', labels: (p.labels ?? []).map((l) => l.name), approved: d?.decision === 'APPROVED',
       myPending: !!d?.myPending, mySubmittedAt: d?.mySubmittedAt ?? null, myApprovedSha: d?.myApprovedSha ?? null,
       mergeState: d?.mergeState ?? 'UNKNOWN', commits: d?.commits ?? [], // oldest first
