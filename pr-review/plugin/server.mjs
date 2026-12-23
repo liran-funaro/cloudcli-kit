@@ -436,7 +436,7 @@ async function review(e, cfg, deps, run) {
     const liranChanges = await write(e, c, v, deps, me, files.answer);
     delete e.fixHandoffs; // reviewed: the next handoff.md starts from the next hand-off
     const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
-    if (e.author === me && e.fixerSessionId) await nextRound(e, deps, { head: c.head, details: run.details }).catch((err) => run.details.push(`fix loop: ${err.message}`.slice(0, 300)));
+    if (e.author === me && e.fixerSessionId) await nextRound(e, deps, { head: c.head, details: run.details, anchors: c.anchors }).catch((err) => run.details.push(`fix loop: ${err.message}`.slice(0, 300)));
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
       lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], skillsTree: c.skillsTree, ...pub, // `published` stands when nothing was left to publish
@@ -924,9 +924,11 @@ async function publish(e, deps, p, secrets) {
   }
   fs.rmSync(path.join(dir, 'posted.json'), { force: true });
   fs.writeFileSync(path.join(dir, 'summary.md'), '');
-  if (fs.existsSync(loopPath(deps, e))) { // the summary carried the loop's replies to issue comments and reviews
-    const loop = readLoop(deps, e);
-    writeLoop(deps, e, { ...loop, replies: Object.fromEntries(Object.entries(loop.replies).filter(([, x]) => x.kind === 'thread')) });
+  const loop = fs.existsSync(loopPath(deps, e)) && readLoop(deps, e);
+  if (loop && !loop.active) { // at a rest, the whole draft went out: its replies, and the summary's
+    const off = new Set([...(e.fixWaiting ?? []), ...loop.external.map((x) => x.id), ...(loop.held ?? [])]);
+    writeLoop(deps, e, { ...loop, written: Object.fromEntries(Object.entries(loop.written).filter(([, w]) => w.kind !== 'reply')),
+      replies: Object.fromEntries(Object.entries(loop.replies).filter(([id, x]) => x.kind === 'thread' || off.has(id))) });
   }
   const l = await labelOnce(e, deps);
   return { fields: { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId, ...l.fields }, note: ['published', ...l.notes].join(', ') };
@@ -1011,7 +1013,7 @@ const HANDOFF = `node ${path.join(HERE, 'handoff.mjs')}`;
 
 // After a review (or on assigning, or Continue): ask the fixer about the draft's open comments, if any.
 // `resend`: the open round's request again, after a 409 or a restart.
-async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha, details = null } = {}) {
+async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha, details = null, anchors = null } = {}) {
   if (!e.fixerSessionId || e.ended || L.TERMINAL.includes(e.status)) return;
   if (handoffWaiting(e, deps)) return; // the fixer already answered: its sweep queues the review, and the request comes after it
   const file = path.join(recordDir(deps, e.repo, e.number), 'fix-request.json');
@@ -1032,7 +1034,7 @@ async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha, de
     const external = loop.external.filter((x) => byId.has(x.id)).map((x) => ({ ...byId.get(x.id), take: x.take, note: x.note }));
     const next = F.afterReview(e, [...comments.map((c) => c.id), ...external.map((x) => x.id)]);
     Object.assign(e, { fixWaiting: next.fixWaiting, fixDisputes: next.fixDisputes, fixState: next.fixState, fixRound: next.fixRound });
-    if (!next.request && !e.fixOpen && REST.includes(next.fixState)) await restLoop(e, deps, { head, details }); // nothing left for the fixer
+    if (!next.request && !e.fixOpen && REST.includes(next.fixState)) await restLoop(e, deps, { head, details, anchors }); // nothing left for the fixer
     if (next.request) {
       request = { key: e.key, round: next.fixRound + 1, head: head ?? null,
         comments: comments.map((c) => ({ id: c.id, path: c.path, line: c.line, body: c.body, waiting: e.fixWaiting.includes(c.id) })),
@@ -1081,13 +1083,34 @@ async function activeLoop(e, deps, me) {
   const rec = recordDir(deps, e.repo, e.number);
   const live = await deps.io.pendingReview(e.repo, e.number, me);
   const posted = deps.io.readJson(path.join(rec, 'posted.json'), null);
-  const r = LP.takeBack(loop, L.tagOrigins(live, posted));
-  if (r.deletes.length) {
-    await deps.io.applyPlan({ prNodeId: null, reviewId: live.id, headSha: null, plan: { threads: [], replies: [], edits: [], deletes: r.deletes } });
-    const gone = new Set(r.deletes);
-    if (posted) deps.io.writeJsonAtomic(path.join(rec, 'posted.json'), { ...posted, comments: posted.comments.filter((x) => !gone.has(x.id)) });
-  }
+  return takeOut(e, deps, loop, LP.takeBack(loop, L.tagOrigins(live, posted)), live?.id);
+}
+
+// Takes the plugin's items out of his draft without losing one: the loop is saved holding them first, then they are
+// deleted. On a failed delete, the ones never tried stay in his draft (and in `written`); the one that failed counts as
+// gone, since a duplicate he can delete is better than an item lost.
+async function takeOut(e, deps, loop, r, reviewId) {
+  const rec = recordDir(deps, e.repo, e.number);
   writeLoop(deps, e, r.loop);
+  const forget = (gone) => {
+    const posted = deps.io.readJson(path.join(rec, 'posted.json'), null);
+    if (posted && gone.length) deps.io.writeJsonAtomic(path.join(rec, 'posted.json'), { ...posted, comments: posted.comments.filter((x) => !gone.includes(x.id)) });
+  };
+  if (!r.deletes.length) return r.loop;
+  try {
+    await deps.io.applyPlan({ prNodeId: null, reviewId, headSha: null, plan: { threads: [], replies: [], edits: [], deletes: r.deletes } });
+  } catch (err) {
+    const at = err.step ? r.deletes.indexOf(err.step.replace(/^delete /, '')) : -1;
+    const stay = at >= 0 ? r.deletes.slice(at + 1) : [];
+    const keys = new Set(stay.map((id) => r.keys[id]));
+    const written = { ...r.loop.written };
+    for (const [key, w] of Object.entries(loop.written)) if (keys.has(key)) written[key] = w;
+    const replies = Object.fromEntries(Object.entries(r.loop.replies).filter(([k]) => !keys.has(k) || !loop.written[k]));
+    writeLoop(deps, e, { ...r.loop, comments: r.loop.comments.filter((x) => !keys.has(x.id)), replies, written });
+    forget(r.deletes.filter((id) => !stay.includes(id)));
+    throw err;
+  }
+  forget(r.deletes);
   return r.loop;
 }
 
@@ -1095,10 +1118,11 @@ const REST = ['done', 'waiting-for-you', 'paused']; // with 'error' (the fixer's
 
 // The loop rests: what it holds goes to his draft once, for him to review. Waiting items carry the fixer's question; a
 // resolved external comment its reply (unmarked when the words are Liran's), an issue comment's or review's in the summary.
-async function restLoop(e, deps, { head = null, details = null } = {}) {
+async function restLoop(e, deps, { head = null, details = null, anchors = null } = {}) {
   const { io } = deps;
   const loop = readLoop(deps, e);
   delete e.fixRestDue;
+  delete e.fixRestError;
   if (!loop.active) return;
   const me = await login(deps);
   const cfg = normalizeConfig(deps.config);
@@ -1108,15 +1132,19 @@ async function restLoop(e, deps, { head = null, details = null } = {}) {
   for (const f of fs.readdirSync(rec).filter((x) => /^handoff-.*\.json$/.test(x)).sort()) {
     for (const w of io.readJson(path.join(rec, f), null)?.waiting ?? []) questions[w.id] = w.question;
   }
-  const plan = LP.restPlan(loop, { fixWaiting: e.fixWaiting ?? [], questions, moved: !!loop.head && now !== loop.head });
-  const leaked = L.findSecrets([...plan.threads, ...plan.replies].map((x) => x.body).concat(plan.summary).join('\n'), await secretsFor(cfg, deps));
-  if (leaked) {
-    Object.assign(e, { fixState: 'error', fixError: `secret in the loop's draft (value of ${leaked})` });
-    save(deps);
-    return;
-  }
+  const inDiff = anchors && ((p, side, line) => anchors.get(p)?.[side]?.has(line) ?? false);
+  const full = LP.restPlan(loop, { fixWaiting: e.fixWaiting ?? [], questions, moved: !!loop.head && now !== loop.head, inDiff });
+  // A secret holds back only the item it is in: that one stays in the loop, and the row names it.
+  const secrets = await secretsFor(cfg, deps);
+  let leaked = null;
+  const clean = (x) => {
+    const hit = L.findSecrets(typeof x === 'string' ? x : x.body, secrets);
+    leaked ??= hit;
+    return !hit;
+  };
+  const plan = { threads: full.threads.filter(clean), replies: full.replies.filter(clean), summary: full.summary.filter(clean) };
+  const held = [...full.threads, ...full.replies].filter((x) => !plan.threads.includes(x) && !plan.replies.includes(x)).map((x) => x.key);
   const live = await io.pendingReview(e.repo, e.number, me);
-  const before = L.tagOrigins(live, io.readJson(path.join(rec, 'posted.json'), null));
   const created = {};
   let failed = null;
   if (plan.threads.length || plan.replies.length) {
@@ -1127,30 +1155,29 @@ async function restLoop(e, deps, { head = null, details = null } = {}) {
     }
     for (const x of [...plan.threads, ...plan.replies]) if (x.createdId) created[x.key] = x.createdId;
   }
+  // What landed is recorded at once, from the plan (no second read that could fail): the loop, then posted.json.
+  const after = { ...LP.afterRest(loop, created, plan), held };
+  writeLoop(deps, e, failed ? { ...after, active: true } : after);
+  if (Object.keys(created).length) {
+    const posted = io.readJson(path.join(rec, 'posted.json'), null);
+    const added = [...plan.threads, ...plan.replies].filter((x) => created[x.key]).map((x) => ({ id: x.createdId, threadId: x.threadId ?? null, path: x.path ?? null,
+      line: x.line ?? null, body: x.body, liran: !!loop.replies[x.key]?.fromLiran && !LP.isLocalId(x.key) }));
+    io.writeJsonAtomic(path.join(rec, 'posted.json'), { id: posted?.id ?? live?.id ?? null, body: posted?.body ?? live?.body ?? '', comments: [...(posted?.comments ?? []), ...added], marked: true });
+    e.myPending = true;
+  }
   const summaryFile = path.join(rec, 'summary.md');
   const summary = io.readText(summaryFile, '');
   const add = plan.summary.filter((x) => !summary.includes(x));
   if (add.length) fs.writeFileSync(summaryFile, [summary.trimEnd(), ...add].filter(Boolean).join('\n\n'));
-  // posted.json: the new comments are the plugin's, but a reply in Liran's words.
-  const his = new Set([...before.comments.filter((x) => x.origin !== 'agent').map((x) => x.id),
-    ...plan.replies.filter((x) => loop.replies[x.key]?.fromLiran && created[x.key]).map((x) => created[x.key])]);
-  const edited = new Set(before.comments.filter((x) => x.origin === 'liran-edited').map((x) => x.id));
-  if (Object.keys(created).length) io.writeJsonAtomic(path.join(rec, 'posted.json'), { ...postedFrom(await io.pendingReview(e.repo, e.number, me), his, edited), marked: true });
-  const after = LP.afterRest(loop, created, plan);
-  if (failed) { // what landed is recorded; the rest is written on a later poll
-    writeLoop(deps, e, { ...after, active: true });
-    e.fixRestDue = true;
+  if (leaked) Object.assign(e, { fixState: 'error', fixError: `secret in the loop's draft (value of ${leaked}): ${held.join(', ')} held back` });
+  if (failed) { // the rest is written on a later poll; the row says why
+    Object.assign(e, { fixRestDue: true, fixRestError: failed.message.slice(0, 200) });
     (details ?? []).push(`fix loop: writing the draft failed: ${failed.message}`.slice(0, 300));
     save(deps);
     return;
   }
-  writeLoop(deps, e, after);
-  const n = Object.values(after.written).filter((x) => x.kind === 'reply').length + plan.summary.length;
-  if (n) {
-    const note = `${n} repl${n === 1 ? 'y' : 'ies'} in your draft`;
-    if (details) details.push(note);
-    else e.statusDetail = [e.statusDetail, note].filter(Boolean).join('; ');
-  }
+  const n = fixReplies(e, deps);
+  if (n && details) details.push(`${n} repl${n === 1 ? 'y' : 'ies'} in your draft`);
   save(deps);
 }
 
@@ -1158,12 +1185,15 @@ async function restLoop(e, deps, { head = null, details = null } = {}) {
 const fixReplies = (e, deps) => {
   if (!e.fixerSessionId || !fs.existsSync(loopPath(deps, e))) return 0;
   const loop = readLoop(deps, e);
-  return loop.active ? 0 : Object.values(loop.written).filter((x) => x.kind === 'reply').length + Object.values(loop.replies).filter((x) => x.kind !== 'thread').length;
+  if (loop.active || e.myPending === false) return 0; // during a loop, or once his draft went out
+  const off = new Set([...(e.fixWaiting ?? []), ...loop.external.map((x) => x.id), ...(loop.held ?? [])]);
+  return Object.values(loop.written).filter((x) => x.kind === 'reply').length
+    + Object.entries(loop.replies).filter(([id, x]) => x.kind !== 'thread' && !off.has(id)).length;
 };
 const fixLine = (e, deps) => {
   const why = F.fixWhy(e);
   const n = why ? fixReplies(e, deps) : 0;
-  return why && n ? `${why}; ${n} repl${n === 1 ? 'y' : 'ies'} in your draft` : why;
+  return [why, n && `${n} repl${n === 1 ? 'y' : 'ies'} in your draft`, e.fixRestError && `writing your draft failed (${e.fixRestError}), tried again on the next poll`].filter(Boolean).join('; ');
 };
 
 // Publish replies: GitHub submits a pending review only whole, so the plugin's waiting items step out of the draft,
@@ -1188,16 +1218,10 @@ async function publishReplies(deps, key) {
     const replies = Object.fromEntries(Object.entries(loop.written).filter(([, w]) => w.kind === 'reply'));
     const replyIds = new Set(Object.values(replies).map((w) => w.githubId));
     const live = await io.pendingReview(e.repo, e.number, me);
-    const posted = io.readJson(path.join(rec, 'posted.json'), null);
-    const tagged = L.tagOrigins(live, posted);
+    const tagged = L.tagOrigins(live, io.readJson(path.join(rec, 'posted.json'), null));
     const aside = LP.takeBack({ ...loop, written: Object.fromEntries(Object.entries(loop.written).filter(([, w]) => w.kind === 'comment')) },
       { ...tagged, comments: tagged.comments.filter((x) => !replyIds.has(x.id)) });
-    if (aside.deletes.length) {
-      await io.applyPlan({ prNodeId: e.nodeId, reviewId: live.id, headSha: null, plan: { threads: [], replies: [], edits: [], deletes: aside.deletes } });
-      const gone = new Set(aside.deletes);
-      if (posted) io.writeJsonAtomic(path.join(rec, 'posted.json'), { ...posted, comments: posted.comments.filter((x) => !gone.has(x.id)) });
-    }
-    writeLoop(deps, e, { ...aside.loop, written: replies }); // the items are safe in the loop before anything is submitted
+    await takeOut(e, deps, loop, { ...aside, loop: { ...aside.loop, written: replies } }, live.id); // the items are safe in the loop before anything is submitted
     const p = await toPublish(e, deps, me);
     const out = p ? await publish(e, deps, p, await secretsFor(cfg, deps)) : { error: 'nothing to publish' };
     if (out.error) {
@@ -1205,7 +1229,9 @@ async function publishReplies(deps, key) {
       r = out;
     } else {
       const now = readLoop(deps, e);
-      writeLoop(deps, e, { ...now, written: {} }); // the replies went out (publish dropped the summary's)
+      const off = new Set([...(e.fixWaiting ?? []), ...now.external.map((x) => x.id), ...(now.held ?? [])]);
+      writeLoop(deps, e, { ...now, written: Object.fromEntries(Object.entries(now.written).filter(([, w]) => w.kind !== 'reply')),
+        replies: Object.fromEntries(Object.entries(now.replies).filter(([id, x]) => x.kind === 'thread' || off.has(id))) }); // what went out
       await restLoop(e, deps, { head: e.lastReviewedSha });
       r = e.fixRestDue ? { error: 'published, but the waiting items could not be written back to your draft: tried again on the next poll' } : { result: 'published', fields: out.fields };
     }
@@ -1331,7 +1357,7 @@ async function fixerSessions(deps, key) {
 }
 
 const FIX_FIELDS = ['fixerSessionId', 'fixerFolder', 'fixerName', 'fixRound', 'fixState', 'fixWaiting', 'fixDisputes', 'fixOpen', 'fixUndelivered',
-  'fixError', 'fixRequestHead', 'fixHead', 'fixHandoffs', 'fixRestDue'];
+  'fixError', 'fixRequestHead', 'fixHead', 'fixHandoffs', 'fixRestDue', 'fixRestError'];
 
 // Assign (a session id) or unassign (null) the fixer of one of Liran's PRs.
 async function assignFixer(deps, key, sessionId) {
@@ -1340,7 +1366,15 @@ async function assignFixer(deps, key, sessionId) {
   if (e.author !== (await login(deps))) return { error: 'a fixer is only for your own PRs' };
   const s = sessionId === null ? null : (await fixerSessions(deps, key)).find((x) => x.sessionId === sessionId);
   if (sessionId !== null && !s) return { error: `${sessionId} is not one of your sessions` }; // the current fixer stays
-  if (e.fixerSessionId && readLoop(deps, e).active) await restLoop(e, deps); // what the loop holds goes to his draft first
+  if (e.fixerSessionId && readLoop(deps, e).active) { // what the loop holds goes to his draft first
+    await restLoop(e, deps);
+    if (e.fixRestDue) return { error: `the loop's comments could not be written to your draft (${e.fixRestError}); the fixer stays, and it is tried again on the next poll` };
+  }
+  if (e.fixerSessionId && readLoop(deps, e).held?.length) { // held back for a secret: never written, so they go with the loop
+    const l = readLoop(deps, e);
+    const held = new Set(l.held);
+    writeLoop(deps, e, { ...l, comments: l.comments.filter((x) => !held.has(x.id)), replies: Object.fromEntries(Object.entries(l.replies).filter(([k]) => !held.has(k))), held: [] });
+  }
   for (const f of FIX_FIELDS) delete e[f];
   if (s) {
     Object.assign(e, { fixerSessionId: s.sessionId, fixerFolder: s.folder, fixerName: s.name, fixRound: 0, fixWaiting: [], fixDisputes: {} });

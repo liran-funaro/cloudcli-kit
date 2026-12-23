@@ -9,6 +9,7 @@ import { withMark } from './logic.mjs';
 export const emptyLoop = () => ({ active: false, head: null, next: 1, comments: [], external: [], replies: {}, written: {} });
 
 const isLocal = (id) => /^L\d+$/.test(id);
+export const isLocalId = isLocal;
 const anchor = (x) => ({ path: x.path, line: x.line ?? null, side: x.side ?? 'RIGHT', startLine: x.startLine ?? null, startSide: x.startSide ?? null,
   subjectType: x.subjectType ?? (x.line == null ? 'FILE' : 'LINE') });
 
@@ -40,7 +41,8 @@ const quoted = (s) => String(s ?? '').split('\n').map((l) => `> ${l}`).join('\n'
 
 // What a rest writes to his draft. `moved`: the head changed since the items' lines were checked, so a line item goes
 // on its file. An external comment that waits for Liran, or that the reviewer still holds open, gets no reply.
-export function restPlan(loop, { fixWaiting = [], questions = {}, moved = false }) {
+// `inDiff(path, side, line)`, when given (a rest at the end of a run), checks each line against the reviewed diff.
+export function restPlan(loop, { fixWaiting = [], questions = {}, moved = false, inDiff = null }) {
   const waiting = new Set(fixWaiting);
   const open = new Set(loop.external.map((x) => x.id));
   const threads = [];
@@ -50,7 +52,7 @@ export function restPlan(loop, { fixWaiting = [], questions = {}, moved = false 
     const body = waiting.has(c.id) && questions[c.id] ? `${c.body}\n\n**The fixer asks:** ${questions[c.id]}` : c.body;
     if (c.replyTo) replies.push({ key: c.id, threadId: c.replyTo, body: withMark(body, 'agent') });
     else if (c.subjectType === 'FILE' || c.line == null) threads.push({ key: c.id, path: c.path, subjectType: 'FILE', body: withMark(body, 'agent') });
-    else if (moved) threads.push({ key: c.id, path: c.path, subjectType: 'FILE', body: withMark(`(line ${c.line}) ${body}`, 'agent') });
+    else if (moved || (inDiff && !inDiff(c.path, c.side ?? 'RIGHT', c.line))) threads.push({ key: c.id, path: c.path, subjectType: 'FILE', body: withMark(`(line ${c.line}) ${body}`, 'agent') });
     else threads.push({ key: c.id, path: c.path, line: c.line, side: c.side, startLine: c.startLine, startSide: c.startSide, body: withMark(body, 'agent') });
   }
   for (const [id, r] of Object.entries(loop.replies)) {
@@ -90,6 +92,7 @@ export function takeBack(loop, tagged) {
   const comments = [...loop.comments];
   const replies = { ...loop.replies };
   const deletes = [];
+  const keys = {}; // GitHub id -> the key it came back as
   for (const c of tagged.comments) {
     const hit = byGithub.get(c.id);
     if (hit?.w.kind === 'reply') {
@@ -98,14 +101,14 @@ export function takeBack(loop, tagged) {
       const { body, fromLiran, author, quote } = hit.w;
       replies[hit.key] = { body, fromLiran, kind: 'thread', author, quote };
       deletes.push(c.id);
+      keys[c.id] = hit.key;
     } else if (c.origin === 'agent') {
       const at = { path: c.path, line: c.line ?? c.originalLine ?? null, side: c.side, startLine: c.startLine, startSide: c.startSide, subjectType: c.subjectType };
-      if (hit) {
-        const { githubId, kind, ...item } = hit.w;
-        comments.push({ ...item, ...(item.replyTo ? {} : anchor(at)) });
-      } else comments.push({ id: `L${next++}`, ...anchor(at), body: c.body });
+      const item = hit ? (({ githubId, kind, ...x }) => x)(hit.w) : { id: `L${next++}`, body: c.body };
+      comments.push({ ...item, ...(item.replyTo ? {} : anchor(at)) });
       deletes.push(c.id);
+      keys[c.id] = item.id;
     }
   }
-  return { loop: { ...loop, next, comments, replies, written: {}, active: true }, deletes };
+  return { loop: { ...loop, next, comments, replies, written: {}, active: true }, deletes, keys };
 }

@@ -2739,7 +2739,7 @@ for (const [name, fn] of tests) {
               await w.round();
               await w.next({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'use cloudcli-key-123456' }] });
               assert.deepEqual(w.writes(), []);
-              assert.deepEqual([w.pr1().fixState, w.pr1().fixError], ['error', 'secret in the loop\'s draft (value of apiKey)']);
+              assert.deepEqual([w.pr1().fixState, w.pr1().fixError], ['error', 'secret in the loop\'s draft (value of apiKey): PRRT_e held back']);
             }],
             ['rest: unassign writes the draft before it clears the loop', async () => {
               const w = rest([first]);
@@ -2783,6 +2783,102 @@ for (const [name, fn] of tests) {
               await S.pollOnce(w.deps);
               assert.equal(w.pr1().fixRestDue, undefined);
               assert.match(w.draft.comments.find((x) => /off by one/.test(x.body))?.body ?? '', /The fixer asks/);
+            }],
+            // From the final review: failures between steps, counts, and lines.
+            ['final: a failed take-aside delete in Publish replies keeps the waiting items', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }] })]);
+              await w.round();
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }], fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] });
+              const apply = w.io.applyPlan;
+              let fail = true; // the delete lands, then the call fails
+              w.io.applyPlan = async (a) => { const r = await apply(a); if (a.plan.deletes.length && fail) { fail = false; throw new Error('HTTP 502'); } return r; };
+              assert.ok((await S.handle(w.deps, 'POST', '/publish-replies', { key: K })).error);
+              assert.ok(w.draft.comments.some((x) => /off by one/.test(x.body)) || w.loop().comments.some((x) => x.id === 'L1'), 'in his draft or in the loop');
+              await S.pollOnce(w.deps);
+              assert.ok(w.draft.comments.some((x) => /off by one\n\n\*\*The fixer asks:\*\* why\?$/.test(x.body)), 'written back to his draft');
+            }],
+            ['final: a failed take-back delete at a new loop keeps the items', async () => {
+              const keep = rv({ comments: [{ id: 'L1' }] });
+              const w = rest([first, keep, keep]);
+              await w.round();
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }] });
+              const apply = w.io.applyPlan;
+              let fail = true;
+              w.io.applyPlan = async (a) => { const r = await apply(a); if (a.plan.deletes.length && fail) { fail = false; throw new Error('HTTP 502'); } return r; };
+              await w.next({ fixed: [{ id: 'L1', note: 'Liran answered: done' }] });
+              assert.ok(w.draft.comments.some((x) => x.id === 'g1') || w.loop().comments.some((x) => x.id === 'L1'), 'L1 is in his draft or in the loop');
+              await S.runOne(K, w.deps);
+              await S.fixSettled();
+              assert.ok(w.loop().comments.some((x) => x.id === 'L1') || Object.keys(w.loop().written).includes('L1'), 'L1 survives the retry');
+            }],
+            ['final: an unassign whose rest fails keeps the loop', async () => {
+              const w = rest([first]);
+              await w.round();
+              const apply = w.io.applyPlan;
+              w.io.applyPlan = async (a) => { if (a.plan.threads.length) throw new Error('HTTP 502'); return apply(a); };
+              const r = await w.assign(null);
+              assert.match(r.error ?? '', /could not be written/);
+              assert.equal(w.pr1().fixerSessionId, 's-fix');
+              assert.equal(w.loop().comments[0]?.id, 'L1');
+            }],
+            ['final: Publish during an active loop keeps the fixer\'s issue replies', async () => {
+              const one = rv({ comments: [{ path: 'a.go', line: 3, body: 'off by one' }], external: [{ id: 'IC_1', take: 'change', note: 'needs docs' }] });
+              const w = rest([one, rv({ comments: [{ id: 'L1' }] })]); // round 2: IC_1 settled, L1 still open
+              w.external = [{ id: 'IC_1', kind: 'issue', author: 'ext', quote: 'and the docs?', at: T }];
+              await w.round();
+              await w.next({ fixed: [{ id: 'L1', note: 'fixed' }, { id: 'IC_1', note: 'added', reply: 'Added docs' }] });
+              assert.equal(w.loop().active, true);
+              assert.deepEqual(w.loop().external, []);
+              await S.handle(w.deps, 'POST', '/publish', { key: K });
+              assert.equal(w.loop().replies.IC_1?.body, 'Added docs');
+            }],
+            ['final: the reply count leaves out a waiting issue comment\'s reply', async () => {
+              const both = rv({ external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }, { id: 'IC_1', take: 'change', note: 'needs docs' }] });
+              const keep = rv({ external: [{ id: 'IC_1', take: 'change', note: 'needs docs' }] });
+              const w = rest([both, keep, keep]);
+              w.external = [EXT, { id: 'IC_1', kind: 'issue', author: 'ext', quote: 'and the docs?', at: T }];
+              await w.round();
+              await w.next({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }, { id: 'IC_1', note: 'added', reply: 'Added docs' }] });
+              await w.next({ waiting: [{ id: 'IC_1', question: 'which docs?' }] });
+              assert.equal(w.pr1().fixState, 'waiting-for-you');
+              assert.equal(S.statusJson(w.deps).prs[0].fixReplies, 1, 'the thread reply only');
+            }],
+            ['final: the reply count is 0 once his draft is published', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }] })]);
+              await w.round();
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }], fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] });
+              assert.equal(S.statusJson(w.deps).prs[0].fixReplies, 1);
+              w.io.publishReview = async (a) => { w.draft = { id: 'R2', body: '', comments: [] }; return a.reviewId; };
+              await S.handle(w.deps, 'POST', '/publish', { key: K });
+              assert.equal(S.statusJson(w.deps).prs[0].fixReplies, 0, 'the whole draft went out');
+              assert.equal(w.loop().written.PRRT_e, undefined);
+            }],
+            ['final: a kept item whose line left the diff goes on its file at an in-run rest', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }] })]);
+              await w.round();
+              w.io.diff = async () => 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,2 @@\n a\n+b\n';
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }] });
+              const t = w.writes()[0]?.threads[0];
+              assert.deepEqual([t?.subjectType, /\(line 3\) off by one/.test(t?.body ?? '')], ['FILE', true]);
+            }],
+            ['final: a rest records what it wrote without reading the draft again', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }] })]);
+              await w.round();
+              const apply = w.io.applyPlan;
+              const read = w.io.pendingReview;
+              w.io.applyPlan = async (a) => { const r = await apply(a); if (a.plan.threads.length) w.io.pendingReview = async () => { throw new Error('HTTP 502'); }; return r; };
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }] });
+              w.io.pendingReview = read;
+              assert.deepEqual([w.loop().comments, Object.keys(w.loop().written)], [[], ['L1']]);
+              assert.deepEqual(w.posted().comments.map((x) => [x.id, x.liran]), [['g1', false]]);
+            }],
+            ['final: a secret holds back only its own item', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }] })]);
+              await w.round();
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }], fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'use cloudcli-key-123456' }] });
+              assert.deepEqual(w.writes().map((x) => [x.threads.length, x.replies.length]), [[1, 0]], 'the waiting item is written; the reply is not');
+              assert.match(w.pr1().fixError ?? '', /secret in the loop's draft \(value of apiKey\)/);
+              assert.ok(w.loop().replies.PRRT_e, 'the reply is held in the loop');
             }],
             ['rest: not-pushed writes nothing', async () => {
               const w = rest([first]);
