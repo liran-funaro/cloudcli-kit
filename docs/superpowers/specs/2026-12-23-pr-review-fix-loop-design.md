@@ -1,5 +1,8 @@
 # PR Reviews: the fix loop for Liran's own PRs
 
+> Changed by `2026-12-23-pr-review-loop-external-comments-design.md`: the loop now runs off his
+> GitHub draft, which it writes only when it rests, and it answers external reviewers.
+
 ## Why
 
 On his own PRs the review flow today repeats one pattern. The review leaves

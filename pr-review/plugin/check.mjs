@@ -994,6 +994,8 @@ if (domAt >= 0) {
       mini(50, 'reviewed', { author: 'liran-funaro', mine: true }),
       mini(52, 'reviewed', { author: 'liran-funaro', mine: true, fixer: { sessionId: 's-52', name: 'PR 52 work' }, fixState: 'fixing', statusDetail: 'fixing (round 2)' }),
       mini(51, 'reviewed', { author: 'liran-funaro', mine: true, fixer: { sessionId: 's-fix', name: 'PR 51 work' }, fixState: 'paused', statusDetail: 'fix loop paused after 5 rounds' }),
+      mini(53, 'reviewed', { author: 'liran-funaro', mine: true, fixer: { sessionId: 's-53', name: 'PR 53 work' }, fixState: 'waiting-for-you', fixReplies: 2,
+        statusDetail: 'waiting for you: 1 comment needs your call; 2 replies in your draft' }),
     ],
   };
   const calls = [];
@@ -1018,11 +1020,11 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Chaguar/committer · 18 open · 4 pending · 2 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
+  assert.deepEqual(heads, ['Chaguar/committer · 19 open · 4 pending · 2 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
     'merged and closed PRs go last, in one section for all repos; each header counts its rows');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
-  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#39', '#36', '#24', '#32', '#30', '#31', '#52', '#51', '#50', '#21', '#7', '#37', '#35', '#38', '#34'],
+  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#39', '#36', '#24', '#32', '#30', '#31', '#53', '#52', '#51', '#50', '#21', '#7', '#37', '#35', '#38', '#34'],
     'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts and PRs built on others, each by priority, none last, then the newest first');
   const dep = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`).querySelector('a.pill');
   assert.deepEqual([dep(37).textContent, dep(37).getAttribute('href'), dep(37).className], ['depends on #32', 'https://github.com/Chaguar/committer/pull/32', 'pill tag draft'],
@@ -1295,6 +1297,12 @@ if (domAt >= 0) {
   assert.match(liveRow(51).querySelector(".info").textContent, /fixer: PR 51 work/);
   for (const l of ['Change fixer…', 'Unassign fixer', 'Continue fix loop']) assert.ok(fixAct(51, l), l);
   assert.deepEqual([fixAct(50, 'Continue fix loop'), fixAct(52, 'Continue fix loop'), !!fixAct(52, 'Unassign fixer')], [undefined, undefined, true], 'Continue only when paused');
+  const publishReplies = (n) => liveRow(n).querySelector('[aria-label="Publish replies to external reviewers"]');
+  assert.deepEqual([50, 51, 52].map((n) => publishReplies(n)), [null, null, null], 'only a resting loop with replies');
+  assert.match(publishReplies(53).textContent, /Publish replies \(2\)/);
+  publishReplies(53).click();
+  await tick();
+  assert.deepEqual(posts.splice(0), [['publish-replies', { key: 'Chaguar/committer#53' }]]);
   fixAct(51, 'Continue fix loop').click();
   await tick();
   assert.deepEqual(posts.splice(0), [['fix-continue', { key: 'Chaguar/committer#51' }]]);
@@ -2739,6 +2747,42 @@ for (const [name, fn] of tests) {
               await w.assign(null);
               assert.match(w.writes()[0]?.threads[0]?.body ?? '', /off by one/);
               assert.deepEqual(Object.keys(w.pr1()).filter((k) => k.startsWith('fix')), []);
+            }],
+            ['publish replies: the waiting items step aside, the replies go out, the items come back', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }], audit: [] })]);
+              await w.round();
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }], fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] });
+              w.draft.comments.push({ id: 'g5', threadId: 'T-g5', path: 'a.go', line: 2, side: 'RIGHT', startLine: null, startSide: null, originalLine: 2, subjectType: 'LINE', body: 'his own' });
+              assert.equal(S.statusJson(w.deps).prs[0].fixReplies, 1);
+              assert.match(S.statusJson(w.deps).prs[0].statusDetail, /waiting for you: 1 comment needs your call; 1 reply in your draft/);
+              const order = [];
+              const apply = w.io.applyPlan;
+              w.io.applyPlan = async (a) => { order.push(a.plan.deletes.length ? ['delete', a.plan.deletes] : ['write', a.plan.threads.map((t) => t.body)]); return apply(a); };
+              w.io.publishReview = async (a) => { order.push(['publish', a.reviewId]); w.draft = { id: 'R2', body: '', comments: [] }; return a.reviewId; };
+              const r = await S.handle(w.deps, 'POST', '/publish-replies', { key: K });
+              assert.equal(r.error, undefined, r.error);
+              assert.deepEqual(order.map((x) => x[0]), ['delete', 'publish', 'write']);
+              assert.deepEqual(order[0][1], ['g1'], 'only the plugin\'s waiting item steps aside: his own and the reply stay');
+              assert.match(order[2][1][0], /off by one\n\n\*\*The fixer asks:\*\* why\?$/);
+              const l = w.loop();
+              assert.deepEqual([Object.keys(l.written), l.written.L1.githubId === 'g1', l.active], [['L1'], false, false]);
+              assert.equal(S.statusJson(w.deps).prs[0].fixReplies, 0);
+            }],
+            ['publish replies: a failed write-back is retried on the next poll', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }], audit: [] })]);
+              await w.round();
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }], fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] });
+              w.io.publishReview = async (a) => { w.draft = { id: 'R2', body: '', comments: [] }; return a.reviewId; };
+              const apply = w.io.applyPlan;
+              let fail = true;
+              w.io.applyPlan = async (a) => { if (a.plan.threads.length && fail) { fail = false; throw new Error('HTTP 502'); } return apply(a); };
+              const r = await S.handle(w.deps, 'POST', '/publish-replies', { key: K });
+              assert.match(r.error ?? '', /tried again on the next poll/);
+              assert.equal(w.pr1().fixRestDue, true);
+              assert.equal(w.loop().comments[0]?.id, 'L1', 'the item is kept, not lost');
+              await S.pollOnce(w.deps);
+              assert.equal(w.pr1().fixRestDue, undefined);
+              assert.match(w.draft.comments.find((x) => /off by one/.test(x.body))?.body ?? '', /The fixer asks/);
             }],
             ['rest: not-pushed writes nothing', async () => {
               const w = rest([first]);

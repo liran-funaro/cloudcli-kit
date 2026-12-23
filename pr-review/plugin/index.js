@@ -459,6 +459,11 @@ function build(root, host) {
         });
         acts.append(un);
       }
+      if (p.fixReplies > 0) {
+        const pub = action('button', `Publish replies (${p.fixReplies})`, 'Publish replies to external reviewers', { type: 'button' });
+        pub.addEventListener('click', () => act(pub, 'Publishing…', 'publish the replies', () => host.rpc('POST', 'publish-replies', { key: p.key })));
+        acts.append(pub);
+      }
       if (p.fixState === 'paused') {
         const go = action('button', 'Continue fix loop', 'Continue fix loop', { type: 'button' });
         go.addEventListener('click', () => act(go, 'Continuing…', 'continue the fix loop', () => host.rpc('POST', 'fix-continue', { key: p.key })));

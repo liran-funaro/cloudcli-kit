@@ -1165,13 +1165,36 @@ and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom
 On your own PR, the row's ⋯ menu has **Assign fixer…**. It lists your sessions, with sessions in the
 PR's clone first; pick the one that works on the PR, usually the one that opened it. From then on,
 each review of that PR is followed by a request into the fixer's session, sent in `auto` mode and
-never waited on, listing the open pending comments. The fixer:
+never waited on. The reviewer and the fixer talk through the plugin, not through your draft: while
+a fixer is assigned, the reviewer's comments live in the plugin's `loop-draft.json`, and only its
+edits to your own pending comments reach GitHub. Assigning a fixer moves the reviewer's comments
+already in your draft into the loop. The request lists the reviewer's comments and your own pending
+comments. The fixer:
 
 1. makes the simple fixes, then commits and pushes;
 2. hands off with `node ~/.claude-code-ui/plugins/pr-review/handoff.mjs <owner/repo#N> <file>`. The
    file sorts each comment as `fixed`, `disputed` (with the reason) or `waiting` (with the question
    for you);
 3. then asks you its questions in plain text and ends its turn.
+
+**External reviewers.** A comment on your PR from anyone else (a review thread, an issue comment or
+a review) starts the review at once, past the hourly limit. The reviewer gives its take on each one
+that still needs a response: a change is needed, or none is, with its case. The fixer gets the
+external reviewer's own words with that take beside them, and decides: it fixes the point or
+answers it without a change, writing the reply for the external reviewer in its hand-off, or leaves
+it waiting for you. The reviewer then judges the fix and the reply, and may send it back. A pending
+reply of your own on an external thread is your answer, and the loop leaves that comment to you.
+
+**When the loop rests** (`fix loop done`, `waiting for you`, paused, or a fixer error), the plugin
+writes your draft once, for you to review: the reviewer's comments still standing, with the fixer's
+question under each one waiting for you, and the fixer's replies, as pending replies on the
+external threads. A reply is marked AI-generated unless the fixer says you gave it the words. An
+external comment that waits for you gets no reply. A reply to an issue comment or a review goes in
+the summary, for the review body. Nothing reaches an external reviewer until you publish. The row
+says how many replies are in your draft, and **Publish replies** in its menu sends them: it takes
+the waiting comments out of the draft, submits the draft (your own comments in it go out too), and
+writes the waiting comments back. The next loop takes the plugin's comments back out of your
+draft; what you edited there stays yours.
 
 The command checks the file at once, adds the commit checked out where it runs, and drops the
 hand-off into `~/.local/share/cloudcli-pr-review/inbox/`. The plugin watches that folder. A
@@ -1200,7 +1223,7 @@ has answered, so its hand-off queues the next review, and the request follows th
   with its error.
 - **What never runs the command.** Review sessions are denied running `handoff.mjs`.
 
-**Unassign fixer** stops the loop and leaves the draft as it is.
+**Unassign fixer** stops the loop, writing what it holds to your draft first.
 
 ### Publishing
 

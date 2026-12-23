@@ -924,9 +924,13 @@ priority, priorityWhy, rankFailedAt}`, plus, on Liran's own PRs with a fixer
 waiting-for-you · done · paused · not-pushed · error), fixWaiting,
 fixDisputes, fixOpen (a request is out), fixUndelivered (sent again on the
 next poll), fixError, fixRequestHead, fixHead, fixHandoffs (record files not
-reviewed yet)}`. Routes: `GET /sessions?key=`, `POST /fixer {key, sessionId |
-null}`, `POST /fix-continue {key}`. The record dir keeps `fix-request.json`
-and each `handoff-<at>.json`; `handoff.mjs` drops hand-offs into `inbox/`
+reviewed yet), fixRestDue (a rest to write on the next poll)}` and `nodeId`
+(`docs/superpowers/specs/2026-12-23-pr-review-loop-external-comments-design.md`).
+Routes: `GET /sessions?key=`, `POST /fixer {key, sessionId | null}`,
+`POST /fix-continue {key}`, `POST /publish-replies {key}`; `/status` rows carry
+`fixReplies`. The record dir keeps `fix-request.json`, `loop-draft.json` (the
+loop's comments, the reviewer's takes on external comments, the fixer's
+replies, and what a rest wrote) and each `handoff-<at>.json`; `handoff.mjs` drops hand-offs into `inbox/`
 beside `state.json`, which the server watches and sweeps on every poll and
 after every run. Plus
 `importedAt` per repo. `priority` and `priorityWhy` come from the last block

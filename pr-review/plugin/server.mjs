@@ -924,6 +924,10 @@ async function publish(e, deps, p, secrets) {
   }
   fs.rmSync(path.join(dir, 'posted.json'), { force: true });
   fs.writeFileSync(path.join(dir, 'summary.md'), '');
+  if (fs.existsSync(loopPath(deps, e))) { // the summary carried the loop's replies to issue comments and reviews
+    const loop = readLoop(deps, e);
+    writeLoop(deps, e, { ...loop, replies: Object.fromEntries(Object.entries(loop.replies).filter(([, x]) => x.kind === 'thread')) });
+  }
   const l = await labelOnce(e, deps);
   return { fields: { published: true, publishedAt: deps.now(), publishedReviewId: p.reviewId, ...l.fields }, note: ['published', ...l.notes].join(', ') };
 }
@@ -1148,6 +1152,72 @@ async function restLoop(e, deps, { head = null, details = null } = {}) {
     else e.statusDetail = [e.statusDetail, note].filter(Boolean).join('; ');
   }
   save(deps);
+}
+
+// The replies a resting loop put in his draft (on threads, and in the summary): what Publish replies sends.
+const fixReplies = (e, deps) => {
+  if (!e.fixerSessionId || !fs.existsSync(loopPath(deps, e))) return 0;
+  const loop = readLoop(deps, e);
+  return loop.active ? 0 : Object.values(loop.written).filter((x) => x.kind === 'reply').length + Object.values(loop.replies).filter((x) => x.kind !== 'thread').length;
+};
+const fixLine = (e, deps) => {
+  const why = F.fixWhy(e);
+  const n = why ? fixReplies(e, deps) : 0;
+  return why && n ? `${why}; ${n} repl${n === 1 ? 'y' : 'ies'} in your draft` : why;
+};
+
+// Publish replies: GitHub submits a pending review only whole, so the plugin's waiting items step out of the draft,
+// the draft goes out (the replies, and any comments of Liran's own in it), and the items are written back.
+async function publishReplies(deps, key) {
+  const e = stateOf(deps).prs[key];
+  if (!e) return { error: `${key} is not a watched PR` };
+  if (!e.fixerSessionId || !fixReplies(e, deps)) return { error: `${key} has no replies waiting in your draft` };
+  if (e.manual) return { error: `${key} is queued` };
+  if (sched.running === key || BUSY.includes(e.status)) return { error: `${key} is running` };
+  if (!deps.config) return { error: 'the config is not loaded yet' };
+  const { io } = deps;
+  const cfg = normalizeConfig(deps.config);
+  const before = { status: e.status, statusDetail: e.statusDetail };
+  Object.assign(e, { status: 'running', statusDetail: 'publishing replies', runStartedAt: deps.now() });
+  save(deps);
+  let r;
+  try {
+    const me = await login(deps);
+    const rec = recordDir(deps, e.repo, e.number);
+    const loop = readLoop(deps, e);
+    const replies = Object.fromEntries(Object.entries(loop.written).filter(([, w]) => w.kind === 'reply'));
+    const replyIds = new Set(Object.values(replies).map((w) => w.githubId));
+    const live = await io.pendingReview(e.repo, e.number, me);
+    const posted = io.readJson(path.join(rec, 'posted.json'), null);
+    const tagged = L.tagOrigins(live, posted);
+    const aside = LP.takeBack({ ...loop, written: Object.fromEntries(Object.entries(loop.written).filter(([, w]) => w.kind === 'comment')) },
+      { ...tagged, comments: tagged.comments.filter((x) => !replyIds.has(x.id)) });
+    if (aside.deletes.length) {
+      await io.applyPlan({ prNodeId: e.nodeId, reviewId: live.id, headSha: null, plan: { threads: [], replies: [], edits: [], deletes: aside.deletes } });
+      const gone = new Set(aside.deletes);
+      if (posted) io.writeJsonAtomic(path.join(rec, 'posted.json'), { ...posted, comments: posted.comments.filter((x) => !gone.has(x.id)) });
+    }
+    writeLoop(deps, e, { ...aside.loop, written: replies }); // the items are safe in the loop before anything is submitted
+    const p = await toPublish(e, deps, me);
+    const out = p ? await publish(e, deps, p, await secretsFor(cfg, deps)) : { error: 'nothing to publish' };
+    if (out.error) {
+      e.fixRestDue = true; // the items go back on the next poll
+      r = out;
+    } else {
+      const now = readLoop(deps, e);
+      writeLoop(deps, e, { ...now, written: {} }); // the replies went out (publish dropped the summary's)
+      await restLoop(e, deps, { head: e.lastReviewedSha });
+      r = e.fixRestDue ? { error: 'published, but the waiting items could not be written back to your draft: tried again on the next poll' } : { result: 'published', fields: out.fields };
+    }
+  } catch (err) {
+    e.fixRestDue = true;
+    r = { error: `publish replies failed: ${err.message}`.slice(0, 500) };
+  }
+  Object.assign(e, before, r.fields ?? {}, r.error ? { statusDetail: r.error } : {});
+  e.updatedAt = deps.now();
+  save(deps);
+  startNext(deps);
+  return r.error ? { error: r.error } : { result: 'published' };
 }
 
 // Rests the fixer's callback or a failed write left due, for PRs not running now.
@@ -1474,8 +1544,8 @@ export function statusJson(deps) {
       publishedAt: e.publishedAt ?? null,
       // A rank turn shows as running; the stored status stays as it was.
       ...(sched.ranking && sched.running === e.key ? { status: 'running', statusDetail: 'ranking' }
-        : { status: e.manual ? 'queued' : shownStatus(e, deps, now), statusDetail: (e.status === 'reviewed' && F.fixWhy(e)) || e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
-      fixer: e.fixerSessionId ? { sessionId: e.fixerSessionId, name: e.fixerName ?? e.fixerSessionId } : null,
+        : { status: e.manual ? 'queued' : shownStatus(e, deps, now), statusDetail: (e.status === 'reviewed' && fixLine(e, deps)) || e.statusDetail || waitingFor(e) || pendingWhy(e, deps) }),
+      fixer: e.fixerSessionId ? { sessionId: e.fixerSessionId, name: e.fixerName ?? e.fixerSessionId } : null, fixReplies: fixReplies(e, deps),
       fixState: e.fixState ?? null, fixRound: e.fixRound ?? 0, fixWaiting: e.fixWaiting?.length ?? 0,
       nextRunAt: e.needsRun && !e.manual ? L.nextEligibleAt(e, per) : null,
       lastRunAt: e.lastRunAt ?? null, liranChanges: e.lastRunLiranChanges ?? 0, sessionId: e.sessionId ?? null,
@@ -1589,7 +1659,7 @@ export async function handle(deps, method, target, body) {
     return { text: e ? deps.io.readText(path.join(recordDir(deps, e.repo, e.number), 'your-comments.log.md'), '') : '' };
   }
   if (method === 'GET' && url.pathname === '/sessions') return { sessions: await fixerSessions(deps, url.searchParams.get('key')) };
-  if (method === 'POST' && ['/poll', '/run', '/apply', '/publish', '/fixer', '/fix-continue'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
+  if (method === 'POST' && ['/poll', '/run', '/apply', '/publish', '/publish-replies', '/fixer', '/fix-continue'].includes(url.pathname) && !takeLock(lockOf(deps))) return { error: ONCE_RUNNING };
   if (method === 'POST' && url.pathname === '/fixer') return assignFixer(deps, String(body?.key ?? ''), typeof body?.sessionId === 'string' ? body.sessionId : null);
   if (method === 'POST' && url.pathname === '/fix-continue') return continueFix(deps, String(body?.key ?? ''));
   if (method === 'POST' && url.pathname === '/poll') {
@@ -1599,6 +1669,7 @@ export async function handle(deps, method, target, body) {
   if (method === 'POST' && url.pathname === '/run') return reviewNow(deps, String(body?.key ?? ''), body?.allowClaude === true);
   if (method === 'POST' && url.pathname === '/apply') return applyFromSession(deps, String(body?.key ?? ''));
   if (method === 'POST' && url.pathname === '/publish') return publishNow(deps, String(body?.key ?? ''));
+  if (method === 'POST' && url.pathname === '/publish-replies') return publishReplies(deps, String(body?.key ?? ''));
   if (method === 'GET' && url.pathname === '/settings') return settingsJson(deps);
   if (method === 'POST' && url.pathname === '/settings') return saveSettings(deps, body?.settings);
   return null;
