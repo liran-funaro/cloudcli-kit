@@ -789,6 +789,9 @@ if (domAt >= 0) {
       mini(37, 'pending-review', { priority: 'P0', priorityWhy: 'urgent', dependsOn: [{ number: 32, commits: ['a'], open: true }] }),
       mini(38, 'published-review', { dependsOn: [{ number: 5, commits: ['c'], open: false }] }),
       mini(39, 'skipped', { author: 'syn', association: 'FIRST_TIME_CONTRIBUTOR', authorBlocked: true, mode: 'default', statusDetail: 'not a contributor' }),
+      mini(50, 'reviewed', { author: 'liran-funaro', mine: true }),
+      mini(52, 'reviewed', { author: 'liran-funaro', mine: true, fixer: { sessionId: 's-52', name: 'PR 52 work' }, fixState: 'fixing', statusDetail: 'fixing (round 2)' }),
+      mini(51, 'reviewed', { author: 'liran-funaro', mine: true, fixer: { sessionId: 's-fix', name: 'PR 51 work' }, fixState: 'paused', statusDetail: 'fix loop paused after 5 rounds' }),
     ],
   };
   const calls = [];
@@ -797,6 +800,7 @@ if (domAt >= 0) {
   const host = { rpc: async (m, p, b) => {
     if (m === 'POST') { posts.push([p, b]); return post(p); }
     calls.push(p);
+    if (p.startsWith('sessions?')) return { sessions: [{ sessionId: 's-fix', name: 'PR 50 work', folder: '/w/committer', updatedAt: '2026-12-06 01:00:00' }] };
     return p === 'status' ? status : p === 'settings' ? settingsData : { text: 'log line <b>1</b>' };
   } };
   const settingsData = { file: '/h/.config/cloudcli/pr-review.json', apiKeySet: true, repos: { 'Chaguar/committer': '/w/committer', 'Chaguar/common': '/w/common' },
@@ -812,11 +816,11 @@ if (domAt >= 0) {
   assert.match(shadow.querySelector('.banner').textContent, /HTTP 502/, 'poll error in the banner');
   assert.equal(shadow.querySelectorAll('section').length, 3, 'one section per repo, and one for merged and closed');
   const heads = [...shadow.querySelectorAll('h3')].map((h) => h.textContent);
-  assert.deepEqual(heads, ['Chaguar/committer · 15 open · 4 pending · 2 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
+  assert.deepEqual(heads, ['Chaguar/committer · 18 open · 4 pending · 2 published · 3 approved', 'Chaguar/empty · 0 open', 'Merged and closed · 3'],
     'merged and closed PRs go last, in one section for all repos; each header counts its rows');
   const tables = [...shadow.querySelectorAll('section')];
   const nums = (t) => [...t.querySelectorAll('.row .num')].map((n) => n.textContent);
-  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#39', '#36', '#24', '#32', '#30', '#31', '#21', '#7', '#37', '#35', '#38', '#34'],
+  assert.deepEqual(nums(tables[0]), ['#23', '#20', '#933', '#39', '#36', '#24', '#32', '#30', '#31', '#52', '#51', '#50', '#21', '#7', '#37', '#35', '#38', '#34'],
     'open PRs stay grouped per repo: waiting, pending-review, published-review, approved, then drafts and PRs built on others, each by priority, none last, then the newest first');
   const dep = (n) => [...shadow.querySelectorAll('.row')].find((r) => r.querySelector('.num').textContent === `#${n}`).querySelector('a.pill');
   assert.deepEqual([dep(37).textContent, dep(37).getAttribute('href'), dep(37).className], ['depends on #32', 'https://github.com/Chaguar/committer/pull/32', 'pill tag draft'],
@@ -1072,6 +1076,34 @@ if (domAt >= 0) {
   allow().click();
   await tick();
   assert.deepEqual(posts.splice(0), [['run', { key: 'Chaguar/committer#39' }]], 'a yes posts run');
+  // The fix loop, on his own PRs only.
+  const fixAct = (n, label) => buttons(liveRow(n), label)[0];
+  assert.deepEqual([!!fixAct(50, 'Assign fixer…'), fixAct(50, 'Unassign fixer'), fixAct(39, 'Assign fixer…')], [true, undefined, undefined], 'Assign on his own PRs only');
+  fixAct(50, 'Assign fixer…').click();
+  await tick();
+  await tick();
+  assert.ok(calls.includes('sessions?key=Chaguar%2Fcommitter%2350'), 'it asks for his sessions');
+  const pick = fixAct(50, 'Assign PR 50 work');
+  assert.ok(pick, 'each session is a choice');
+  assert.match(liveRow(50).textContent, /PR 50 work.*\/w\/committer/s, 'with its folder');
+  pick.click();
+  await tick();
+  assert.deepEqual(posts.splice(0), [['fixer', { key: 'Chaguar/committer#50', sessionId: 's-fix' }]], 'a choice assigns it');
+  assert.equal(fixAct(50, 'Assign PR 50 work'), undefined, 'and the list closes');
+  assert.match(liveRow(51).querySelector(".info").textContent, /fixer: PR 51 work/);
+  for (const l of ['Change fixer…', 'Unassign fixer', 'Continue fix loop']) assert.ok(fixAct(51, l), l);
+  assert.deepEqual([fixAct(50, 'Continue fix loop'), fixAct(52, 'Continue fix loop'), !!fixAct(52, 'Unassign fixer')], [undefined, undefined, true], 'Continue only when paused');
+  fixAct(51, 'Continue fix loop').click();
+  await tick();
+  assert.deepEqual(posts.splice(0), [['fix-continue', { key: 'Chaguar/committer#51' }]]);
+  globalThis.confirm = () => false;
+  fixAct(51, 'Unassign fixer').click();
+  await tick();
+  assert.equal(posts.length, 0, 'Unassign asks first');
+  globalThis.confirm = () => true;
+  fixAct(51, 'Unassign fixer').click();
+  await tick();
+  assert.deepEqual(posts.splice(0), [['fixer', { key: 'Chaguar/committer#51', sessionId: null }]]);
   assert.equal(reviewNow(7).disabled, false, 'a failed PR can be reviewed now');
   const statusReads = calls.filter((p) => p === 'status').length;
   reviewNow(933).click();

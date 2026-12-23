@@ -213,6 +213,7 @@ function build(root, host) {
   let expanded = null; // the one PR whose summary is open
   let openMenu = null; // the PR whose ⋯ menu is open, kept across refreshes
   let last = null; // the last status, to re-render without a fetch
+  let picking = null; // {key, sessions}: the fixer picker open in a row's menu, kept across refreshes
   const applied = new Map(); // key -> the last Apply from session's result or error, kept across refreshes
   let notice = ''; // the last button's error, shown until the next click
   let info = ''; // the last button's result, as notice is its error
@@ -310,6 +311,7 @@ function build(root, host) {
     line.append(el('a', { class: 'title', href: p.prUrl, target: '_blank', rel: 'noopener', text: p.title }));
     const info = el('span', { class: 'info' }, el('span', { class: 'num', text: `#${p.number}` }),
       ` · ${ended(p) ? `${p.repo} · ` : ''}by ${p.author}`);
+    if (p.fixer) info.append(` · fixer: ${p.fixer.name}`);
     if (p.lastRunAt) info.append(` · last run ${fmt(p.lastRunAt)}`);
     if (p.nextRunAt) info.append(` · next run after ${fmt(p.nextRunAt)}`);
     if (ended(p) && p.removeAt) info.append(` · ${removal(p.removeAt)}`);
@@ -422,6 +424,46 @@ function build(root, host) {
       now.disabled = /^(running|slow|merged|closed|queued)/.test(p.status);
       now.addEventListener('click', () => act(now, 'Review now', 'queue the review', () => host.rpc('POST', 'run', { key: p.key })));
       acts.append(now);
+    }
+    // The fix loop, on his own PRs: a session of his gets the review's comments, and its hand-off starts the next review.
+    if (p.mine && !ended(p)) {
+      const label = p.fixer ? 'Change fixer…' : 'Assign fixer…';
+      const pickB = action('button', label, label, { type: 'button' });
+      pickB.addEventListener('click', async () => {
+        let r;
+        try {
+          r = await host.rpc('GET', `sessions?key=${encodeURIComponent(p.key)}`);
+        } catch (e) {
+          r = { error: `could not list your sessions: ${e?.message || e}` };
+        }
+        if (r?.error) notice = String(r.error);
+        picking = r?.error ? null : { key: p.key, sessions: r?.sessions ?? [] };
+        openMenu = p.key;
+        if (last) wrap.replaceChildren(...render(last));
+      });
+      acts.append(pickB);
+      if (picking?.key === p.key) {
+        for (const x of picking.sessions) {
+          const b = action('button', '', `Assign ${x.name}`, { type: 'button' });
+          b.append(el('span', { text: x.name }), el('span', { class: 'meta', text: ` ${x.folder}` }));
+          b.addEventListener('click', () => { picking = null; act(b, 'Assigning…', 'assign the fixer', () => host.rpc('POST', 'fixer', { key: p.key, sessionId: x.sessionId })); });
+          acts.append(b);
+        }
+        if (!picking.sessions.length) acts.append(el('span', { class: 'meta', text: 'no sessions of yours' }));
+      }
+      if (p.fixer) {
+        const un = action('button', 'Unassign fixer', 'Unassign fixer', { type: 'button' });
+        un.addEventListener('click', () => {
+          if (!confirm(`Stop the fix loop on #${p.number}? ${p.fixer.name} gets no more requests; its pending comments stay as they are.`)) return;
+          act(un, 'Unassigning…', 'unassign the fixer', () => host.rpc('POST', 'fixer', { key: p.key, sessionId: null }));
+        });
+        acts.append(un);
+      }
+      if (p.fixState === 'paused') {
+        const go = action('button', 'Continue fix loop', 'Continue fix loop', { type: 'button' });
+        go.addEventListener('click', () => act(go, 'Continuing…', 'continue the fix loop', () => host.rpc('POST', 'fix-continue', { key: p.key })));
+        acts.append(go);
+      }
     }
     tr.append(exp, stateIcon(ended(p) ? p.status : p.draft ? 'draft' : 'open'), el('div', { class: 'main' }, line, info), menu);
     if (p.statusDetail) tr.append(el('div', { class: 'sub', text: p.statusDetail }));
