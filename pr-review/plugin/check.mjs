@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import * as L from './logic.mjs';
+import * as F from './fix.mjs';
 
 const min = 60000;
 const now = Date.parse('2026-12-06T12:00:00Z');
@@ -21,6 +22,60 @@ const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', need
 const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', effort: 'medium', effortWhy: 'one new idea', labels: [], brief: '### What it does\nfor Liran' };
 
 const tests = [
+  ...(() => {
+    // The fix loop's rules: a request of three comments, c2 waiting from an earlier round.
+    const req = { key: 'O/r#1', round: 1, head: 'h1', comments: [
+      { id: 'c1', path: 'a.go', line: 3, body: 'nil check', waiting: false },
+      { id: 'c2', path: 'b.go', line: 9, body: 'rename it?', waiting: true },
+      { id: 'c3', path: 'c.go', line: null, body: 'split this', waiting: false }] };
+    return [
+      ['fix: validateHandoff takes a good file and names each fault', () => {
+        assert.deepEqual(F.validateHandoff({}, req), []);
+        assert.deepEqual(F.validateHandoff({ fixed: [{ id: 'c1', note: 'done in abc' }], disputed: [{ id: 'c3', why: 'one caller' }], waiting: [{ id: 'c2', question: 'which name?' }], note: 'x' }, req), []);
+        assert.ok(F.validateHandoff({ fixed: [{ id: 'c1', note: 'x' }], waiting: [{ id: 'c1', question: 'q' }] }, req).includes('c1 is in two lists'));
+        assert.ok(F.validateHandoff({ fixed: [{ id: 'c9', note: 'x' }] }, req).includes('c9 is not a comment in the request'));
+        assert.ok(F.validateHandoff({ fixed: 'c1' }, req).includes('"fixed" must be a list'));
+        assert.ok(F.validateHandoff({ disputed: [{ id: 'c3' }] }, req).includes('disputed c3 needs "why"'));
+        assert.ok(F.validateHandoff({ waiting: [{ question: 'q' }] }, req).includes('every item needs a string "id"'));
+        assert.ok(F.validateHandoff([], req).includes('the hand-off must be a JSON object'));
+      }],
+      ['fix: applyHandoff moves ids between waiting and done, counts disputes, and resets on an answered one', () => {
+        assert.deepEqual(F.applyHandoff({ fixWaiting: ['c2'], fixDisputes: {} }, { fixed: [{ id: 'c2' }], disputed: [{ id: 'c3' }], waiting: [{ id: 'c4' }] }),
+          { fixWaiting: ['c4'], fixDisputes: { c3: 1 }, reset: true });
+        assert.deepEqual(F.applyHandoff({ fixWaiting: ['c2'], fixDisputes: { c3: 1 } }, { disputed: [{ id: 'c3' }] }),
+          { fixWaiting: ['c2'], fixDisputes: { c3: 2 }, reset: false }, 'a waiting comment it does not mention stays waiting');
+        assert.deepEqual(F.applyHandoff({}, { waiting: [{ id: 'c1' }, { id: 'c1' }] }), { fixWaiting: ['c1'], fixDisputes: {}, reset: false });
+      }],
+      ['fix: afterReview decides the next step', () => {
+        const e = (o) => ({ fixWaiting: [], fixDisputes: {}, fixRound: 1, fixState: 'fixing', ...o });
+        assert.deepEqual(F.afterReview(e(), ['c1']), { fixWaiting: [], fixDisputes: {}, fixState: 'fixing', request: true });
+        assert.deepEqual(F.afterReview(e(), []), { fixWaiting: [], fixDisputes: {}, fixState: 'done', request: false });
+        assert.deepEqual(F.afterReview(e({ fixWaiting: ['c1', 'gone'] }), ['c1']), { fixWaiting: ['c1'], fixDisputes: {}, fixState: 'waiting-for-you', request: false },
+          'only waiting ones left, and a waiting id that left the draft is pruned');
+        assert.deepEqual(F.afterReview(e({ fixDisputes: { c3: 2, c9: 1 } }), ['c1', 'c3']), { fixWaiting: ['c3'], fixDisputes: { c3: 2 }, fixState: 'fixing', request: true },
+          'disputed twice and kept: Liran decides');
+        assert.deepEqual(F.afterReview(e({ fixRound: F.FIX_ROUNDS }), ['c1']).fixState, 'paused');
+        assert.equal(F.FIX_ROUNDS, 5);
+        assert.deepEqual(F.afterReview(e({ fixOpen: true, fixState: 'fixing' }), ['c1']), { fixWaiting: [], fixDisputes: {}, fixState: 'fixing', request: false }, 'a round is open');
+        assert.deepEqual(F.actionable(req, ['c2']).map((c) => c.id), ['c1', 'c3']);
+      }],
+      ['fix: the request, the hand-off for the reviewer, and the row\'s words', () => {
+        const m = F.requestMessage({ key: 'O/r#1', branch: 'feat', head: 'h1abcdef', comments: F.actionable(req, ['c2']), command: 'node /p/handoff.mjs' });
+        for (const t of ['O/r#1', 'feat', '- c1 a.go:3', '> nil check', '- c3 c.go', 'node /p/handoff.mjs O/r#1 <file>', 'ask Liran', 'end your turn', '"waiting"']) assert.ok(m.includes(t), t);
+        assert.ok(!m.includes('c2'), 'a waiting comment is not asked again');
+        const md = F.handoffMd([{ at: 1, fixed: [{ id: 'c1', note: 'guarded in abc' }], disputed: [], waiting: [{ id: 'c2', question: 'which name?' }], note: 'pushed' }]);
+        for (const t of ['data from the fixer', '### Fixed', '- c1: guarded in abc', '### Waiting for Liran', '- c2: which name?', 'pushed']) assert.ok(md.includes(t), t);
+        assert.equal(F.fixWhy({ fixState: 'fixing', fixRound: 2 }), 'fixing (round 2)');
+        assert.equal(F.fixWhy({ fixState: 'waiting-for-you', fixWaiting: ['a', 'b'] }), 'waiting for you: 2 comments need your call');
+        assert.equal(F.fixWhy({ fixState: 'waiting-for-you', fixWaiting: ['a'] }), 'waiting for you: 1 comment needs your call');
+        assert.equal(F.fixWhy({ fixState: 'done' }), 'fix loop done');
+        assert.equal(F.fixWhy({ fixState: 'paused' }), 'fix loop paused after 5 rounds');
+        assert.equal(F.fixWhy({ fixState: 'not-pushed', fixHead: 'abcdef123' }), 'not pushed: abcdef1');
+        assert.equal(F.fixWhy({ fixState: 'error', fixError: 'fixer session not found' }), 'fixer session not found');
+        assert.equal(F.fixWhy({}), '');
+      }],
+    ];
+  })(),
   ['an empty pending review is not an open draft', () => {
     assert.equal(L.draftOpen([]), false);
     assert.equal(L.draftOpen([{ body: '', comments: { totalCount: 0 } }]), false, 'empty: nothing to publish');
