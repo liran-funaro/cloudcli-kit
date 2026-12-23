@@ -58,6 +58,7 @@ const SKILLS = 'You did not invoke these skills: {{SKILLS}}. Invoke them now wit
 const REASONS = {
   new: 'new PR', commits: 'new commits', discussion: 'new discussion', draft: 'Liran edited the pending draft during your run',
   manual: 'Liran asked for a fresh review',
+  handoff: 'the fixer handed off: read handoff.md, then review the new head',
   skills: 'the review skills changed: invoke them again, and review the whole PR against them, not only what changed since your last review',
 };
 
@@ -176,6 +177,11 @@ export async function pollOnce(deps) {
         if (!e.needsRun) e.changedAt = now;
         Object.assign(e, { needsRun: true, reasons });
         if (['reviewed', 'skipped', 'closed'].includes(e.status)) Object.assign(e, { status: 'waiting', statusDetail: '' });
+      }
+      // A hand-off at a commit GitHub did not have yet: the push has landed, so it is reviewed next.
+      if (e.fixState === 'not-pushed' && pr.headSha !== e.fixRequestHead && !BUSY.includes(e.status)) {
+        Object.assign(e, { needsRun: true, manual: true, reasons: ['handoff'], fixState: 'fixing' });
+        delete e.fixHead;
       }
       // Display only (a reviewed row shows it): no draft of his is open (a run that adds comments opens one) and he has
       // submitted a review. Read whatever the status: a poll during a run that then has nothing to publish (#991) left it false.
@@ -360,7 +366,7 @@ async function review(e, cfg, deps, run) {
     const changed = L.needsRun({ lastReviewedSha: e.answeredSha ?? e.lastReviewedSha, lastEventAt: e.answeredEventAt ?? e.lastEventAt },
       { headSha: c.head }, c.events, opts).reasons;
     if (e.lastReviewedSha && c.skillsTree && c.skillsTree !== e.skillsTree) changed.push('skills'); // reviewed with other skills
-    const reasons = [...(run.manual ? ['manual'] : []), ...(draftChanged ? ['draft'] : []),
+    const reasons = [...(e.fixHandoffs?.length ? ['handoff'] : []), ...(run.manual && !e.fixHandoffs?.length ? ['manual'] : []), ...(draftChanged ? ['draft'] : []),
       ...(e.secretHit ? [`the last answer contained a secret (value of ${e.secretHit})`] : []), ...changed];
     const saved = io.readJson(files.answer, null);
     let v = null;
@@ -423,6 +429,7 @@ async function review(e, cfg, deps, run) {
       continue;
     }
     const liranChanges = await write(e, c, v, deps, me, files.answer);
+    delete e.fixHandoffs; // reviewed: the next handoff.md starts from the next hand-off
     const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
     if (e.author === me && e.fixerSessionId) await nextRound(e, deps, { head: c.head }).catch((err) => run.details.push(`fix loop: ${err.message}`.slice(0, 300)));
     return {
@@ -565,6 +572,11 @@ async function prepare(e, cfg, deps, clone, me, run) {
   // A repo without them (Chaguar/rfcs: design documents, no .claude/ at all): the agent is told so, not sent after skills that are not there.
   const absent = cfg.requiredSkills.filter((s) => !s.includes(':') && !fs.existsSync(path.join(wt.path, '.claude', 'skills', s, 'SKILL.md')));
   if (absent.length) notes.push(`This repo has no ${absent.map((s) => `\`${s}\``).join(', ')} skill${absent.length > 1 ? 's' : ''}: skip ${absent.length > 1 ? 'them' : 'it'} (the plugin does not ask for ${absent.length > 1 ? 'them' : 'it'}), and review against what the repo itself sets out (its README and contributing guide, and its templates). Keep the comment format the prompt describes. If the PR is a design document (an RFC or a proposal), review it as one: whether the problem and its scope are clear, whether the design solves it, what it leaves out or gets wrong against the code it describes, and what is unclear or contradictory; a comment goes on the line it is about.`);
+  const handoffFile = path.join(ctx, 'handoff.md');
+  if (e.fixHandoffs?.length) {
+    fs.writeFileSync(handoffFile, F.handoffMd(e.fixHandoffs.map((f) => io.readJson(path.join(dir, f), null)).filter(Boolean)));
+    notes.push('The fixer, Liran\'s session for this PR, answered your comments: handoff.md. Act on it as the prompt\'s "The fixer\'s hand-off" says.');
+  } else fs.rmSync(handoffFile, { force: true });
   if (e.author === me) notes.push(`This is Liran's own PR: the review is for him, and the plugin holds it for him, never publishing it on its own. Write \`body\` and the comments to him as the author. \`agentApproved\` says whether he can ask others for review.`);
   if (related.length) {
     notes.push([`The other ${e.repo.split('/')[0]} repos, each at its default branch's tip, refreshed for this run: read them to check the PR against the code and documents it touches, uses or describes. They are read-only copies: change nothing there, and their skills are not this review's.`,
@@ -961,7 +973,7 @@ function startNext(deps) {
   sched.runP = (review ? runOne(key, deps) : rankOne(key, deps)).catch((err) => console.error('pr-review:', err)).finally(() => {
     Object.assign(sched, { running: null, ranking: false, runP: null });
     sched.skip.add(key); // a PR runs at most once between polls (409s and early failures retry on the next one)
-    startNext(deps);
+    return sweepInbox(deps).catch((err) => console.error('pr-review: inbox:', err)).then(() => startNext(deps)); // a hand-off that came during the run
   });
 }
 // ---- The fix loop (Liran's own PRs; the rules are in fix.mjs)
@@ -1008,6 +1020,62 @@ async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } =
     }, (err) => { e.fixUndelivered = true; console.error(`pr-review: ${e.key}: fixer request failed: ${err.message}`); save(deps); });
   fixCalls.add(p);
   p.finally(() => fixCalls.delete(p));
+}
+
+const inboxOf = (deps) => path.join(path.dirname(pathsOf(deps).state), 'inbox'); // where handoff.mjs drops them
+
+// Takes the fixer's hand-offs from the inbox, oldest first: each is kept in its PR's record, applied to the
+// entry, and queues the next review at once. One for a PR that is running waits for the run to end.
+export async function sweepInbox(deps) {
+  const dir = inboxOf(deps);
+  if (!fs.existsSync(dir)) return 0;
+  const state = stateOf(deps);
+  let taken = 0;
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) {
+    const file = path.join(dir, f);
+    const reject = (why) => {
+      fs.mkdirSync(path.join(dir, 'rejected'), { recursive: true });
+      fs.renameSync(file, path.join(dir, 'rejected', f));
+      fs.writeFileSync(path.join(dir, 'rejected', `${f}.error`), `${why}\n`);
+    };
+    let h;
+    try {
+      h = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (err) {
+      reject(`not JSON: ${err.message}`);
+      continue;
+    }
+    const e = state.prs[h?.key];
+    if (!e?.fixerSessionId) {
+      reject(`${h?.key ?? 'no "key"'}: the PR has no fixer`);
+      continue;
+    }
+    if (BUSY.includes(e.status) || sched.running === e.key) continue;
+    const rec = recordDir(deps, e.repo, e.number);
+    // An id the request did not name (an old or a forged file) is dropped; one gone from the draft is pruned after the review.
+    const known = new Set((deps.io.readJson(path.join(rec, 'fix-request.json'), null)?.comments ?? []).map((c) => c.id));
+    for (const list of ['fixed', 'disputed', 'waiting']) h[list] = (Array.isArray(h[list]) ? h[list] : []).filter((x) => known.has(x?.id));
+    const name = `handoff-${Number.isFinite(h.at) ? h.at : deps.now()}.json`;
+    deps.io.writeJsonAtomic(path.join(rec, name), h);
+    fs.rmSync(file);
+    const r = F.applyHandoff(e, h);
+    Object.assign(e, { fixWaiting: r.fixWaiting, fixDisputes: r.fixDisputes, fixOpen: false, fixUndelivered: false, fixHandoffs: [...(e.fixHandoffs ?? []), name] });
+    if (r.reset) e.fixRound = 0; // it resolved one that waited for Liran: he answered
+    // Pending comments sit on a commit GitHub has: a head it lacks waits for the push (the poll sees it land).
+    const github = h.head && h.head !== e.fixRequestHead ? await deps.io.prHead(e.repo, e.number).catch(() => null) : null;
+    const pushed = !h.head || h.head === e.fixRequestHead || (github != null && (github === h.head || github !== e.fixRequestHead));
+    if (pushed) {
+      Object.assign(e, { needsRun: true, manual: true, reasons: ['handoff'], fixState: 'fixing' });
+      delete e.fixHead;
+    } else Object.assign(e, { fixState: 'not-pushed', fixHead: h.head });
+    sched.skip.delete(e.key);
+    taken++;
+  }
+  if (taken) {
+    save(deps);
+    startNext(deps);
+  }
+  return taken;
 }
 
 // For check.mjs: resolves once no fixer request is in flight.
@@ -1073,6 +1141,7 @@ function pollNow(deps) {
       deps.config = config;
       sched.skip.clear();
       sched.pollErrors = (await pollOnce(deps)).errors;
+      await sweepInbox(deps); // also what came while the plugin was off
       sched.lastPollAt = deps.now();
       startNext(deps);
     } catch (err) {
@@ -1414,6 +1483,13 @@ async function main() {
     save(deps);
   }
   serve(deps);
+  // A hand-off starts the next review at once: the inbox is watched, and every poll sweeps it too.
+  fs.mkdirSync(inboxOf(deps), { recursive: true });
+  let debounce = null;
+  fs.watch(inboxOf(deps), () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => sweepInbox(deps).catch((err) => console.error('pr-review: inbox:', err)), 200);
+  });
   tick(deps);
 }
 

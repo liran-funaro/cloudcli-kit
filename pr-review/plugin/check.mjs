@@ -2044,16 +2044,26 @@ for (const [name, fn] of tests) {
       const ME = 'liran-funaro';
       const draft = { id: 'R', body: '', comments: [{ id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body: 'nil check' }] };
       const reply = () => block({ body: 'review', comments: [], audit: agree('c1') });
-      const mkFix = ({ author = ME, entries = entry({ author }), fixer = async () => ({ status: 200 }) } = {}) => {
-        const w = world({ prs: { [REPO]: [mkPr(1, { author, headRef: 'feat' })] }, entries, replies: [reply(), reply(), reply()],
-          io: { pendingReview: async () => structuredClone(draft) } });
+      const mkFix = ({ author = ME, entries = entry({ author }), fixer = async () => ({ status: 200 }), replies = [reply(), reply(), reply()] } = {}) => {
+        const w = world({ prs: { [REPO]: [mkPr(1, { author, headRef: 'feat' })] }, entries, replies });
+        w.draft = structuredClone(draft); // the draft GitHub has, as each read sees it
+        w.io.pendingReview = async () => structuredClone(w.draft);
+        w.io.prHead = async (repo, num) => (await w.io.listOpenPRs(repo)).find((x) => x.number === num)?.headSha;
         w.io.sessionRows = async () => [
           { session_id: 's-other', custom_name: 'other work', project_path: '/elsewhere', updated_at: '2026-12-06 03:00:00' },
           { session_id: 's-rev', custom_name: 'PR 1 review', project_path: `${w.clone}.pr-review.1`, updated_at: '2026-12-06 04:00:00' },
           { session_id: 's-fix', custom_name: 'PR 1 work', project_path: w.clone, updated_at: '2026-12-06 01:00:00' }];
         const review = w.io.runAgent;
         w.fixer = fixer;
-        w.io.runAgent = (a) => (a.sessionId === 's-fix' ? ((w.calls.fixer ??= []).push(a), w.fixer(a)) : review(a));
+        // `w.gate`, when set, holds the review agent's answer until the test opens it.
+        w.io.runAgent = (a) => (a.sessionId === 's-fix' ? ((w.calls.fixer ??= []).push(a), w.fixer(a)) : (w.gate ?? Promise.resolve()).then(() => review(a)));
+        // A hand-off as handoff.mjs leaves it in the inbox.
+        w.drop = (h, at = Date.now()) => {
+          fs.mkdirSync(path.join(w.tmp, 'inbox'), { recursive: true });
+          fs.writeFileSync(path.join(w.tmp, 'inbox', `O__r__1-${at}.json`), typeof h === 'string' ? h : JSON.stringify({ key: K, at, head: 'h1', fixed: [], disputed: [], waiting: [], note: '', ...h }));
+        };
+        w.inbox = () => (fs.existsSync(path.join(w.tmp, 'inbox')) ? fs.readdirSync(path.join(w.tmp, 'inbox')).filter((f) => f.endsWith('.json')) : []);
+        w.round = async () => { await w.assign(); await S.runOne(K, w.deps); await S.fixSettled(); }; // round 1 open
         w.assign = (sessionId = 's-fix') => S.handle(w.deps, 'POST', '/fixer', { key: K, sessionId });
         return w;
       };
@@ -2120,6 +2130,119 @@ for (const [name, fn] of tests) {
           w.io.listOpenPRs = async () => [mkPr(1, { author: ME, headRef: 'feat', headSha: 'h2' })];
           await S.pollOnce(w.deps);
           assert.deepEqual([w.pr1().fixOpen, w.pr1().needsRun], [true, false], 'the hand-off starts the next review, not the push');
+        }],
+        ['fix loop: a hand-off queues a manual run whose context has handoff.md, and the review removes what was fixed', async () => {
+          const w = mkFix({ replies: [reply(), block({ body: 'review', comments: [], removed: [{ id: 'c1', reason: 'the fixer guarded it in abc' }] })] });
+          await w.round();
+          w.drop({ fixed: [{ id: 'c1', note: 'guarded in abc' }], note: 'pushed' });
+          w.draftAfter = () => { w.draft.comments = []; }; // the write removed it
+          const apply = w.io.applyPlan;
+          w.io.applyPlan = async (a) => { const r = await apply(a); if (a.plan.deletes.includes('c1')) w.draftAfter(); return r; };
+          assert.equal(await S.sweepInbox(w.deps), 1);
+          await S.settled();
+          assert.deepEqual(w.inbox(), [], 'taken from the inbox');
+          assert.equal(fs.readdirSync(w.record).filter((f) => /^handoff-\d+\.json$/.test(f)).length, 1, 'kept in the record');
+          assert.equal(w.calls.runAgent.length, 2, 'the next review ran at once, past the hourly limit');
+          assert.ok(w.calls.applyPlan[1].plan.deletes.includes('c1'), 'the resolved comment is gone');
+          assert.match(fs.readFileSync(path.join(w.ctx, 'handoff.md'), 'utf8'), /guarded in abc[\s\S]*pushed/);
+          assert.match(fs.readFileSync(path.join(w.ctx, 'pr.md'), 'utf8'), /answered your comments: handoff\.md/);
+          assert.match(w.calls.runAgent[1].message, /the fixer handed off/);
+          const e = w.pr1();
+          assert.deepEqual([e.fixHandoffs, e.fixState, e.fixOpen, S.statusJson(w.deps).prs[0].statusDetail], [undefined, 'done', false, 'fix loop done'], 'nothing left: the loop is done');
+        }],
+        ['fix loop: unknown ids are dropped, a bad file and one for a PR with no fixer go to rejected/ with the error', async () => {
+          const w = mkFix({ replies: [reply(), reply()] });
+          await w.round();
+          w.drop('{ not json', 1000);
+          w.drop({ key: 'O/r#9' }, 2000);
+          w.drop({ fixed: [{ id: 'c1', note: 'x' }, { id: 'c9', note: 'y' }] }, 3000);
+          assert.equal(await S.sweepInbox(w.deps), 1);
+          await S.settled();
+          const rej = fs.readdirSync(path.join(w.tmp, 'inbox', 'rejected')).sort();
+          assert.deepEqual(rej, ['O__r__1-1000.json', 'O__r__1-1000.json.error', 'O__r__1-2000.json', 'O__r__1-2000.json.error']);
+          assert.match(fs.readFileSync(path.join(w.tmp, 'inbox', 'rejected', 'O__r__1-2000.json.error'), 'utf8'), /no fixer/);
+          const kept = JSON.parse(fs.readFileSync(path.join(w.record, fs.readdirSync(w.record).find((f) => f.startsWith('handoff-'))), 'utf8'));
+          assert.deepEqual(kept.fixed.map((x) => x.id), ['c1'], 'c9 is not in the request');
+        }],
+        ['fix loop: two hand-offs before the run make one run, applied in order', async () => {
+          const w = mkFix();
+          await w.round();
+          w.drop({ fixed: [{ id: 'c1', note: 'first try' }] }, 1000);
+          w.drop({ waiting: [{ id: 'c1', question: 'which way?' }] }, 2000);
+          await S.sweepInbox(w.deps);
+          await S.settled();
+          assert.equal(w.calls.runAgent.length, 2, 'one more run, not two');
+          const md = fs.readFileSync(path.join(w.ctx, 'handoff.md'), 'utf8');
+          assert.ok(md.indexOf('first try') < md.indexOf('which way?'), 'oldest first');
+          assert.deepEqual([w.pr1().fixWaiting, w.pr1().fixState], [['c1'], 'waiting-for-you'], 'the later one stands');
+          const row = S.statusJson(w.deps).prs[0];
+          assert.deepEqual([row.statusDetail, row.needsYou], ['waiting for you: 1 comment needs your call', true]);
+        }],
+        ['fix loop: a hand-off during that PR\'s run waits for it to end', async () => {
+          const w = mkFix();
+          await w.assign();
+          let open;
+          w.gate = new Promise((r) => { open = r; });
+          fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+          await S.handle(w.deps, 'POST', '/run', { key: K });
+          assert.equal(w.pr1().status, 'running');
+          w.drop({ note: 'during' });
+          assert.equal(await S.sweepInbox(w.deps), 0, 'left in the inbox while it runs');
+          open();
+          await S.settled();
+          await S.fixSettled();
+          assert.deepEqual([w.calls.runAgent.length, w.inbox()], [2, []], 'taken when the run ended, and reviewed once more');
+        }],
+        ['fix loop: a hand-off at an unpushed head waits as not-pushed until the PR head moves', async () => {
+          const w = mkFix();
+          await w.round();
+          w.drop({ head: 'h9', fixed: [{ id: 'c1', note: 'x' }] });
+          await S.sweepInbox(w.deps);
+          await S.settled();
+          let e = w.pr1();
+          assert.deepEqual([e.fixState, e.fixHead, e.needsRun, w.calls.runAgent.length], ['not-pushed', 'h9', false, 1]);
+          assert.deepEqual([S.statusJson(w.deps).prs[0].statusDetail, S.statusJson(w.deps).prs[0].needsYou], ['not pushed: h9', true]);
+          w.io.listOpenPRs = async () => [mkPr(1, { author: ME, headRef: 'feat', headSha: 'h9' })];
+          await S.pollOnce(w.deps);
+          e = w.pr1();
+          assert.deepEqual([e.fixState, e.needsRun, e.manual], ['fixing', true, true], 'pushed: reviewed next');
+        }],
+        ['fix loop: it pauses after 5 rounds, Continue resumes it, and a comment disputed twice goes to Liran', async () => {
+          const w = mkFix({ replies: [reply(), reply(), reply(), reply()] });
+          await w.round();
+          w.deps.state.prs[K].fixRound = 5;
+          w.drop({ fixed: [{ id: 'c1', note: 'tried' }] });
+          await S.sweepInbox(w.deps);
+          await S.settled();
+          assert.deepEqual([w.pr1().fixState, S.statusJson(w.deps).prs[0].statusDetail, S.statusJson(w.deps).prs[0].needsYou], ['paused', 'fix loop paused after 5 rounds', true]);
+          assert.equal(w.calls.fixer.length, 1, 'no request while paused');
+          assert.equal((await S.handle(w.deps, 'POST', '/fix-continue', { key: K })).error, undefined);
+          await S.fixSettled();
+          assert.deepEqual([w.pr1().fixState, w.pr1().fixRound, w.calls.fixer.length], ['fixing', 1, 2]);
+          w.deps.state.prs[K].fixDisputes = { c1: 1 };
+          w.drop({ disputed: [{ id: 'c1', why: 'there is one caller' }] });
+          await S.sweepInbox(w.deps);
+          await S.settled();
+          assert.deepEqual([w.pr1().fixWaiting, w.pr1().fixState], [['c1'], 'waiting-for-you'], 'disputed twice and kept: Liran decides');
+        }],
+        ['fix loop: a hand-off that resolves a comment waiting for Liran starts the round count again', async () => {
+          const w = mkFix();
+          await w.round();
+          Object.assign(w.deps.state.prs[K], { fixRound: 4, fixWaiting: ['c1'] });
+          w.drop({ fixed: [{ id: 'c1', note: 'as Liran chose' }] });
+          await S.sweepInbox(w.deps);
+          await S.settled();
+          await S.fixSettled();
+          assert.deepEqual([w.pr1().fixWaiting, w.pr1().fixRound, w.pr1().fixState], [[], 1, 'fixing'], 'he answered: round 1 again, not 5 (paused)');
+        }],
+        ['fix loop: the inbox is swept by every poll', async () => {
+          const w = mkFix();
+          await w.round();
+          fs.writeFileSync(w.paths.config, JSON.stringify(w.deps.config));
+          w.drop({ note: 'while the plugin was off' });
+          await S.handle(w.deps, 'POST', '/poll');
+          await S.settled();
+          assert.deepEqual([w.inbox(), w.calls.runAgent.length], [[], 2]);
         }],
         ['fix loop: after a restart, an undelivered request is sent on the first poll', async () => {
           const w = mkFix({ entries: entry({ author: ME, status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: 0, fixerSessionId: 's-fix', fixerFolder: '/w', fixerName: 'PR 1 work',

@@ -106,6 +106,7 @@ export async function listOpenPRs(repo, login) {
 }
 
 // Read-only: whether a PR that left the open list was merged.
+export const prHead = async (repo, number) => (await run('gh', ['api', `repos/${repo}/pulls/${number}`, '--jq', '.head.sha'])).trim();
 export const prMerged = async (repo, number) => (await run('gh', ['api', `repos/${repo}/pulls/${number}`, '--jq', '.merged'])).trim() === 'true';
 
 export async function listEvents(repo, number) {
