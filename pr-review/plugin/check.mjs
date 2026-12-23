@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import * as L from './logic.mjs';
 import * as F from './fix.mjs';
+import * as LP from './loop.mjs';
 
 const min = 60000;
 const now = Date.parse('2026-12-06T12:00:00Z');
@@ -22,6 +23,100 @@ const entry = { lastReviewedSha: 'b', lastEventAt: 1000, status: 'waiting', need
 const PRIO = { priority: 'P2', priorityWhy: 'worth a look, nothing blocks', effort: 'medium', effortWhy: 'one new idea', labels: [], brief: '### What it does\nfor Liran' };
 
 const tests = [
+  ...(() => {
+    // The loop's local draft: L1 and L2 at a.go:3 and b.go:9.
+    const item = (id, o = {}) => ({ id, path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, subjectType: 'LINE', body: `${id} text`, ...o });
+    const loop = (o = {}) => ({ ...LP.emptyLoop(), comments: [item('L1'), item('L2', { path: 'b.go', line: 9 })], next: 3, ...o });
+    const plan = (o = {}) => ({ threads: [], replies: [], edits: [], deletes: [], ...o });
+    const MARKED = /^<sub>🤖 AI-generated<\/sub>/;
+    const tag = (id, origin, body, o = {}) => ({ id, threadId: `T-${id}`, path: 'a.go', line: 4, side: 'RIGHT', startLine: null, startSide: null, originalLine: 4, subjectType: 'LINE', body, origin, marked: origin === 'agent', ...o });
+    return [
+      ['loop: splitPlan keeps new findings local and sends only his edits to GitHub', () => {
+        const ext = [{ id: 'PRRT_e', take: 'change', note: 'n' }];
+        const r = LP.splitPlan(loop(), plan({ threads: [{ path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, body: 'x' }],
+          edits: [{ id: 'L1', body: 'y' }, { id: 'c9', body: 'his' }], deletes: ['L2'], external: ext }));
+        assert.deepEqual(r.loop.comments.map((c) => c.id), ['L1', 'L3']);
+        assert.equal(r.loop.comments[0].body, 'y');
+        assert.equal(r.loop.comments[1].body, 'x');
+        assert.equal(r.loop.next, 4);
+        assert.deepEqual(r.github, { threads: [], replies: [], edits: [{ id: 'c9', body: 'his' }], deletes: [] });
+        assert.deepEqual(r.loop.external, ext);
+        const keep = LP.splitPlan(loop({ external: ext }), plan());
+        assert.deepEqual(keep.loop.external, ext, 'a plan with no "external" leaves it');
+        const reply = LP.splitPlan(loop(), plan({ replies: [{ threadId: 'T-his', body: 'see above' }] }));
+        assert.deepEqual([reply.loop.comments[2].id, reply.loop.comments[2].replyTo, reply.github.replies], ['L3', 'T-his', []], 'a reply on his own thread is a local item');
+        assert.deepEqual(loop().comments.map((c) => c.id), ['L1', 'L2'], 'the input is not changed');
+      }],
+      ['loop: an edit with a line moves a local item', () => {
+        const r = LP.splitPlan(loop(), plan({ edits: [{ id: 'L1', body: 'z', line: 9, side: 'RIGHT', startLine: null, startSide: null }] }));
+        assert.deepEqual([r.loop.comments[0].body, r.loop.comments[0].line], ['z', 9]);
+      }],
+      ['loop: loopComments shows the items as the agent\'s pending comments', () => {
+        const [c] = LP.loopComments(loop({ comments: [item('L1', { replyTo: 'T-his' })] }));
+        assert.deepEqual(c, { id: 'L1', threadId: 'T-his', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, subjectType: 'LINE', body: 'L1 text', origin: 'agent', marked: true });
+      }],
+      ['loop: restPlan writes waiting items with the question, replies only when resolved and not waiting', () => {
+        const r = (id, o = {}) => ({ body: `reply ${id}`, fromLiran: false, kind: 'thread', author: 'ext', quote: `asks ${id}`, ...o });
+        const l = loop({ external: [{ id: 'PRRT_c', take: 'change', note: '' }],
+          replies: { PRRT_a: r('a'), PRRT_b: r('b'), PRRT_c: r('c'), IC_d: r('d', { kind: 'issue' }) } });
+        const p = LP.restPlan(l, { fixWaiting: ['L1', 'PRRT_b'], questions: { L1: 'why?' }, moved: false });
+        assert.deepEqual(p.threads.map((t) => t.key), ['L1', 'L2']);
+        assert.match(p.threads[0].body, MARKED);
+        assert.match(p.threads[0].body, /\*\*The fixer asks:\*\* why\?$/);
+        assert.deepEqual([p.threads[1].path, p.threads[1].line, p.threads[1].side], ['b.go', 9, 'RIGHT']);
+        assert.deepEqual(p.replies.map((x) => [x.key, x.threadId]), [['PRRT_a', 'PRRT_a']]);
+        assert.match(p.replies[0].body, MARKED);
+        assert.equal(p.summary.length, 1);
+        assert.match(p.summary[0], /> @ext: asks d/);
+        assert.match(p.summary[0], /reply d/);
+        const local = LP.restPlan(loop({ comments: [item('L1', { replyTo: 'T-his' })] }), { fixWaiting: [], questions: {}, moved: false });
+        assert.deepEqual([local.threads, local.replies.map((x) => [x.key, x.threadId])], [[], [['L1', 'T-his']]], 'a local reply goes on its thread');
+      }],
+      ['loop: a fromLiran reply goes out unmarked', () => {
+        const p = LP.restPlan(loop({ comments: [], replies: { PRRT_a: { body: 'thanks', fromLiran: true, kind: 'thread', author: 'ext', quote: 'q' } } }), { fixWaiting: [], questions: {}, moved: false });
+        assert.equal(p.replies[0].body, 'thanks');
+      }],
+      ['loop: moved puts line items on their file', () => {
+        const p = LP.restPlan(loop({ comments: [item('L1', { body: 'x' })] }), { fixWaiting: [], questions: {}, moved: true });
+        assert.equal(p.threads[0].subjectType, 'FILE');
+        assert.equal(p.threads[0].path, 'a.go');
+        assert.equal(p.threads[0].line, undefined);
+        assert.match(p.threads[0].body, MARKED);
+        assert.match(p.threads[0].body, /\(line 3\) x$/);
+      }],
+      ['loop: afterRest records what was written and empties the loop', () => {
+        const l = loop({ replies: { PRRT_a: { body: 'thanks', fromLiran: false, kind: 'thread', author: 'ext', quote: 'q' }, IC_d: { body: 'd', fromLiran: false, kind: 'issue', author: 'ext', quote: 'q' } }, active: true });
+        const p = LP.restPlan(l, { fixWaiting: [], questions: {}, moved: false });
+        const a = LP.afterRest(l, { L1: 'g1', L2: 'g2', PRRT_a: 'g3' }, p);
+        assert.deepEqual(a.comments, []);
+        assert.equal(a.active, false);
+        assert.deepEqual(a.written.L1, { githubId: 'g1', kind: 'comment', ...item('L1') });
+        assert.deepEqual(a.written.PRRT_a, { githubId: 'g3', kind: 'reply', body: 'thanks', fromLiran: false, author: 'ext', quote: 'q' });
+        assert.deepEqual(Object.keys(a.replies), ['IC_d'], 'an issue comment\'s reply stays: it lives in the summary');
+      }],
+      ['loop: takeBack restores the plugin\'s items, leaves Liran\'s, and drops what he deleted', () => {
+        const l = { ...LP.emptyLoop(), next: 5, written: {
+          L1: { githubId: 'g1', kind: 'comment', ...item('L1') }, L2: { githubId: 'g2', kind: 'comment', ...item('L2') },
+          PRRT_a: { githubId: 'g3', kind: 'reply', body: 'thanks', fromLiran: true, author: 'ext', quote: 'q' } } };
+        const tagged = { comments: [tag('g1', 'agent', 'L1 text\n\n**The fixer asks:** why?', { line: 7 }), tag('g3', 'liran-added', 'thanks', { threadId: 'PRRT_a' }),
+          tag('g4', 'agent', 'from a run without a fixer'), tag('g5', 'liran-added', 'his own')] };
+        const r = LP.takeBack(l, tagged);
+        assert.deepEqual([...r.deletes].sort(), ['g1', 'g3', 'g4']);
+        assert.deepEqual(r.loop.comments.map((c) => c.id), ['L1', 'L5']);
+        assert.deepEqual([r.loop.comments[0].body, r.loop.comments[0].line], ['L1 text', 7], 'its own text, at the line GitHub moved it to');
+        assert.equal(r.loop.comments[1].body, 'from a run without a fixer');
+        assert.equal(r.loop.next, 6);
+        assert.deepEqual(r.loop.replies.PRRT_a, { body: 'thanks', fromLiran: true, kind: 'thread', author: 'ext', quote: 'q' });
+        assert.deepEqual(r.loop.written, {});
+        assert.equal(r.loop.active, true);
+      }],
+      ['loop: takeBack keeps a fromLiran reply Liran edited', () => {
+        const l = { ...LP.emptyLoop(), written: { PRRT_a: { githubId: 'g3', kind: 'reply', body: 'thanks', fromLiran: true, author: 'ext', quote: 'q' } } };
+        const r = LP.takeBack(l, { comments: [tag('g3', 'liran-added', 'thanks!', { threadId: 'PRRT_a' })] });
+        assert.deepEqual([r.deletes, r.loop.replies.PRRT_a, r.loop.written], [[], undefined, {}]);
+      }],
+    ];
+  })(),
   ...(() => {
     // The fix loop's rules: a request of three comments, c2 waiting from an earlier round.
     const req = { key: 'O/r#1', round: 1, head: 'h1', comments: [
