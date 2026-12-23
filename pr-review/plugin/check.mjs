@@ -2277,12 +2277,27 @@ for (const [name, fn] of tests) {
       // The fix loop on Liran's own #1: his draft has c1, the fixer is s-fix in the clone.
       const ME = 'liran-funaro';
       const draft = { id: 'R', body: '', comments: [{ id: 'c1', threadId: 't1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3, body: 'nil check' }] };
-      const reply = () => block({ body: 'review', comments: [], audit: agree('c1') });
+      // Loop mode (his own PR, with a fixer) needs "external" in every answer.
+      const reply = (loop = true) => block({ body: 'review', comments: [], audit: agree('c1'), ...(loop ? { external: [] } : {}) });
       // The default fixer is busy (409): its round stays open, as a real fixer's does until it hands off.
-      const mkFix = ({ author = ME, entries = entry({ author }), fixer = async () => ({ status: 409 }), replies = [reply(), reply(), reply()] } = {}) => {
+      const mkFix = ({ author = ME, entries = entry({ author }), fixer = async () => ({ status: 409 }), replies = [reply(author === ME), reply(author === ME), reply(author === ME)] } = {}) => {
         const w = world({ prs: { [REPO]: [mkPr(1, { author, headRef: 'feat' })] }, entries, replies });
         w.draft = structuredClone(draft); // the draft GitHub has, as each read sees it
         w.io.pendingReview = async () => structuredClone(w.draft);
+        w.io.diff = async () => 'diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,5 @@\n a\n+b\n+c\n+d\n+e\n'; // a.go:1-5 in the diff
+        w.external = []; // what io.externalComments finds
+        w.io.externalComments = async () => structuredClone(w.external);
+        // Deletes leave the draft, as they would on GitHub.
+        const apply = w.io.applyPlan;
+        w.io.applyPlan = async (a) => {
+          const r = await apply(a);
+          const gone = new Set(a.plan.deletes);
+          w.draft.comments = w.draft.comments.filter((x) => !gone.has(x.id));
+          return r;
+        };
+        w.loop = () => JSON.parse(fs.readFileSync(path.join(w.record, 'loop-draft.json'), 'utf8'));
+        w.setLoop = (l) => { fs.mkdirSync(w.record, { recursive: true }); fs.writeFileSync(path.join(w.record, 'loop-draft.json'), JSON.stringify({ ...LP.emptyLoop(), ...l })); };
+        w.setPosted = (comments) => { fs.mkdirSync(w.record, { recursive: true }); fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', marked: true, comments })); };
         w.io.prHead = async (repo, num) => (await w.io.listOpenPRs(repo)).find((x) => x.number === num)?.headSha;
         w.io.sessionRows = async () => [
           { session_id: 's-other', custom_name: 'other work', project_path: '/elsewhere', updated_at: '2026-12-06 03:00:00' },
@@ -2367,7 +2382,7 @@ for (const [name, fn] of tests) {
           assert.deepEqual([w.pr1().fixOpen, w.pr1().needsRun], [true, false], 'the hand-off starts the next review, not the push');
         }],
         ['fix loop: a hand-off queues a manual run whose context has handoff.md, and the review removes what was fixed', async () => {
-          const w = mkFix({ replies: [reply(), block({ body: 'review', comments: [], removed: [{ id: 'c1', reason: 'the fixer guarded it in abc' }] })] });
+          const w = mkFix({ replies: [reply(), block({ body: 'review', comments: [], removed: [{ id: 'c1', reason: 'the fixer guarded it in abc' }], external: [] })] });
           await w.round();
           w.drop({ fixed: [{ id: 'c1', note: 'guarded in abc' }], note: 'pushed' });
           w.draftAfter = () => { w.draft.comments = []; }; // the write removed it
@@ -2561,6 +2576,82 @@ for (const [name, fn] of tests) {
           await S.pollOnce(w.deps);
           await S.fixSettled();
           assert.deepEqual([w.calls.fixer?.length, w.calls.fixer?.[0].projectPath, w.pr1().fixUndelivered, w.pr1().fixRound], [1, '/w', false, 1]);
+        }],
+        ['loop mode: a review\'s findings stay off GitHub and go to the fixer', async () => {
+          const w = mkFix({ replies: [block({ body: 'review', comments: [{ path: 'a.go', line: 3, body: 'off by one' }], audit: agree('c1'), external: [] })] });
+          await w.round();
+          assert.deepEqual((w.calls.applyPlan ?? []).filter((a) => a.plan.threads.length || a.plan.replies.length), [], 'nothing new on GitHub');
+          assert.deepEqual(w.loop().comments.map((x) => [x.id, x.body]), [['L1', 'off by one']]);
+          assert.match(w.calls.fixer[0].message, /- L1 a\.go:3\n> off by one/);
+          assert.match(w.calls.fixer[0].message, /- c1 a\.go:3\n> nil check/, 'his own pending comment still goes to the fixer');
+        }],
+        ['loop mode: assigning a fixer moves the agent\'s draft comments into the loop', async () => {
+          const w = mkFix({ replies: [block({ body: 'review', comments: [{ id: 'L1' }], audit: [], external: [] })] });
+          w.setPosted(draft.comments.map((x) => ({ ...x, liran: false }))); // c1 is the agent's, from a run without a fixer
+          await w.round();
+          assert.deepEqual(w.calls.applyPlan[0].plan.deletes, ['c1']);
+          assert.deepEqual(w.loop().comments.map((x) => [x.id, x.body]), [['L1', 'nil check']]);
+          assert.match(w.calls.fixer[0].message, /- L1 a\.go:3\n> nil check/);
+        }],
+        ['loop mode: an external comment starts a manual run and reaches the fixer verbatim', async () => {
+          const w = mkFix({ replies: [block({ body: 'review', comments: [], audit: agree('c1'), external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] })] });
+          w.external = [{ id: 'PRRT_e', kind: 'thread', author: 'ext', path: 'a.go', line: 5, quote: '**ext**: please rename', at: T }];
+          await w.assign();
+          Object.assign(w.pr1(), { status: 'reviewed', needsRun: false, lastReviewedSha: 'h1', lastEventAt: T - 1000, lastRunAt: T - 60 * 1000 });
+          w.io.listEvents = async () => [{ kind: 'review_comment', author: 'ext', authorType: 'User', at: T }];
+          await S.pollOnce(w.deps);
+          assert.deepEqual([w.pr1().needsRun, w.pr1().manual], [true, true], 'past the per-PR limit');
+          await S.runOne(K, w.deps);
+          await S.fixSettled();
+          const r = JSON.parse(fs.readFileSync(path.join(w.record, 'fix-request.json'), 'utf8'));
+          assert.deepEqual([r.external[0].id, r.external[0].quote, r.external[0].take, r.external[0].note], ['PRRT_e', '**ext**: please rename', 'change', 'rename it']);
+          assert.match(w.calls.fixer.at(-1).message, /- PRRT_e by ext, a\.go:5\n> \*\*ext\*\*: please rename\nThe reviewer's take: change needed — rename it/);
+        }],
+        ['loop mode: the fixer\'s reply is stored, not posted', async () => {
+          const w = mkFix({ replies: [block({ body: 'review', comments: [], audit: agree('c1'), external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] }), reply()] });
+          w.external = [{ id: 'PRRT_e', kind: 'thread', author: 'ext', path: 'a.go', line: 5, quote: '**ext**: please rename', at: T }];
+          await w.round();
+          w.drop({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] });
+          await S.sweepInbox(w.deps);
+          assert.deepEqual(w.loop().replies.PRRT_e, { body: 'Renamed, thanks', fromLiran: false, kind: 'thread', author: 'ext', quote: '**ext**: please rename' });
+          assert.ok(!(w.calls.applyPlan ?? []).some((a) => a.plan.replies.length), 'no reply is posted');
+        }],
+        ['loop mode: Liran\'s own pending reply on an external thread is his answer', async () => {
+          const his = { id: 'c2', threadId: 'PRRT_e', path: 'a.go', line: 5, side: 'RIGHT', startLine: null, startSide: null, originalLine: 5, body: 'Will do' };
+          const w = mkFix({ replies: [block({ body: 'review', comments: [], audit: agree('c1', 'c2'), external: [{ id: 'PRRT_e', take: 'change', note: 'x' }] }),
+            block({ body: 'review', comments: [], audit: agree('c1', 'c2'), external: [] })] });
+          w.draft.comments.push(his);
+          w.external = [{ id: 'PRRT_e', kind: 'thread', author: 'ext', path: 'a.go', line: 5, quote: '**ext**: please rename', at: T }];
+          await w.round();
+          assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.ctx, 'pending-review.json'), 'utf8')).comments.map((x) => x.id), ['c1', 'c2']);
+          assert.ok(w.calls.runAgent.some((a) => /PRRT_e is not an external comment/.test(a.message)), 'its take is refused');
+          assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.record, 'fix-request.json'), 'utf8')).comments.map((x) => x.id), ['c1'], 'not an item for the fixer');
+        }],
+        ['loop mode: an external comment on a paused loop leaves it paused', async () => {
+          const w = mkFix({ entries: entry({ author: ME, fixerSessionId: 's-fix', fixerFolder: '/x', fixerName: 'PR 1 work', fixState: 'paused', fixRound: 5, fixWaiting: [], fixDisputes: {} }),
+            replies: [block({ body: 'review', comments: [], audit: agree('c1'), external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] })] });
+          w.external = [{ id: 'PRRT_e', kind: 'thread', author: 'ext', path: 'a.go', line: 5, quote: '**ext**: please rename', at: T }];
+          await S.runOne(K, w.deps);
+          await S.fixSettled();
+          assert.equal(w.pr1().status, 'reviewed', w.pr1().statusDetail);
+          assert.deepEqual([w.pr1().fixState, w.pr1().fixRound, w.calls.fixer], ['paused', 5, undefined]);
+        }],
+        ['loop mode: an item Liran edited at a rest stays his', async () => {
+          const item = { id: 'L1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, subjectType: 'LINE', body: 'off by one' };
+          const mine = { id: 'g1', threadId: 't9', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, originalLine: 3 };
+          const w = mkFix({ replies: [block({ body: 'review', comments: [], audit: agree('c1', 'g1'), external: [] })] });
+          w.setLoop({ next: 2, written: { L1: { githubId: 'g1', kind: 'comment', ...item } } });
+          w.setPosted([{ ...draft.comments[0], liran: true }, { ...mine, body: '<sub>🤖 AI-generated</sub>\n\noff by one', liran: false }]);
+          w.draft.comments.push({ ...mine, body: '<sub>🤖 AI-generated</sub>\n\noff by one, really' });
+          await w.round();
+          assert.ok(!(w.calls.applyPlan ?? []).some((a) => a.plan.deletes.includes('g1')), 'his edit is not deleted');
+          assert.deepEqual([w.loop().comments, w.loop().written], [[], {}]);
+        }],
+        ['loop mode: replies he already published are not written again', async () => {
+          const w = mkFix();
+          w.setLoop({ written: { PRRT_a: { githubId: 'g3', kind: 'reply', body: 'thanks', fromLiran: false, author: 'ext', quote: 'q' } } });
+          await w.round();
+          assert.deepEqual([w.loop().replies.PRRT_a, w.loop().written], [undefined, {}]);
         }],
       ];
     })(),

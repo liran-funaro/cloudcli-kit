@@ -113,6 +113,15 @@ On Liran's own PR he may assign a fixer: his session for the PR, which gets your
 
 New findings at the new head are comments as usual.
 
+## Loop mode
+
+When pr.md says **loop mode**, Liran has assigned a fixer, and you and the fixer work through the plugin, not through his draft:
+
+- Your comments (ids starting `L` in `pending-review.json`) go to the fixer, not to GitHub. Carry them forward under the same rules as a draft. To move one to another line of the diff, give `line` (and `side`, `start_line`) on its `{"id"}` entry. When the loop rests, the plugin writes what is left to Liran's draft for him to review.
+- **External comments** are the review threads, issue comments and reviews in `discussion.md` by anyone but Liran, bots and ignored authors. `external` has one entry for each that still needs a response: `{"id": "<thread id, or the (id …) in an issue comment's or review's heading>", "take": "change" | "no-change", "note": "..."}`. With `change`, say what should change. With `no-change`, argue why no change is needed: the fixer weighs your case against the external reviewer's words and decides. One you leave out needs nothing more; one you judged before and now leave out is resolved, and the fixer's latest reply to it stands. `[]` when none needs a response.
+- Never reply to an external reviewer's thread yourself (`replyTo` there is refused): the fixer writes the replies, and `handoff.md` and `loop.md` show them. Judge a reply with the comment: keep the comment in `external` when the reply misses the point or the fix is incomplete.
+- An external comment Liran answered himself (a pending reply of his, listed in `loop.md`) is his: leave it out of `external`.
+
 ## The output block
 
 End your reply with exactly one fenced `json` block that describes the **whole desired draft**:
@@ -163,5 +172,6 @@ The rules:
 - **An `agent` comment you leave out is deleted.** A `liran-*` comment is deleted only if `removed` lists it with a reason.
 - `audit` has exactly one entry for each `liran-added` and `liran-edited` comment in `pending-review.json` that you neither edit nor remove (`[]` when there is none). `verdict` is `"agree"` or `"doubt"`. `why` is required on a doubt and optional on an agree; `context` goes only on an agree.
 - Ids must come from `pending-review.json`, and thread ids from `discussion.md`.
+- `external` only in loop mode (see "Loop mode"), and there always (`[]` when no external comment needs a response).
 
 If the block is missing or invalid, nothing is written, and you get one chance to reply with a corrected block. Put nothing after the block.
