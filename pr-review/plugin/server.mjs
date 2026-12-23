@@ -1,4 +1,5 @@
-// The PR review plugin's backend: polls the watched repos, runs one review at a time, serves /status, /log, /poll, /run, /apply and /publish.
+// The PR review plugin's backend: polls the watched repos, runs one review at a time, serves /status, /log, /poll, /run, /apply,
+// /publish, /settings and the fix loop's /sessions, /fixer and /fix-continue, and sweeps the fix loop's hand-off inbox.
 //
 //   node server.mjs                        the CloudCLI plugin server (prints {"ready":true,"port":N})
 //   node server.mjs --once Owner/repo#N    review that PR now (ignores the hourly limit, not safety rule 2)

@@ -918,7 +918,17 @@ session or draft), earlierSessionId, lastRunAt, lastReviewedSha, lastEventAt,
 needsRun, runStartedAt, lastRunLiranChanges, status, statusDetail,
 updatedAt, answeredSha, answeredEventAt, secretHit (a key name),
 recoverFrom, manual, published, publishedAt, publishedReviewId, approved,
-priority, priorityWhy, rankFailedAt}`, plus
+priority, priorityWhy, rankFailedAt}`, plus, on Liran's own PRs with a fixer
+(`docs/superpowers/specs/2026-12-23-pr-review-fix-loop-design.md`),
+`{fixerSessionId, fixerFolder, fixerName, fixRound, fixState (fixing ·
+waiting-for-you · done · paused · not-pushed · error), fixWaiting,
+fixDisputes, fixOpen (a request is out), fixUndelivered (sent again on the
+next poll), fixError, fixRequestHead, fixHead, fixHandoffs (record files not
+reviewed yet)}`. Routes: `GET /sessions?key=`, `POST /fixer {key, sessionId |
+null}`, `POST /fix-continue {key}`. The record dir keeps `fix-request.json`
+and each `handoff-<at>.json`; `handoff.mjs` drops hand-offs into `inbox/`
+beside `state.json`, which the server watches and sweeps on every poll and
+after every run. Plus
 `importedAt` per repo. `priority` and `priorityWhy` come from the last block
 written, survive a merge or close, and are in `/status`.
 

@@ -168,12 +168,15 @@ synchronously.)*
 
 ### A push the classifier blocked
 
-If the hand-off's `head` isn't the PR's head on GitHub, the push didn't
-happen (auto mode's classifier may block one). The plugin then fetches that
-commit from the fixer's folder (`git fetch <fixerFolder> <head>`) and reviews
-it in the PR's worktree, and pr.md says it is not pushed yet. The row says
-`not pushed: <head>`, so Liran knows to push. A `head` the folder doesn't
-have fails the hand-off with that message. *(My call.)*
+If the hand-off's `head` is new and isn't the PR's head on GitHub, the push
+didn't happen (auto mode's classifier may block one). The loop then waits:
+the row says `not pushed: <sha7>` and counts in the badge, so Liran knows to
+push, and the first poll that sees the PR's head move starts the review.
+
+*(Changed in planning, with Liran's OK: the design first had the plugin fetch
+the commit from the fixer's folder and review it there. Pending comments are
+anchored to a commit GitHub has, so a review of an unpushed commit couldn't
+write them.)*
 
 ### What the reviewer does with a hand-off
 

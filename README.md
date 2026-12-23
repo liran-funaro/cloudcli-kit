@@ -1154,6 +1154,42 @@ PR Reviews off in Settings > Plugins first), and the poller skips its polls whil
 Checks: `node pr-review/plugin/check.mjs` is offline; `--live` adds read-only calls to GitHub, git
 and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom install will do.
 
+### The fix loop on your own PRs
+
+On your own PR, the row's ⋯ menu has **Assign fixer…**. It lists your sessions, with sessions in the
+PR's clone first; pick the one that works on the PR, usually the one that opened it. From then on,
+each review of that PR is followed by a request into the fixer's session, sent in `auto` mode and
+never waited on, listing the open pending comments. The fixer:
+
+1. makes the simple fixes, then commits and pushes;
+2. hands off with `node ~/.claude-code-ui/plugins/pr-review/handoff.mjs <owner/repo#N> <file>`. The
+   file sorts each comment as `fixed`, `disputed` (with the reason) or `waiting` (with the question
+   for you);
+3. then asks you its questions in plain text and ends its turn.
+
+The command checks the file at once, adds the commit checked out where it runs, and drops the
+hand-off into `~/.local/share/cloudcli-pr-review/inbox/`. The plugin watches that folder. A
+hand-off starts the PR's next review at once, past the hourly limit; that review gets
+`handoff.md`, removes the comments that are resolved, and leaves the waiting ones. After you answer
+the fixer, it hands off again and the loop picks up.
+
+While a request is out, a push or new discussion starts no review of that PR: the hand-off does.
+The loop stops when nothing actionable is left: `fix loop done`, or `waiting for you: N comments
+need your call`, which counts in the badge.
+
+- **Pause.** Five rounds without a step from you pause it (`fix loop paused after 5 rounds`), with
+  **Continue fix loop** in the menu. A hand-off that resolves a comment that was waiting for you
+  starts the count again.
+- **Disputes.** A comment disputed twice and kept by the reviewer becomes yours to decide.
+- **Push not on GitHub.** A hand-off at a commit GitHub doesn't have yet shows `not pushed: <sha>`
+  until the push lands.
+- **Faults.** A busy fixer session (409) gets the request again on a later poll, and a gone one
+  stops the loop with `fixer session not found`. A bad hand-off file goes to `inbox/rejected/`
+  with its error.
+- **What never runs the command.** Review sessions are denied running `handoff.mjs`.
+
+**Unassign fixer** stops the loop and leaves the draft as it is.
+
 ### Publishing
 
 Your own PRs are reviewed too, as a trusted author's, but their review is only for you: it is
