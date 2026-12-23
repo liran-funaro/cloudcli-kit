@@ -2795,7 +2795,9 @@ if waiting is not None:
 # work. So when a task settled during the turn, the release waits a short grace
 # for the relay turn's `init`. The relay's own `result` then holds or releases as
 # usual. With no relay turn (the CLI read the result inside the turn), the
-# process goes once the grace is over.
+# process goes once the grace is over. The grace and the relay turn count as
+# held: a message sent then goes into the process (the resume below), where a
+# new run would take it over and stop the work the relay turn armed.
 RELAY = [
     ('relay state',
      '    let sawTaskEventThisTurn = false;\n',
@@ -2841,11 +2843,18 @@ RELAY = [
      '                // `maybeReleasePromptStream`).\n'
      '                heldForBackgroundWork = false;\n'
      '                // KIT: not while the relay turn for a settled task is still to\n'
-     '                // come; closing stdin now strands what it arms (patch 34).\n'
+     '                // come; closing stdin now strands what it arms. Until then the\n'
+     '                // process counts as held, so a message sent meanwhile goes into\n'
+     '                // it instead of starting a run that takes it over (patch 34).\n'
      '                if (kitRelayOwed) {\n'
+     '                    heldForBackgroundWork = true;\n'
      '                    kitRelayTimer = setTimeout(() => {\n'
      '                        kitRelayTimer = null;\n'
-     '                        maybeReleasePromptStream();\n'
+     '                        // A message taken meanwhile owns the release now.\n'
+     '                        if (heldForBackgroundWork) {\n'
+     '                            heldForBackgroundWork = false;\n'
+     '                            maybeReleasePromptStream();\n'
+     '                        }\n'
      '                    }, KIT_RELAY_GRACE_MS);\n'
      '                    kitRelayTimer.unref?.();\n'
      '                }\n'
@@ -3196,6 +3205,44 @@ held_steer = group(chat if chat is not None else open(cws).read(), STEER_HELD,
                    'the CLI started itself is refused')
 if held_steer is not None:
     chat = held_steer
+
+# --- patch 35: a run starts in the session's saved permission mode -----------
+# The page restores a session's mode from what it stored locally, then from the
+# server's answer once that arrives. A message sent in between carries the
+# stale mode, and each send saves its mode, so one stale `default` stuck: auto
+# was gone until the mode was switched again. Every switch in the page saves to
+# the server first, so the saved mode is the user's latest choice. A send that
+# carries another one runs in the saved mode and the log says so.
+# ponytail: a send landing within milliseconds of a switch, before its save,
+# runs in the mode before it. Not seen; the log line would show it.
+SAVED_MODE = [
+    ('saved mode wins',
+     "    const clientOptions = (data.options ?? {});\n"
+     "    const command = typeof data.content === 'string' ? data.content : '';\n"
+     "    const uniqueAttachments = readVerifiedAttachments(clientOptions);\n",
+     "    // KIT: the saved mode wins: a mode sent by a page still restoring it\n"
+     "    // is stale, and saved by recordSessionSelection below it sticks (patch 35).\n"
+     "    const clientOptions = { ...(data.options ?? {}) };\n"
+     "    try {\n"
+     "        const kitSaved = providerModelsService.readSessionPermissionMode(sessionId);\n"
+     "        if (kitSaved && typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode !== kitSaved) {\n"
+     "            console.warn(`[KIT] ${sessionId} sent ${clientOptions.permissionMode}; runs in its saved ${kitSaved}`);\n"
+     "            clientOptions.permissionMode = kitSaved;\n"
+     "        }\n"
+     "    }\n"
+     "    catch {\n"
+     "        // No saved mode to go by: the send runs as sent.\n"
+     "    }\n"
+     "    // KIT: end saved mode\n"
+     "    const command = typeof data.content === 'string' ? data.content : '';\n"
+     "    const uniqueAttachments = readVerifiedAttachments(clientOptions);\n",
+     1),
+]
+saved_mode = group(chat if chat is not None else open(cws).read(), SAVED_MODE,
+                   '  saved mode NOT applied -- anchors moved; a page still restoring a mode can '
+                   'start a run in a stale one, and save it')
+if saved_mode is not None:
+    chat = saved_mode
 
 open(rtp, 'w').write(runtime)
 if service is not None:

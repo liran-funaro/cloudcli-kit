@@ -236,7 +236,7 @@ models: dropped fable, best; described 6; aliases run as claude-opus-5-5    (wit
 chat: applied stop always stops, stop stops the work, stop ends the process, takeover ends the
   process, waiting ceiling, ...,
   relay state, ..., relay release, token counter guard, ..., waiting route, stop reaches a held
-  process, steer reaches a held process, steer takes the send, steer is handed the send
+  process, steer reaches a held process, steer takes the send, steer is handed the send, saved mode wins
 token usage: applied counter after compaction
 file reads: upstream reader, ~ expanded
 worktrees: applied / broadcast: applied / sessions feed: applied
@@ -501,7 +501,8 @@ leaves nothing outstanding when the turn ends, so upstream closes stdin then. Bu
 relays that task in a turn of its own, and if that turn starts a new watch, the watch lives in a
 process no message can reach: the hold is drawn, and the next message stops the watch. The kit
 waits 5 seconds for the relay turn before closing stdin, so the relay turn's own end decides
-whether to hold (patch 34).
+whether to hold (patch 34). Until then the process counts as held, so a message sent during the
+wait or the relay turn goes into it, rather than starting a run that takes it over.
 
 **A queued message can go now, too.** Upstream's Queue sends "when this finishes", and it counts a
 turn that ended with background work running as unfinished until that work ends: a message queued
@@ -729,6 +730,17 @@ that terminal, or exit the CLI there and send it again here.
 
 Ancestry tells the server's own runs apart, and the kernel start time guards against a reused pid.
 `CLOUDCLI_TERMINAL_GUARD=0` turns it off.
+
+**A run starts in the session's saved permission mode.** When the page opens a session, it restores
+the mode it stored locally, then the server's answer once that arrives. A message sent in between
+carried the stale mode, and since every send saves its mode, one stale `default` stuck: a session
+set to auto asked for every tool until auto was picked again. Every mode switch in the page saves
+to the server first, so the saved mode is the latest choice, and a send carrying another one runs
+in it instead (patch 35, `node launcher/saved-mode-check.mjs <package dir>`):
+
+```
+[KIT] <session> sent default; runs in its saved auto
+```
 
 ## Conversations in recency order
 
@@ -1335,6 +1347,7 @@ After an upgrade, run them all.
 | terminal guard | `node launcher/terminal-guard-check.mjs <claude-runtime.provider.js>` |
 | Stop | `node launcher/stop-check.mjs <package dir>` |
 | a send during background work, without the dialog | `node launcher/background-send-check.mjs <ide-*.js>` |
+| a run in the saved permission mode | `node launcher/saved-mode-check.mjs <package dir>` |
 | fork a moved session | `node launcher/fork-check.mjs <package dir>` |
 | full-width chat | `node launcher/theme-width-check.mjs <package dir>` |
 | worktrees and the broadcast | `node launcher/worktree-check.mjs <projects-with-sessions-fetch.service.js> <session-upsert-broadcast.service.js>` |

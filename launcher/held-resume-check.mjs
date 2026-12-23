@@ -126,6 +126,13 @@ emit({ type: 'result', subtype: 'success', session_id: N, result: 'armed', durat
 await settle();
 assert.equal(released, false, 'a task that completed mid-turn keeps stdin open for the turn that relays it');
 emit({ type: 'system', subtype: 'init', session_id: N });
+await settle();
+// A message sent while the relay turn runs goes into it. A new run here took
+// the process over and stopped the work the relay turn armed.
+const intoRelay = claudeRuntime.resumeHeld('app-relay', 'while it relays', { send: () => {} });
+assert.ok(intoRelay, 'a message sent during the relay turn goes into its process');
+await settle();
+assert.equal(read.at(-1)?.message?.content, 'while it relays', 'onto the same stdin');
 emit({ type: 'assistant', session_id: N, parent_tool_use_id: null,
   message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_w', name: 'Bash',
     input: { command: 'sleep 600', run_in_background: true } }] } });
