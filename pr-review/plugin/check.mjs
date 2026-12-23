@@ -110,6 +110,61 @@ const tests = [
         assert.deepEqual(r.loop.written, {});
         assert.equal(r.loop.active, true);
       }],
+      ['externalOf: others\' threads, issue comments and reviews; never Liran\'s, bots\' or ignored', () => {
+        const c = (login, body, at = '2026-12-01T00:00:00Z') => ({ id: `C-${login}-${body}`, body, createdAt: at, author: { login } });
+        const threads = [
+          { id: 't-ext', path: 'a.go', line: 5, originalLine: 5, comments: { nodes: [c('ext', 'please rename')] } },
+          { id: 't-mine', path: 'a.go', line: 6, originalLine: 6, comments: { nodes: [c('me', 'note to self')] } },
+          { id: 't-mixed', path: 'b.go', line: null, originalLine: 8, comments: { nodes: [c('me', 'why?'), c('ext', 'because', '2026-12-02T00:00:00Z')] } },
+          { id: 't-bot', path: 'a.go', line: 1, originalLine: 1, comments: { nodes: [c('ci[bot]', 'lint')] } },
+          { id: 't-ign', path: 'a.go', line: 1, originalLine: 1, comments: { nodes: [c('noisy', 'hi')] } }];
+        const user = (login, type = 'User') => ({ login, type });
+        const issueComments = [{ node_id: 'IC_0', user: user('dependabot[bot]', 'Bot'), body: 'bump', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' },
+          { node_id: 'IC_1', user: user('ext'), body: 'and the docs?', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-03T00:00:00Z' },
+          { node_id: 'IC_2', user: user('me'), body: 'mine', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }];
+        const reviews = [{ node_id: 'PRR_0', user: user('ext'), state: 'COMMENTED', body: '', submitted_at: '2026-12-01T00:00:00Z' },
+          { node_id: 'PRR_1', user: user('ext'), state: 'PENDING', body: 'draft', submitted_at: null }];
+        const x = L.externalOf({ issueComments, reviews, threads }, { me: 'me', ignoreAuthors: ['noisy'] });
+        assert.deepEqual(x.map((e) => e.id), ['t-ext', 't-mixed', 'IC_1']);
+        assert.deepEqual(x[0], { id: 't-ext', kind: 'thread', author: 'ext', path: 'a.go', line: 5, quote: '**ext**: please rename', at: Date.parse('2026-12-01T00:00:00Z') });
+        assert.deepEqual([x[1].author, x[1].line, x[1].quote, x[1].at], ['ext', 8, '**me**: why?\n**ext**: because', Date.parse('2026-12-02T00:00:00Z')]);
+        assert.deepEqual([x[2].kind, x[2].author, x[2].quote, x[2].path], ['issue', 'ext', 'and the docs?', undefined]);
+      }],
+      ['validateDesired: loop mode needs "external", with known ids and a take', () => {
+        const loop = { externalIds: new Set(['t-ext']), externalThreads: new Set(['t-ext']) };
+        const val = (d) => L.validateDesired({ ...PRIO, comments: [], audit: [], ...d }, L.tagOrigins(null, null), new Set(['t-ext']), new Map(), '', { loop });
+        assert.match(val({}).errors.join(), /"external"/);
+        assert.match(val({ external: [{ id: 't-nope', take: 'change', note: 'n' }] }).errors.join(), /not an external comment/);
+        assert.match(val({ external: [{ id: 't-ext', take: 'maybe', note: 'n' }] }).errors.join(), /take/);
+        assert.match(val({ external: [{ id: 't-ext', take: 'change', note: '' }] }).errors.join(), /note/);
+        assert.match(val({ external: [{ id: 't-ext', take: 'change', note: 'a' }, { id: 't-ext', take: 'change', note: 'b' }] }).errors.join(), /more than once/);
+        const ok = val({ external: [{ id: 't-ext', take: 'no-change', note: 'already handled' }] });
+        assert.equal(ok.ok, true, ok.errors?.join());
+        assert.deepEqual(ok.plan.external, [{ id: 't-ext', take: 'no-change', note: 'already handled' }]);
+        assert.deepEqual(val({ external: [] }).plan.external, [], 'none needs a response');
+      }],
+      ['validateDesired: a reply on an external thread is refused in loop mode', () => {
+        const loop = { externalIds: new Set(['t-ext']), externalThreads: new Set(['t-ext']) };
+        const v = L.validateDesired({ ...PRIO, comments: [{ replyTo: 't-ext', body: 'done' }], audit: [], external: [] }, L.tagOrigins(null, null), new Set(['t-ext']), new Map(), '', { loop });
+        assert.match(v.errors.join(), /replyTo t-ext is an external reviewer's thread: in loop mode, put your take in "external"/);
+      }],
+      ['validateDesired: "external" outside loop mode is refused', () => {
+        const v = L.validateDesired({ ...PRIO, comments: [], external: [] }, L.tagOrigins(null, null), new Set(), new Map());
+        assert.deepEqual(v.errors, ['"external" is only for loop mode']);
+      }],
+      ['validateDesired: a local comment\'s line may move; a GitHub comment\'s may not', () => {
+        const anchors = new Map([['a.go', { RIGHT: new Map([[2, 0], [3, 0]]), LEFT: new Map() }]]);
+        const live = { id: 'r', body: '', comments: [{ id: 'c1', path: 'a.go', line: 2, body: 'agent text' }] };
+        const tagged = L.tagOrigins(live, live);
+        tagged.comments.push(...LP.loopComments({ ...LP.emptyLoop(), comments: [{ id: 'L1', path: 'a.go', line: 3, side: 'RIGHT', startLine: null, startSide: null, subjectType: 'LINE', body: 'x' }] }));
+        const loop = { externalIds: new Set(), externalThreads: new Set() };
+        const v = (comments) => L.validateDesired({ ...PRIO, comments, audit: [], external: [] }, tagged, new Set(), anchors, '', { loop });
+        const ok = v([{ id: 'c1' }, { id: 'L1', line: 2 }]);
+        assert.equal(ok.ok, true, ok.errors?.join());
+        assert.deepEqual(ok.plan.edits, [{ id: 'L1', body: 'x', line: 2, side: 'RIGHT', startLine: null, startSide: null }]);
+        assert.match(v([{ id: 'c1', line: 3 }, { id: 'L1' }]).errors.join(), /comment c1: only the loop's own comments can move lines/);
+        assert.match(v([{ id: 'c1' }, { id: 'L1', line: 40 }]).errors.join(), /line 40 of a\.go is not in diff\.patch/);
+      }],
       ['loop: takeBack keeps a fromLiran reply Liran edited', () => {
         const l = { ...LP.emptyLoop(), written: { PRRT_a: { githubId: 'g3', kind: 'reply', body: 'thanks', fromLiran: true, author: 'ext', quote: 'q' } } };
         const r = LP.takeBack(l, { comments: [tag('g3', 'liran-added', 'thanks!', { threadId: 'PRRT_a' })] });

@@ -395,6 +395,7 @@ function shapeErrors(d, saved) {
       if (typeof e.id !== 'string') errs.push(`${at}.id must be a string`);
       if (e.body !== undefined && typeof e.body !== 'string') errs.push(`${at}.body must be a string`);
       if (e.reason !== undefined && !nonEmpty(e.reason)) errs.push(`${at}.reason must be a non-empty string`);
+      if (e.line !== undefined && !Number.isInteger(e.line)) errs.push(`${at}.line must be an integer`);
     } else if ('replyTo' in e) {
       if (typeof e.replyTo !== 'string') errs.push(`${at}.replyTo must be a string`);
       if (!nonEmpty(e.body)) errs.push(`${at} (reply) needs a non-empty "body"`);
@@ -444,10 +445,37 @@ export const openFindings = (threads, me, draftIds = new Set()) => threads
   .filter((t) => !t.isResolved && !t.isOutdated && t.comments.nodes.length && t.comments.nodes.every((c) => c.author?.login === me)
     && !draftIds.has(t.comments.nodes[0].id) && RATED.test(ownText(t.comments.nodes[0].body)))
   .map((t) => ({ id: t.id, path: t.path, line: t.line ?? t.originalLine }));
-export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [] } = {}) {
+// The external comments on a PR: review threads anyone but Liran, a bot or an ignored author took part in, and
+// their issue comments and submitted reviews with a body. `issueComments` and `reviews` are REST rows, `threads`
+// the GraphQL review threads. Ids are the thread's, or the comment's or review's node id.
+export function externalOf({ issueComments = [], reviews = [], threads = [] }, opts) {
+  const theirs = (login, type) => !!login && !ignored(login, opts) && !isBot({ author: login, authorType: type });
+  const out = [];
+  for (const t of threads) {
+    const cs = t.comments.nodes;
+    const by = cs.find((c) => theirs(c.author?.login));
+    if (!by) continue;
+    out.push({ id: t.id, kind: 'thread', author: by.author.login, path: t.path, line: t.line ?? t.originalLine ?? null,
+      quote: cs.map((c) => `**${c.author?.login ?? 'ghost'}**: ${c.body}`).join('\n'), at: Math.max(...cs.map((c) => Date.parse(c.createdAt))) });
+  }
+  for (const c of issueComments) {
+    if (theirs(c.user?.login, c.user?.type)) out.push({ id: c.node_id, kind: 'issue', author: c.user.login, quote: c.body, at: Date.parse(c.updated_at ?? c.created_at) });
+  }
+  for (const r of reviews) {
+    if (r.state !== 'PENDING' && nonEmpty(r.body) && theirs(r.user?.login, r.user?.type)) out.push({ id: r.node_id, kind: 'review', author: r.user.login, quote: r.body, at: Date.parse(r.submitted_at) });
+  }
+  return out;
+}
+
+const TAKES = ['change', 'no-change'];
+
+// `loop` (loop mode: Liran's own PR with a fixer): `externalIds`, the external comments the reviewer may judge, and
+// `externalThreads`, the external reviewers' threads, which it never replies to itself.
+export function validateDesired(desired, tagged, threadIds, anchors, previousSummary = '', { saved = false, previousBrief = '', openFindings = [], loop = null } = {}) {
   const shape = shapeErrors(desired, saved);
   if (shape.length) return { ok: false, errors: shape };
   const errors = [];
+  if (!loop && desired.external !== undefined) return { ok: false, errors: ['"external" is only for loop mode'] };
   const seen = new Set();
   const once = (id) => (seen.has(id) ? (errors.push(`comment ${id} appears more than once in comments/removed`), false) : seen.add(id));
   const byId = new Map(tagged.comments.map((c) => [c.id, c]));
@@ -464,6 +492,14 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       const c = byId.get(e.id);
       if (!c) { errors.push(`unknown comment id ${e.id}`); continue; }
       kept.add(e.id);
+      if (e.line !== undefined) {
+        if (!/^L\d+$/.test(c.id)) { errors.push(`comment ${c.id}: only the loop's own comments can move lines`); continue; }
+        const side = e.side ?? c.side ?? 'RIGHT';
+        if (hunkOf(c.path, side, e.line) === undefined) { errors.push(`comment ${c.id}: line ${e.line} of ${c.path} is not in diff.patch`); continue; }
+        const range = e.start_line != null && e.start_line < e.line && (e.start_side ?? side) === side && hunkOf(c.path, side, e.start_line) === hunkOf(c.path, side, e.line);
+        plan.edits.push({ id: c.id, body: e.body ?? c.body, line: e.line, side, startLine: range ? e.start_line : null, startSide: range ? side : null });
+        continue;
+      }
       if (e.body === undefined || e.body === c.body) continue;
       if (c.origin === 'agent') { plan.edits.push({ id: c.id, body: e.body }); continue; }
       if (!nonEmpty(e.reason)) { errors.push(`editing ${c.origin} comment ${c.id} needs a reason`); continue; }
@@ -471,7 +507,8 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       plan.edits.push({ id: c.id, body: e.body });
       change(c, 'edited', e.reason, e.body);
     } else if ('replyTo' in e) {
-      if (threadIds.has(e.replyTo)) plan.replies.push({ threadId: e.replyTo, body: e.body });
+      if (loop?.externalThreads.has(e.replyTo)) errors.push(`replyTo ${e.replyTo} is an external reviewer's thread: in loop mode, put your take in "external"`);
+      else if (threadIds.has(e.replyTo)) plan.replies.push({ threadId: e.replyTo, body: e.body });
       else errors.push(`unknown thread ${e.replyTo}`);
     } else {
       // ponytail: a file with no hunk (binary, or renamed unchanged) can't take a comment; list such files from the diff if one needs it.
@@ -528,6 +565,21 @@ export function validateDesired(desired, tagged, threadIds, anchors, previousSum
       for (const c of tagged.comments) {
         if (c.origin === 'agent' || audited.has(c.id) || touched.has(c.id)) continue;
         errors.push(`"audit" needs an entry for ${c.origin} comment ${c.id} (${c.path}${c.line == null ? '' : `:${c.line}`}): {"id": "${c.id}", "verdict": "agree" or "doubt", ...}`);
+      }
+    }
+  }
+  if (loop) {
+    if (!Array.isArray(desired.external)) errors.push('loop mode needs "external": one {"id", "take", "note"} for each external comment that still needs a response, [] when none does');
+    else {
+      plan.external = [];
+      const judged = new Set();
+      for (const [i, x] of desired.external.entries()) {
+        if (!isObj(x) || !loop.externalIds.has(x.id)) { errors.push(`external[${i}]: ${x?.id} is not an external comment in discussion.md`); continue; }
+        if (judged.has(x.id)) { errors.push(`external[${i}]: ${x.id} appears more than once`); continue; }
+        judged.add(x.id);
+        if (!TAKES.includes(x.take)) errors.push(`external[${i}]: "take" must be "change" or "no-change"`);
+        if (!nonEmpty(x.note)) errors.push(`external[${i}]: "note" must say what should change, or why no change is needed`);
+        plan.external.push({ id: x.id, take: x.take, note: x.note });
       }
     }
   }

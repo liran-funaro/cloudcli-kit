@@ -22,7 +22,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { decisionOf, draftOpen, DISCLOSURE, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
+import { decisionOf, draftOpen, DISCLOSURE, externalOf, PRIORITIES, PRIORITY_LABELS } from './logic.mjs';
 
 // Hide only the node:sqlite ExperimentalWarning.
 const emit = process.emitWarning;
@@ -153,10 +153,10 @@ export async function discussion(repo, number, sinceMs = 0) {
   const mark = (at) => (Date.parse(at) > sinceMs ? ' **new**' : '');
   const quote = (s) => (s || '').split('\n').map((l) => `> ${l}`).join('\n');
   const out = [`# Discussion on ${repo}#${number}`, '', '## Issue comments', ''];
-  for (const c of ic) out.push(`### ${c.user.login}, ${c.created_at}${mark(c.updated_at)}`, quote(c.body), '');
+  for (const c of ic) out.push(`### ${c.user.login}, ${c.created_at} (id ${c.node_id})${mark(c.updated_at)}`, quote(c.body), '');
   out.push('## Reviews', '');
   for (const r of rv.filter((x) => x.state !== 'PENDING')) {
-    out.push(`### ${r.user.login}, ${r.state}, ${r.submitted_at}${mark(r.submitted_at)}`, quote(r.body), '');
+    out.push(`### ${r.user.login}, ${r.state}, ${r.submitted_at} (id ${r.node_id})${mark(r.submitted_at)}`, quote(r.body), '');
   }
   out.push('## Review threads', '');
   for (const t of th) {
@@ -164,6 +164,16 @@ export async function discussion(repo, number, sinceMs = 0) {
     for (const c of t.comments.nodes) out.push(`**${c.author?.login ?? 'ghost'}**, ${c.createdAt}${mark(c.createdAt)}`, quote(c.body), '');
   }
   return out.join('\n');
+}
+
+// The PR's external comments (logic.mjs externalOf), from the same three sources as discussion().
+export async function externalComments(repo, number, opts) {
+  const [issueComments, reviews, th] = await Promise.all([
+    rest(`repos/${repo}/issues/${number}/comments?per_page=100`),
+    rest(`repos/${repo}/pulls/${number}/reviews?per_page=100`),
+    threads(repo, number),
+  ]);
+  return externalOf({ issueComments, reviews, threads: th }, opts);
 }
 
 const PENDING_Q = `query($owner:String!,$name:String!,$number:Int!,$me:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){
