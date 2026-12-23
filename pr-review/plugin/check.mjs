@@ -2289,12 +2289,21 @@ for (const [name, fn] of tests) {
         w.io.externalComments = async () => structuredClone(w.external);
         // Deletes leave the draft, as they would on GitHub.
         const apply = w.io.applyPlan;
+        let gid = 0;
         w.io.applyPlan = async (a) => {
           const r = await apply(a);
           const gone = new Set(a.plan.deletes);
           w.draft.comments = w.draft.comments.filter((x) => !gone.has(x.id));
+          // New threads and replies land in the draft with an id, as io.applyPlan records it.
+          for (const t of [...a.plan.threads, ...a.plan.replies]) {
+            t.createdId = `g${++gid}`;
+            w.draft.comments.push({ id: t.createdId, threadId: t.threadId ?? `T-${t.createdId}`, path: t.path ?? 'a.go', line: t.line ?? null, side: t.side ?? 'RIGHT',
+              startLine: t.startLine ?? null, startSide: t.startSide ?? null, originalLine: t.line ?? null, subjectType: t.subjectType ?? 'LINE', body: t.body });
+          }
           return r;
         };
+        w.posted = () => JSON.parse(fs.readFileSync(path.join(w.record, 'posted.json'), 'utf8'));
+        w.writes = () => (w.calls.applyPlan ?? []).filter((x) => x.plan.threads.length || x.plan.replies.length).map((x) => x.plan);
         w.loop = () => JSON.parse(fs.readFileSync(path.join(w.record, 'loop-draft.json'), 'utf8'));
         w.setLoop = (l) => { fs.mkdirSync(w.record, { recursive: true }); fs.writeFileSync(path.join(w.record, 'loop-draft.json'), JSON.stringify({ ...LP.emptyLoop(), ...l })); };
         w.setPosted = (comments) => { fs.mkdirSync(w.record, { recursive: true }); fs.writeFileSync(path.join(w.record, 'posted.json'), JSON.stringify({ id: 'R', body: '', marked: true, comments })); };
@@ -2653,6 +2662,95 @@ for (const [name, fn] of tests) {
           await w.round();
           assert.deepEqual([w.loop().replies.PRRT_a, w.loop().written], [undefined, {}]);
         }],
+        ...(() => {
+          // A loop on #1 with no pending comment of his: L1 at a.go:3, and an external reviewer's thread.
+          const EXT = { id: 'PRRT_e', kind: 'thread', author: 'ext', path: 'a.go', line: 5, quote: '**ext**: please rename', at: T };
+          const rv = (o = {}) => block({ body: 'review', comments: [], audit: [], external: [], ...o });
+          const first = rv({ comments: [{ path: 'a.go', line: 3, body: 'off by one' }], external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] });
+          const rest = (replies, o = {}) => {
+            const w = mkFix({ replies, ...o });
+            w.draft.comments = [];
+            w.external = [EXT];
+            w.next = async (h) => { w.drop(h); await S.sweepInbox(w.deps); await S.settled(); await S.fixSettled(); }; // the sweep starts the run
+            return w;
+          };
+          return [
+            ['rest: the loop writes its items and resolved replies to the draft once', async () => {
+              const w = rest([first, rv({ comments: [{ id: 'L1' }] })]);
+              await w.round();
+              await w.next({ waiting: [{ id: 'L1', question: 'why?' }], fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] });
+              assert.equal(w.pr1().fixState, 'waiting-for-you');
+              const writes = w.writes();
+              assert.equal(writes.length, 1, 'one write, at the rest');
+              assert.match(writes[0].threads[0].body, /^<sub>🤖 AI-generated<\/sub>\n\noff by one\n\n\*\*The fixer asks:\*\* why\?$/);
+              assert.deepEqual([writes[0].replies[0].threadId, writes[0].replies[0].body], ['PRRT_e', '<sub>🤖 AI-generated</sub>\n\nRenamed, thanks']);
+              const l = w.loop();
+              assert.deepEqual([Object.keys(l.written).sort(), l.active, l.comments], [['L1', 'PRRT_e'], false, []]);
+              assert.deepEqual(w.posted().comments.map((x) => [x.id, x.liran]), [['g1', false], ['g2', false]]);
+              assert.match(w.pr1().statusDetail, /1 reply in your draft/);
+            }],
+            ['rest: a waiting external comment gets no reply', async () => {
+              const keep = rv({ external: [{ id: 'PRRT_e', take: 'change', note: 'the reply misses the point' }] });
+              const w = rest([rv({ external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] }), keep, keep]);
+              await w.round();
+              await w.next({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Done' }] });
+              await w.next({ waiting: [{ id: 'PRRT_e', question: 'rename to what?' }] });
+              assert.equal(w.pr1().fixState, 'waiting-for-you');
+              assert.deepEqual(w.writes().flatMap((x) => x.replies), [], 'no reply while it waits for Liran');
+            }],
+            ['rest: a fromLiran reply is written unmarked and recorded as his', async () => {
+              const w = rest([rv({ external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] }), rv()]);
+              await w.round();
+              await w.next({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, as you asked', fromLiran: true }] });
+              assert.equal(w.pr1().fixState, 'done');
+              assert.equal(w.writes()[0].replies[0].body, 'Renamed, as you asked');
+              assert.deepEqual(w.posted().comments.map((x) => [x.id, x.liran]), [['g1', true]]);
+            }],
+            ['rest: an issue comment\'s reply goes to the summary', async () => {
+              const w = rest([rv({ external: [{ id: 'IC_1', take: 'no-change', note: 'docs are in the PR' }] }), rv({ body: 'the summary' })]);
+              w.external = [{ id: 'IC_1', kind: 'issue', author: 'ext', quote: 'and the docs?', at: T }];
+              await w.round();
+              await w.next({ disputed: [{ id: 'IC_1', why: 'they are in', reply: 'The docs are in docs/x.md' }] });
+              assert.deepEqual(w.writes(), [], 'nothing on a thread');
+              const summary = fs.readFileSync(path.join(w.record, 'summary.md'), 'utf8');
+              assert.match(summary, /^the summary\n\n> @ext: and the docs\?\n\n<sub>🤖 AI-generated<\/sub>\n\nThe docs are in docs\/x\.md$/);
+            }],
+            ['rest: a fixer error after the head moved writes line items on their file', async () => {
+              const w = rest([first], { fixer: async () => ({ status: 200, text: 'done' }) });
+              await w.round();
+              assert.equal(w.pr1().fixState, 'error');
+              w.io.prHead = async () => 'h2';
+              await S.pollOnce(w.deps);
+              const t = w.writes()[0]?.threads[0];
+              assert.deepEqual([t?.subjectType, t?.path], ['FILE', 'a.go']);
+              assert.match(t.body, /\n\n\(line 3\) off by one$/);
+              assert.equal(w.pr1().fixRestDue, undefined);
+            }],
+            ['rest: a secret in a reply writes nothing', async () => {
+              const w = rest([rv({ external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] }), rv()]);
+              await w.round();
+              await w.next({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'use cloudcli-key-123456' }] });
+              assert.deepEqual(w.writes(), []);
+              assert.deepEqual([w.pr1().fixState, w.pr1().fixError], ['error', 'secret in the loop\'s draft (value of apiKey)']);
+            }],
+            ['rest: unassign writes the draft before it clears the loop', async () => {
+              const w = rest([first]);
+              await w.round();
+              await w.assign(null);
+              assert.match(w.writes()[0]?.threads[0]?.body ?? '', /off by one/);
+              assert.deepEqual(Object.keys(w.pr1()).filter((k) => k.startsWith('fix')), []);
+            }],
+            ['rest: not-pushed writes nothing', async () => {
+              const w = rest([first]);
+              await w.round();
+              w.io.prHead = async () => 'h1';
+              w.drop({ head: 'h9', fixed: [{ id: 'L1', note: 'in h9' }] });
+              await S.sweepInbox(w.deps);
+              assert.equal(w.pr1().fixState, 'not-pushed');
+              assert.deepEqual(w.writes(), []);
+            }],
+          ];
+        })(),
       ];
     })(),
     ['run: the org\'s other repos are refreshed, opened read-only to the session and listed in pr.md; one that fails is left out', async () => {
@@ -2704,6 +2802,14 @@ for (const [name, fn] of tests) {
         return { w, sent, log, e: w.pr1() };
       };
       return [
+        ['applyPlan records the id of each comment it creates', async () => {
+          let n = 0;
+          const send = async (query) => (/AddPullRequestReviewThreadInput/.test(query) ? { addPullRequestReviewThread: { thread: { comments: { nodes: [{ id: `g${++n}` }] } } } }
+            : /AddPullRequestReviewThreadReplyInput/.test(query) ? { addPullRequestReviewThreadReply: { comment: { id: `g${++n}` } } } : {});
+          const plan = { deletes: [], edits: [], replies: [{ key: 'PRRT_e', threadId: 't1', body: 'r' }], threads: [{ key: 'L1', path: 'a.go', subjectType: 'FILE', body: 'f' }] };
+          await realIo.applyPlan({ prNodeId: 'P', reviewId: 'R', headSha: 'h', plan, send });
+          assert.deepEqual([plan.threads[0].createdId, plan.replies[0].createdId], ['g1', 'g2']);
+        }],
         ['write order: additive first, deletes last, and the review body is never written', async () => {
           const sent = [];
           const inputs = [];

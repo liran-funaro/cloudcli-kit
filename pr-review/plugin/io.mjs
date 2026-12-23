@@ -246,11 +246,14 @@ export async function applyPlan({ prNodeId, reviewId, headSha, plan, send = gql 
     const file = t.subjectType === 'FILE';
     const input = { pullRequestReviewId: reviewId, path: t.path, body: t.body, ...(file ? { subjectType: 'FILE' } : { line: t.line, side: t.side }) };
     if (!file && t.startLine != null) Object.assign(input, { startLine: t.startLine, startSide: t.startSide });
-    await step(file ? `thread ${t.path}` : `thread ${t.path}:${t.line}`, 'mutation($input:AddPullRequestReviewThreadInput!){addPullRequestReviewThread(input:$input){clientMutationId}}', input);
+    const d = await step(file ? `thread ${t.path}` : `thread ${t.path}:${t.line}`,
+      'mutation($input:AddPullRequestReviewThreadInput!){addPullRequestReviewThread(input:$input){thread{comments(first:1){nodes{id}}}}}', input);
+    t.createdId = d?.addPullRequestReviewThread?.thread?.comments?.nodes?.[0]?.id; // the fix loop's id map (loop.mjs)
   }
   for (const r of plan.replies) {
-    await step(`reply ${r.threadId}`, 'mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){clientMutationId}}',
+    const d = await step(`reply ${r.threadId}`, 'mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){comment{id}}}',
       { pullRequestReviewId: reviewId, pullRequestReviewThreadId: r.threadId, body: r.body });
+    r.createdId = d?.addPullRequestReviewThreadReply?.comment?.id;
   }
   for (const e of plan.edits) {
     await step(`edit ${e.id}`, 'mutation($input:UpdatePullRequestReviewCommentInput!){updatePullRequestReviewComment(input:$input){clientMutationId}}',

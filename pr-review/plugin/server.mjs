@@ -159,7 +159,7 @@ export async function pollOnce(deps) {
       const { needed, reasons } = L.needsRun(state.prs[key], pr, events[i], opts);
       // Never his own PR's sessions: those are his work on it, not a review to continue.
       const e = (state.prs[key] ??= { key, repo, number: pr.number, status: 'new', importable: first && pr.author !== opts.me, changedAt: now });
-      Object.assign(e, { title: pr.title, headRef: pr.headRef, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
+      Object.assign(e, { title: pr.title, headRef: pr.headRef, nodeId: pr.nodeId, author: pr.author, association: pr.association, draft: pr.draft, approved: !!pr.approved, // display only: runs ignore it
         mode: L.chooseMode(pr.association, cfg.trustedAssociations), updatedAt: now });
       const blocked = L.authorBlocked(pr, cfg, opts.me);
       if (blocked) e.authorBlocked = true;
@@ -221,6 +221,7 @@ export async function pollOnce(deps) {
     }
   }
   await syncEnded(state, cfg, deps, errors);
+  await restsDue(deps, errors);
   // A fixer request that never got in (409, a restart): the same round, sent again.
   for (const e of Object.values(state.prs)) {
     if (e.fixOpen && e.fixUndelivered && !BUSY.includes(e.status)) await nextRound(e, deps, { resend: true }).catch((err) => errors.push(`${e.key}: fix loop: ${err.message}`));
@@ -435,7 +436,7 @@ async function review(e, cfg, deps, run) {
     const liranChanges = await write(e, c, v, deps, me, files.answer);
     delete e.fixHandoffs; // reviewed: the next handoff.md starts from the next hand-off
     const pub = await publishAfterRun(e, cfg, deps, me, secrets, run);
-    if (e.author === me && e.fixerSessionId) await nextRound(e, deps, { head: c.head }).catch((err) => run.details.push(`fix loop: ${err.message}`.slice(0, 300)));
+    if (e.author === me && e.fixerSessionId) await nextRound(e, deps, { head: c.head, details: run.details }).catch((err) => run.details.push(`fix loop: ${err.message}`.slice(0, 300)));
     return {
       status: 'reviewed', statusDetail: run.details.join('; '), lastReviewedSha: e.answeredSha, lastEventAt: e.answeredEventAt,
       lastRunLiranChanges: liranChanges, needsRun: false, reasons: [], skillsTree: c.skillsTree, ...pub, // `published` stands when nothing was left to publish
@@ -995,7 +996,7 @@ function startNext(deps) {
   sched.runP = (review ? runOne(key, deps) : rankOne(key, deps)).catch((err) => console.error('pr-review:', err)).finally(() => {
     Object.assign(sched, { running: null, ranking: false, runP: null });
     sched.skip.add(key); // a PR runs at most once between polls (409s and early failures retry on the next one)
-    return sweepInbox(deps).catch((err) => console.error('pr-review: inbox:', err)).then(() => startNext(deps)); // a hand-off that came during the run
+    return sweepInbox(deps).catch((err) => console.error('pr-review: inbox:', err)).then(() => restsDue(deps)).then(() => startNext(deps)); // a hand-off that came during the run
   });
 }
 // ---- The fix loop (Liran's own PRs; the rules are in fix.mjs)
@@ -1006,7 +1007,7 @@ const HANDOFF = `node ${path.join(HERE, 'handoff.mjs')}`;
 
 // After a review (or on assigning, or Continue): ask the fixer about the draft's open comments, if any.
 // `resend`: the open round's request again, after a 409 or a restart.
-async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } = {}) {
+async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha, details = null } = {}) {
   if (!e.fixerSessionId || e.ended || L.TERMINAL.includes(e.status)) return;
   if (handoffWaiting(e, deps)) return; // the fixer already answered: its sweep queues the review, and the request comes after it
   const file = path.join(recordDir(deps, e.repo, e.number), 'fix-request.json');
@@ -1027,6 +1028,7 @@ async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } =
     const external = loop.external.filter((x) => byId.has(x.id)).map((x) => ({ ...byId.get(x.id), take: x.take, note: x.note }));
     const next = F.afterReview(e, [...comments.map((c) => c.id), ...external.map((x) => x.id)]);
     Object.assign(e, { fixWaiting: next.fixWaiting, fixDisputes: next.fixDisputes, fixState: next.fixState, fixRound: next.fixRound });
+    if (!next.request && !e.fixOpen && REST.includes(next.fixState)) await restLoop(e, deps, { head, details }); // nothing left for the fixer
     if (next.request) {
       request = { key: e.key, round: next.fixRound + 1, head: head ?? null,
         comments: comments.map((c) => ({ id: c.id, path: c.path, line: c.line, body: c.body, waiting: e.fixWaiting.includes(c.id) })),
@@ -1046,11 +1048,11 @@ async function nextRound(e, deps, { resend = false, head = e.lastReviewedSha } =
   const p = deps.io.runAgent({ url: `${cfg.cloudcliUrl}/api/agent`, apiKey: cfg.apiKey, projectPath: e.fixerFolder, sessionId, message, mode: 'auto' })
     .then((r) => {
       if (e.fixerSessionId !== sessionId || e.fixRound !== round || !e.fixOpen) return; // unassigned, changed, a newer round, or answered
-      if (r.status === 404) Object.assign(e, { fixState: 'error', fixError: 'fixer session not found', fixOpen: false, fixUndelivered: false });
+      if (r.status === 404) Object.assign(e, { fixState: 'error', fixError: 'fixer session not found', fixOpen: false, fixUndelivered: false, fixRestDue: true });
       else if (r.status >= 200 && r.status < 300) {
         // Its turn is over (or Liran stopped it): with no hand-off, the round would wait for ever and hold the PR's reviews.
         if (handoffWaiting(e, deps)) e.fixUndelivered = false;
-        else Object.assign(e, { fixState: 'error', fixError: 'the fixer ended its turn without a hand-off', fixOpen: false, fixUndelivered: false });
+        else Object.assign(e, { fixState: 'error', fixError: 'the fixer ended its turn without a hand-off', fixOpen: false, fixUndelivered: false, fixRestDue: true });
       }
       else {
         e.fixUndelivered = true; // 409: Liran is mid-turn there; sent again on a later poll
@@ -1083,6 +1085,77 @@ async function activeLoop(e, deps, me) {
   }
   writeLoop(deps, e, r.loop);
   return r.loop;
+}
+
+const REST = ['done', 'waiting-for-you', 'paused']; // with 'error' (the fixer's callback) and unassign, the loop rests
+
+// The loop rests: what it holds goes to his draft once, for him to review. Waiting items carry the fixer's question; a
+// resolved external comment its reply (unmarked when the words are Liran's), an issue comment's or review's in the summary.
+async function restLoop(e, deps, { head = null, details = null } = {}) {
+  const { io } = deps;
+  const loop = readLoop(deps, e);
+  delete e.fixRestDue;
+  if (!loop.active) return;
+  const me = await login(deps);
+  const cfg = normalizeConfig(deps.config);
+  const rec = recordDir(deps, e.repo, e.number);
+  const now = head ?? (await io.prHead(e.repo, e.number));
+  const questions = {};
+  for (const f of fs.readdirSync(rec).filter((x) => /^handoff-.*\.json$/.test(x)).sort()) {
+    for (const w of io.readJson(path.join(rec, f), null)?.waiting ?? []) questions[w.id] = w.question;
+  }
+  const plan = LP.restPlan(loop, { fixWaiting: e.fixWaiting ?? [], questions, moved: !!loop.head && now !== loop.head });
+  const leaked = L.findSecrets([...plan.threads, ...plan.replies].map((x) => x.body).concat(plan.summary).join('\n'), await secretsFor(cfg, deps));
+  if (leaked) {
+    Object.assign(e, { fixState: 'error', fixError: `secret in the loop's draft (value of ${leaked})` });
+    save(deps);
+    return;
+  }
+  const live = await io.pendingReview(e.repo, e.number, me);
+  const before = L.tagOrigins(live, io.readJson(path.join(rec, 'posted.json'), null));
+  const created = {};
+  let failed = null;
+  if (plan.threads.length || plan.replies.length) {
+    try {
+      await io.applyPlan({ prNodeId: e.nodeId, reviewId: live?.id, headSha: now, plan: { threads: plan.threads, replies: plan.replies, edits: [], deletes: [] } });
+    } catch (err) {
+      failed = err;
+    }
+    for (const x of [...plan.threads, ...plan.replies]) if (x.createdId) created[x.key] = x.createdId;
+  }
+  const summaryFile = path.join(rec, 'summary.md');
+  const summary = io.readText(summaryFile, '');
+  const add = plan.summary.filter((x) => !summary.includes(x));
+  if (add.length) fs.writeFileSync(summaryFile, [summary.trimEnd(), ...add].filter(Boolean).join('\n\n'));
+  // posted.json: the new comments are the plugin's, but a reply in Liran's words.
+  const his = new Set([...before.comments.filter((x) => x.origin !== 'agent').map((x) => x.id),
+    ...plan.replies.filter((x) => loop.replies[x.key]?.fromLiran && created[x.key]).map((x) => created[x.key])]);
+  const edited = new Set(before.comments.filter((x) => x.origin === 'liran-edited').map((x) => x.id));
+  if (Object.keys(created).length) io.writeJsonAtomic(path.join(rec, 'posted.json'), { ...postedFrom(await io.pendingReview(e.repo, e.number, me), his, edited), marked: true });
+  const after = LP.afterRest(loop, created, plan);
+  if (failed) { // what landed is recorded; the rest is written on a later poll
+    writeLoop(deps, e, { ...after, active: true });
+    e.fixRestDue = true;
+    (details ?? []).push(`fix loop: writing the draft failed: ${failed.message}`.slice(0, 300));
+    save(deps);
+    return;
+  }
+  writeLoop(deps, e, after);
+  const n = Object.values(after.written).filter((x) => x.kind === 'reply').length + plan.summary.length;
+  if (n) {
+    const note = `${n} repl${n === 1 ? 'y' : 'ies'} in your draft`;
+    if (details) details.push(note);
+    else e.statusDetail = [e.statusDetail, note].filter(Boolean).join('; ');
+  }
+  save(deps);
+}
+
+// Rests the fixer's callback or a failed write left due, for PRs not running now.
+async function restsDue(deps, errors = []) {
+  for (const e of Object.values(stateOf(deps).prs)) {
+    if (!e.fixRestDue || BUSY.includes(e.status) || sched.running === e.key) continue;
+    await restLoop(e, deps).catch((err) => errors.push(`${e.key}: fix loop: ${err.message}`));
+  }
 }
 
 // loop.md: the reviewer's takes on external comments so far, and the fixer's replies.
@@ -1188,7 +1261,7 @@ async function fixerSessions(deps, key) {
 }
 
 const FIX_FIELDS = ['fixerSessionId', 'fixerFolder', 'fixerName', 'fixRound', 'fixState', 'fixWaiting', 'fixDisputes', 'fixOpen', 'fixUndelivered',
-  'fixError', 'fixRequestHead', 'fixHead', 'fixHandoffs'];
+  'fixError', 'fixRequestHead', 'fixHead', 'fixHandoffs', 'fixRestDue'];
 
 // Assign (a session id) or unassign (null) the fixer of one of Liran's PRs.
 async function assignFixer(deps, key, sessionId) {
@@ -1197,6 +1270,7 @@ async function assignFixer(deps, key, sessionId) {
   if (e.author !== (await login(deps))) return { error: 'a fixer is only for your own PRs' };
   const s = sessionId === null ? null : (await fixerSessions(deps, key)).find((x) => x.sessionId === sessionId);
   if (sessionId !== null && !s) return { error: `${sessionId} is not one of your sessions` }; // the current fixer stays
+  if (e.fixerSessionId && readLoop(deps, e).active) await restLoop(e, deps); // what the loop holds goes to his draft first
   for (const f of FIX_FIELDS) delete e[f];
   if (s) {
     Object.assign(e, { fixerSessionId: s.sessionId, fixerFolder: s.folder, fixerName: s.name, fixRound: 0, fixWaiting: [], fixDisputes: {} });
