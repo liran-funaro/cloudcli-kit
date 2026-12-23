@@ -9,7 +9,8 @@ const LISTS = { fixed: 'note', disputed: 'why', waiting: 'question' };
 // A hand-off file's faults, against the request it answers; [] when it is good.
 export function validateHandoff(h, request) {
   if (!h || typeof h !== 'object' || Array.isArray(h)) return ['the hand-off must be a JSON object'];
-  const known = new Set((request?.comments ?? []).map((c) => c.id));
+  const external = new Set((request?.external ?? []).map((c) => c.id));
+  const known = new Set([...(request?.comments ?? []).map((c) => c.id), ...external]);
   const errors = [];
   const seen = new Map();
   for (const [list, text] of Object.entries(LISTS)) {
@@ -25,6 +26,9 @@ export function validateHandoff(h, request) {
       }
       if (typeof item[text] !== 'string' && list !== 'fixed') errors.push(`${list} ${item.id} needs "${text}"`);
       if (!known.has(item.id)) errors.push(`${item.id} is not a comment in the request`);
+      else if (external.has(item.id) && list !== 'waiting' && typeof item.reply !== 'string') errors.push(`${item.id} is an external comment: give its "reply"`);
+      else if (!external.has(item.id) && item.reply !== undefined) errors.push(`${item.id} is not an external comment: "reply" is only for those`);
+      if (item.fromLiran !== undefined && typeof item.fromLiran !== 'boolean') errors.push(`${item.id}: "fromLiran" must be true or false`);
       if (seen.has(item.id) && seen.get(item.id) !== list) errors.push(`${item.id} is in two lists`);
       seen.set(item.id, list);
     }
@@ -68,11 +72,20 @@ export function afterReview(e, draftIds) {
 const quote = (text) => String(text ?? '').split('\n').map((l) => `> ${l}`).join('\n');
 
 // The message sent into the fixer's session.
-export function requestMessage({ key, branch, head, comments, command }) {
+// `external`: the external reviewers' comments to answer, each with the reviewer's take.
+export function requestMessage({ key, branch, head, comments, external = [], command }) {
   return [
-    `The review of your PR ${key} (branch \`${branch}\`, head ${head}) left these pending comments. You are the fixer for this PR: work on them, then hand off to the reviewer.`,
+    `The review of your PR ${key} (branch \`${branch}\`, head ${head}) left these comments. You are the fixer for this PR: work on them, then hand off to the reviewer.`,
     '',
     ...comments.flatMap((c) => [`- ${c.id} ${c.path ?? '(the PR)'}${c.line ? `:${c.line}` : ''}`, quote(c.body), '']),
+    ...(external.length ? [
+      "External reviewers' comments (their own words, then the reviewer's take on them; the take may argue that no change is needed, and the call is yours):",
+      '',
+      ...external.flatMap((x) => [`- ${x.id} by ${x.author}${x.path ? `, ${x.path}${x.line ? `:${x.line}` : ''}` : ''}`, quote(x.quote),
+        `The reviewer's take: ${x.take === 'no-change' ? 'no change needed' : 'change needed'} — ${x.note}`, '']),
+      'Each external comment you fix, or answer without a change (disputed), needs "reply": the text for its reviewer, written as Liran\'s account would answer. Set "fromLiran": true only when Liran gave you its words. Nothing is posted until Liran publishes his draft.',
+      '',
+    ] : []),
     'For each comment:',
     '- A simple fix: make it, commit and push.',
     '- A comment you think is wrong: dispute it, with the reason.',
@@ -82,13 +95,15 @@ export function requestMessage({ key, branch, head, comments, command }) {
     '',
     '```json',
     '{ "fixed": [{ "id": "<id>", "note": "what changed, and the commit" }], "disputed": [{ "id": "<id>", "why": "why no change is needed" }], "waiting": [{ "id": "<id>", "question": "what Liran must decide" }], "note": "anything else for the reviewer" }',
+    ...(external.length ? ['', 'An external comment\'s entry in "fixed" or "disputed" also has "reply" (and "fromLiran": true when the words are Liran\'s).'] : []),
     '```',
     '',
     'A comment you leave out stays open for the next round. The command prints any fault in the file; fix it and run it again. After the hand-off, ask Liran your questions in plain text and end your turn: do not use the question dialog, which would keep the next round out of this session. When he answers, make the changes and hand off again with the comments you resolved: the latest hand-off counts.',
   ].join('\n');
 }
 
-const section = (title, items, text) => (items?.length ? [`### ${title}`, '', ...items.map((x) => `- ${x.id}: ${x[text] ?? ''}`), ''] : []);
+const replyLine = (x) => (typeof x.reply === 'string' ? `\n  Reply${x.fromLiran ? " (Liran's words)" : ''}: ${x.reply}` : '');
+const section = (title, items, text) => (items?.length ? [`### ${title}`, '', ...items.map((x) => `- ${x.id}: ${x[text] ?? ''}${replyLine(x)}`), ''] : []);
 
 // handoff.md for the review run: every hand-off since the last review, oldest first.
 export function handoffMd(handoffs) {

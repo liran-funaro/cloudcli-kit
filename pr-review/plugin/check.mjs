@@ -246,8 +246,17 @@ const tests = [
           assert.match(files()[0], /^O__r__1-\d+\.json$/);
           r = run({ fixed: [{ id: 'c9', note: 'x' }] });
           assert.deepEqual([r.status, /c9 is not a comment in the request/.test(r.stderr + r.stdout), files().length], [1, true, 1], 'a bad file writes nothing');
+          fs.writeFileSync(path.join(rec, 'fix-request.json'), JSON.stringify({ ...req, external: [{ id: 'PRRT_e', kind: 'thread', author: 'ext', quote: 'q', take: 'change', note: 'n', waiting: false }] }));
+          r = run({ fixed: [{ id: 'PRRT_e', note: 'renamed' }] });
+          assert.deepEqual([r.status, /give its "reply"/.test(r.stderr + r.stdout), files().length], [1, true, 1], 'an external comment fixed with no reply writes nothing');
+          r = run({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks', fromLiran: true }] });
+          assert.equal(r.status, 0, r.stderr);
+          const ext = JSON.parse(fs.readFileSync(path.join(inbox, files().sort().at(-1)), 'utf8'));
+          assert.deepEqual(ext.fixed, [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks', fromLiran: true }], 'the reply reaches the inbox');
+          for (const f of files()) fs.rmSync(path.join(inbox, f));
+          fs.writeFileSync(path.join(rec, 'fix-request.json'), JSON.stringify(req));
           r = run('{ not json');
-          assert.deepEqual([r.status, files().length], [1, 1]);
+          assert.deepEqual([r.status, files().length], [1, 0]);
           r = run({}, 'O/r#7');
           assert.deepEqual([r.status, /O\/r#7 is not a PR the plugin watches/.test(r.stderr)], [1, true]);
           state(false);
@@ -258,6 +267,44 @@ const tests = [
           fs.rmSync(home, { recursive: true, force: true });
         }
       }],
+      ...(() => {
+        const ext = { id: 'PRRT_e', kind: 'thread', author: 'ext', path: 'a.go', line: 5, quote: '**ext**: please rename\n**ext**: or not', take: 'no-change', note: 'already handled', waiting: false };
+        const xreq = { ...req, external: [ext] };
+        return [
+          ['fix: an external id fixed or disputed needs a reply', () => {
+            assert.match(F.validateHandoff({ fixed: [{ id: 'PRRT_e', note: 'renamed' }] }, xreq).join(), /PRRT_e is an external comment: give its "reply"/);
+            assert.match(F.validateHandoff({ disputed: [{ id: 'PRRT_e', why: 'fine' }] }, xreq).join(), /give its "reply"/);
+            assert.deepEqual(F.validateHandoff({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] }, xreq), []);
+            assert.deepEqual(F.validateHandoff({ waiting: [{ id: 'PRRT_e', question: 'rename to what?' }] }, xreq), [], 'waiting takes no reply');
+            assert.match(F.validateHandoff({ fixed: [{ id: 'PRRT_x', reply: 'x' }] }, xreq).join(), /PRRT_x is not a comment in the request/);
+          }],
+          ['fix: a reply on a review comment is refused', () => {
+            assert.match(F.validateHandoff({ fixed: [{ id: 'c1', reply: 'x' }] }, xreq).join(), /c1 is not an external comment: "reply" is only for those/);
+          }],
+          ['fix: fromLiran must be boolean', () => {
+            assert.match(F.validateHandoff({ fixed: [{ id: 'PRRT_e', reply: 'x', fromLiran: 'yes' }] }, xreq).join(), /"fromLiran" must be true or false/);
+            assert.deepEqual(F.validateHandoff({ fixed: [{ id: 'PRRT_e', reply: 'x', fromLiran: true }] }, xreq), []);
+          }],
+          ['fix: the request quotes the external reviewer exactly, with the reviewer\'s take', () => {
+            const m = F.requestMessage({ key: 'O/r#1', branch: 'feat', head: 'h1', comments: F.actionable(xreq, []), external: F.actionable({ comments: xreq.external }, []), command: 'node /p/handoff.mjs' });
+            assert.match(m, /External reviewers' comments/);
+            assert.match(m, /- PRRT_e by ext, a\.go:5\n> \*\*ext\*\*: please rename\n> \*\*ext\*\*: or not\nThe reviewer's take: no change needed — already handled/);
+            assert.match(m, /"reply"/);
+            assert.match(m, /fromLiran/);
+            assert.match(m, /nothing is posted until Liran publishes/i);
+            const plain = F.requestMessage({ key: 'O/r#1', branch: 'feat', head: 'h1', comments: F.actionable(req, []), external: [], command: 'node /p/handoff.mjs' });
+            assert.doesNotMatch(plain, /External reviewers/);
+          }],
+          ['fix: handoffMd shows the reply', () => {
+            const md = F.handoffMd([{ at: 0, head: 'h2', fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }], disputed: [{ id: 'PRRT_f', why: 'fine', reply: 'It is fine because…', fromLiran: true }], waiting: [] }]);
+            assert.match(md, /- PRRT_e: renamed\n  Reply: Renamed, thanks\n/);
+            assert.match(md, /- PRRT_f: fine\n  Reply \(Liran's words\): It is fine because…\n/);
+          }],
+          ['fix: applyHandoff and afterReview take external ids like any other', () => {
+            assert.deepEqual(F.applyHandoff({ fixWaiting: [] }, { waiting: [{ id: 'PRRT_e', question: 'q' }] }).fixWaiting, ['PRRT_e']);
+          }],
+        ];
+      })(),
       ['fix: the request, the hand-off for the reviewer, and the row\'s words', () => {
         const m = F.requestMessage({ key: 'O/r#1', branch: 'feat', head: 'h1abcdef', comments: F.actionable(req, ['c2']), command: 'node /p/handoff.mjs' });
         for (const t of ['O/r#1', 'feat', '- c1 a.go:3', '> nil check', '- c3 c.go', 'node /p/handoff.mjs O/r#1 <file>', 'ask Liran', 'end your turn', '"waiting"']) assert.ok(m.includes(t), t);
@@ -1396,7 +1443,7 @@ if (domAt >= 0) {
 let failures = 0;
 for (const [name, fn] of tests) {
   try {
-    fn();
+    await fn(); // the hand-off CLI test is async
     console.log('ok', name);
   } catch (e) {
     failures++;
