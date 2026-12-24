@@ -1007,7 +1007,10 @@ function startNext(deps) {
 }
 // ---- The fix loop (Liran's own PRs; the rules are in fix.mjs)
 
-const FIX_NEEDS_YOU = ['done', 'waiting-for-you', 'paused', 'not-pushed', 'error']; // only a loop that is fixing needs nothing from Liran
+const FIX_NEEDS_YOU = ['waiting-for-you', 'paused', 'not-pushed', 'error'];
+// A loop that is fixing needs nothing from Liran, and a done one only when it is his move: an approval to merge on,
+// or the fixer's replies still in his draft (the external reviewer sees nothing until he publishes them).
+const fixNeedsYou = (p) => FIX_NEEDS_YOU.includes(p.fixState) || (p.fixState === 'done' && (p.approved || p.fixReplies > 0));
 const fixCalls = new Set(); // fixer requests in flight: never awaited by a run
 const HANDOFF = `node ${path.join(HERE, 'handoff.mjs')}`;
 
@@ -1593,7 +1596,7 @@ export function statusJson(deps) {
       agentApproved: L.agentApproved(e),
       doubts: doubtsOf(e, deps),
       pending: e.status === 'reviewed' && !e.published ? pendingOf(e, deps) : [], // what the open draft holds
-    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.fixState ? FIX_NEEDS_YOU.includes(p.fixState) : (p.status === 'pending-review' || (p.agentApproved && !p.mine))) })), // what the tab badge counts; he never approves his own
+    })).map((p) => ({ ...p, needsYou: !p.draft && !p.endedAt && !p.dependsOn.length && (p.fixState ? fixNeedsYou(p) : (p.status === 'pending-review' || (p.agentApproved && !p.mine))) })), // what the tab badge counts; he never approves his own
   };
 }
 

@@ -2416,7 +2416,11 @@ for (const [name, fn] of tests) {
           assert.match(w.calls.runAgent[1].message, /the fixer handed off/);
           const e = w.pr1();
           assert.deepEqual([e.fixHandoffs, e.fixState, e.fixOpen, S.statusJson(w.deps).prs[0].statusDetail], [undefined, 'done', false, 'fix loop done'], 'nothing left: the loop is done');
-          assert.equal(S.statusJson(w.deps).prs[0].needsYou, true, 'a finished loop is Liran\'s turn: it counts in the badge');
+          assert.equal(S.statusJson(w.deps).prs[0].needsYou, false, 'a finished loop waits for the external reviewer, not for Liran');
+          const open = await w.io.listOpenPRs(REPO);
+          w.io.listOpenPRs = async () => open.map((p) => ({ ...p, approved: true })); // GitHub's reviewDecision: an external reviewer approved
+          await S.pollOnce(w.deps);
+          assert.equal(S.statusJson(w.deps).prs[0].needsYou, true, 'approved: his to merge, it counts in the badge');
         }],
         ['fix loop: unknown ids are dropped, a bad file and one for a PR with no fixer go to rejected/ with the error', async () => {
           const w = mkFix({ replies: [reply(), reply()] });
@@ -2713,6 +2717,13 @@ for (const [name, fn] of tests) {
               assert.equal(w.pr1().fixState, 'done');
               assert.equal(w.writes()[0].replies[0].body, 'Renamed, as you asked');
               assert.deepEqual(w.posted().comments.map((x) => [x.id, x.liran]), [['g1', true]]);
+            }],
+            ['rest: a finished loop with replies in his draft counts in the badge', async () => {
+              const w = rest([rv({ external: [{ id: 'PRRT_e', take: 'change', note: 'rename it' }] }), rv()]);
+              await w.round();
+              await w.next({ fixed: [{ id: 'PRRT_e', note: 'renamed', reply: 'Renamed, thanks' }] });
+              const row = S.statusJson(w.deps).prs[0];
+              assert.deepEqual([w.pr1().fixState, row.fixReplies, row.needsYou], ['done', 1, true], 'the external reviewer waits on his Publish replies');
             }],
             ['rest: an issue comment\'s reply goes to the summary', async () => {
               const w = rest([rv({ external: [{ id: 'IC_1', take: 'no-change', note: 'docs are in the PR' }] }), rv({ body: 'the summary' })]);

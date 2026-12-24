@@ -100,8 +100,10 @@ call.)*
    the **actionable** comments: every comment in the pending draft (the
    agent's and Liran's), minus those in `fixWaiting`.
 2. **None actionable:** the loop stops. The row says `waiting for you: N
-   comments need your call` (or `fix loop done` when none are left), and the
-   PR counts in the badge (`needsYou`).
+   comments need your call` (or `fix loop done` when none are left). A loop
+   that waits for him counts in the badge (`needsYou`); a done one counts
+   only once GitHub says approved, or while the fixer's replies sit unsent
+   in his draft, since otherwise it waits for the external reviewer.
 3. **Some actionable, and no round open:** the plugin writes `fix-request.json` to the PR's
    record dir and sends the fixer one message through the Agent API. It does
    **not** wait for the reply: the call runs detached from the review queue,

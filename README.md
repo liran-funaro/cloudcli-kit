@@ -1216,7 +1216,9 @@ the fixer, it hands off again and the loop picks up.
 
 While a request is out, a push or new discussion starts no review of that PR: the hand-off does.
 The loop stops when nothing actionable is left: `fix loop done`, or `waiting for you: N comments
-need your call`. Either counts in the badge; a loop that is fixing never does. A loop that stopped
+need your call`. Waiting for you counts in the badge; a loop that is fixing never does. `fix loop
+done` counts only once GitHub says the PR is approved (yours to merge) or while the fixer's replies
+sit unsent in your draft: otherwise it waits for the external reviewer, not you. A loop that stopped
 starts its round count again when a later review leaves new comments.
 
 While the review runs, a hand-off already in the inbox holds back that review's request: the fixer

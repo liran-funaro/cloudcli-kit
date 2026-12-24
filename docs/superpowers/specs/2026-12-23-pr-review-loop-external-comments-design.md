@@ -287,7 +287,10 @@ whole draft on GitHub himself.
 ### The row and the badge
 
 As today: the loop's state and counts, and the resting states count in the
-badge. At a rest, the row also says how many replies are in the draft.
+badge, except `done`: it counts only when the PR is approved (his to merge)
+or the fixer's replies are still in his draft (the external reviewer sees
+nothing until he publishes them). At a rest, the row also says how many
+replies are in the draft.
 
 ### State
 
