@@ -13,13 +13,13 @@
 #   ~/bin/cloudcli-model-check         says whether the model names still agree
 #   ~/.claude/skills/reporting-to-slack  teaches every Claude Code session to use it
 #   ~/.claude-code-ui/plugins/cost/    the tab that shows it
-#   ~/.claude-code-ui/plugins/pr-review/  the PR Reviews tab and its poller
-#   ~/.config/cloudcli/pr-review.json  its config, seeded once (mode 600, holds an API key)
+#   ~/.claude-code-ui/plugins/cloudcli-pr-review/  the PR Reviews tab, a git clone
+#                                      of its repo (PR_REVIEW_URL), pulled on every run
 #
 #   --force        overwrite ide-theme.css with the repo's copy (backs up first)
 #   --no-cost      skip the Cost tab and its report script
 #   --no-slack     skip the Slack report script and its skill
-#   --no-pr-review skip the PR Reviews plugin and its config
+#   --no-pr-review skip the PR Reviews plugin
 #   --no-apply     install the files but do not touch the package yet
 #
 # Never restarts anything: the running server and any in-flight session are left
@@ -153,47 +153,36 @@ if [[ $COST == 1 ]]; then
 fi
 
 # --- the PR Reviews tab ------------------------------------------------------
-# Copied like the Cost tab. Its config is yours (it holds an API key), so it is
-# written once, mode 600, and never printed or overwritten afterwards.
+# A git clone of its own repo, as CloudCLI's install-from-git makes one, so an
+# update is a pull. A clone with local changes or another remote is the user's
+# and is left alone. Its config is written by the tab's setup view, not here.
 if [[ $PR_REVIEW == 1 ]]; then
   echo "pr reviews:"
-  mkdir -p "$PLUGINS/pr-review"
-  for f in manifest.json index.js server.mjs logic.mjs io.mjs fix.mjs handoff.mjs loop.mjs review-prompt.md icon.svg; do
-    cp -f "$REPO/pr-review/plugin/$f" "$PLUGINS/pr-review/$f"
-  done
-  echo "  installed $PLUGINS/pr-review"
-  if [[ -e $CONF/pr-review.json ]]; then
-    echo "  keeping your $CONF/pr-review.json"
+  url=${PR_REVIEW_URL:-https://github.com/liran-funaro/cloudcli-pr-review}
+  dir=$PLUGINS/cloudcli-pr-review
+  bare() { local u=${1%/}; echo "${u%.git}"; }
+  ok=0
+  if [[ ! -e $dir ]]; then
+    mkdir -p "$PLUGINS"
+    git clone --quiet --depth 1 "$url" "$dir" && ok=1 && echo "  cloned $url into $dir" || echo "  could not clone $url"
+  elif [[ $(bare "$(git -C "$dir" remote get-url origin 2>/dev/null)") != "$(bare "$url")" ]]; then
+    echo "  left $dir alone: it is not a clone of $url"
+  elif [[ -n $(git -C "$dir" status --porcelain) ]]; then
+    echo "  left $dir alone: it has local changes"
   else
-    (
-      umask 077
-      cat >"$CONF/pr-review.json" <<JSON
-{
-  "pollMinutes": 10,
-  "perPrMinMinutes": 60,
-  "pruneDays": 7,
-  "model": "opus",
-  "trustedAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
-  "ignoreAuthors": ["coveralls"],
-  "cloudcliUrl": "http://127.0.0.1:3001",
-  "promptFile": null,
-  "secretFiles": ["~/.config/secrets.sh"],
-  "requiredSkills": ["pr-review", "development", "tests", "ponytail:ponytail-review"],
-  "autoPublish": true,
-  "skipLabels": ["go"],
-  "skillsFrom": {},
-  "repos": {
-    "Chaguar/committer": "$HOME/workspace/chaguar-committer",
-    "Chaguar/common": "$HOME/workspace/chaguar-common"
-  },
-  "apiKey": ""
-}
-JSON
-    )
-    echo "  wrote $CONF/pr-review.json"
+    git -C "$dir" pull --quiet --ff-only && ok=1 && echo "  updated $dir to $(git -C "$dir" rev-parse --short HEAD)" || echo "  could not pull $dir"
   fi
-  echo "  next: create an API key in Settings > API & Tokens and put it in $CONF/pr-review.json,"
-  echo "  then enable PR Reviews in Settings > Plugins"
+  # The copy older kits made has the same plugin name, and CloudCLI loads only one of the two.
+  old=$PLUGINS/pr-review
+  if [[ $ok == 1 && -d $old ]]; then
+    if [[ -e $old/.git ]]; then
+      echo "  left $old alone: it is a git checkout; remove it so CloudCLI loads $dir"
+    else
+      rm -rf -- "$old"
+      echo "  removed the old copy $old"
+    fi
+  fi
+  echo "  next: turn PR Reviews off and on in Settings > Plugins; with no config yet, its tab sets one up"
 fi
 
 # --- the Slack report command ------------------------------------------------

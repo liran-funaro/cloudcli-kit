@@ -107,8 +107,7 @@ cd cloudcli-kit
 ~/bin/cloudcli-model-check             says whether the model names still agree
 ~/.claude/skills/reporting-to-slack/   teaches Claude Code sessions to use the Slack command
 ~/.claude-code-ui/plugins/cost/        the Cost tab
-~/.claude-code-ui/plugins/pr-review/   the PR Reviews tab and its poller
-~/.config/cloudcli/pr-review.json      its config (written once, mode 600)
+~/.claude-code-ui/plugins/cloudcli-pr-review/  the PR Reviews tab, a git clone of its repo
 ```
 
 Nothing is restarted, so it is safe while a session runs; reload the browser to see the browser
@@ -200,7 +199,7 @@ rm ~/.config/cloudcli/ide-theme.css         # the stylesheet is un-linked on the
 
 The rest of the [switches](#switches) work the same way. To remove the kit altogether: delete what
 `install.sh` put in `~/bin`, `~/.config/cloudcli`, `~/.claude-code-ui/plugins/cost/` and
-`~/.claude-code-ui/plugins/pr-review/` (plus `~/.local/share/cloudcli-pr-review/`), then reinstall
+`~/.claude-code-ui/plugins/cloudcli-pr-review/` (plus `~/.local/share/cloudcli-pr-review/`), then reinstall
 the package (or copy each `<file>.kitorig` in `dist-server/` back over its file) and start
 `~/.npm-global/bin/cloudcli` directly.
 
@@ -901,420 +900,25 @@ unattended job, an explicit ask), not every mention of Slack.
 
 ## PR Reviews
 
-A plugin tab that reviews other people's open PRs on the repos you watch, so a pending review is
-waiting for you in the morning. It polls GitHub, and for each PR that is new or has changed it
-makes a worktree at the PR head, opens a CloudCLI session in it, and has the agent write a draft.
-The plugin then puts that draft's comments on GitHub as a **pending** review under your account, and
-at the end of the run [publishes it](#publishing) as a comment review, with every AI-written comment
-marked as such. A review of a PR by an outside contributor is held until you press **Publish**. Open
-the session from the tab to talk to the agent, and edit a held draft in GitHub as you like. Your
-edits are kept: the plugin tells yours from the agent's and merges on the next run. The review sessions are listed in the sidebar's [Reviews tab](#the-reviews-tab), not in Conversations.
+A plugin tab that reviews other people's open PRs on the repos you watch: a Claude agent writes
+each review in a CloudCLI session, and the plugin leaves it on GitHub as a comment review under
+your account, with the AI-written text marked. On your own PRs, a fixer session you assign can
+work through the comments in a loop. It lives in its own repo,
+[cloudcli-pr-review](https://github.com/liran-funaro/cloudcli-pr-review), whose README documents it
+in full.
 
-Every finding is a review comment, so nothing meaningful lives only in a summary: on its line, or,
-for a general point, a file-level comment at the top of the most relevant file. A comment on a line
-that isn't in the diff becomes a file-level comment on that file, starting `(line N)`. One on a file
-outside the PR is refused, and the agent's one retry is told to move it to the most relevant file
-in the diff.
+`install.sh` clones that repo into `~/.claude-code-ui/plugins/cloudcli-pr-review/` (`PR_REVIEW_URL`
+names another), as CloudCLI's own install-from-git would, and pulls it on later runs. A clone with
+local changes, or with another remote, is left alone and the installer says so. It removes the copy
+older kits made in `plugins/pr-review/`, since CloudCLI loads only one plugin of a name. The
+installer writes no config: with no `~/.config/cloudcli/pr-review.json`, the tab shows a setup
+view that writes it. A new version loads when you turn PR Reviews off and on in Settings > Plugins.
 
-The agent writes two summaries. The **brief** is for you alone, and never goes to GitHub: what
-the PR does and why, how it is put together and where to start reading, what to look at closely
-when you review it yourself, and what it checked against the `development` and `tests` skills, with
-the commands it ran and their results, or that the run was read-only. The **PR summary** is for the
-author: short, and only what they can act on (what to change, or a decision to make), and only what
-is new since the last published review. It is empty when it would change nothing the author does,
-which is often. GitHub won't set the body of a pending review that has none, and drops an API-set
-body on submit (community discussions #188646, #213043, #213044), so the plugin never writes the
-draft's body: the PR summary becomes the review's body when it is published, passed to the submit
-itself. Both summaries are kept in the plugin's record (`brief.md` and `summary.md`). The chevron left of a
-PR's row opens them, one PR at a time. A pending-review row's detail always says why it is not published:
-`held: …`, `publish failed: …`, `not published: press Publish` (something waits in the draft, as
-after Apply from session, which never publishes), `a draft of yours is open on GitHub`, or `nothing
-published yet: no review of yours on GitHub`. A run that leaves nothing to publish keeps a published
-PR published. The panel holds: "Doubts on your comments" when the agent doubts any of yours
-(see [Publishing](#publishing)), as `path:line: why`, then "In your pending review" while a draft
-waits to be published (each comment's `path:line`, whose it is and its first line), then "For you",
-then "For the PR" with a **Copy**
-button, or "No PR summary needed: the comments say it all".
-
-The tab is a compact list in GitHub's dark colours, one line per PR: a state icon (open, draft,
-merged, closed), the title, its number and author, pills for the priority, `Approved`, the merge
-state, the mode, `imported` and the run status. A blue dot before the title marks a PR the tab's
-badge counts: open, not a draft, and either at `pending-review` (a held review, a failed publish,
-or a draft of yours) or `agent-approved`. That green pill means the agent would approve the PR as
-it stands (its block's `agentApproved`, judged on every run; a block that approves while the draft
-still holds a Minor, Major or Critical finding, the agent's or yours, or while one already published
-is open, on current code, and unanswered by anyone else, is sent back): it never approves on GitHub, and
-neither does the plugin, so the PR waits for your own review and approval. It holds for the commit
-the agent judged, goes when new commits wait for a run, and clears once you approve that commit. The row's actions (Open session, the log, Apply
-from session, Publish, Review now) are in its **⋯** menu on the right, so they take no width; a
-click outside it or Esc closes it. The merge state
-is GitHub's: `needs rebase` (conflicts with the base), `behind base`, `checks failing` or `blocked`,
-and nothing when the PR is clean; GitHub works it out lazily, so a new or just-pushed PR shows its
-state from the next poll. A PR is approved when GitHub's
-review decision says so, or, on a repo whose rules require no review (where that decision is always
-empty), when a reviewer's latest review approves and none asks for changes (one read-only GraphQL
-query per repo per poll). The same query tells a reviewed PR's
-`pending-review` (a draft of yours with something in it is open, or you never submitted a review)
-from `published-review` (no draft is open and you have submitted one); a run that adds comments
-opens a draft, so it is pending again until that draft is published. A re-run that changes only the
-summaries stays published.
-Each repo lists waiting PRs first, then pending-review, published-review, approved, and drafts last.
-Approval and publishing only change the display: new commits or discussion still get reviewed.
-
-Inside each of those groups, the most important PR comes first. The agent ranks every PR it
-reviews by how important its change is, never by the state of the review: `P0` (critical: it fixes
-a security hole, data loss or an outage, unbreaks `main` or a release, or unblocks waiting work),
-`P1` (a core feature or fix on the critical path, or a change much else depends on), `P2` (an
-ordinary feature, fix or improvement) or `P3` (docs, tests only, tooling, cosmetics, or a refactor
-that changes no behaviour), with a one-sentence reason saying what the PR does that makes it that
-important. It judges again when the PR's scope changes. A priority given on an older scale is asked
-for again by a rank turn (below). The priority
-pill comes right after the title (P0 red and P1 orange filled, P2 yellow, P3 muted), and hovering
-it shows the reason (it is the pill's accessible label too, as `P1: <reason>`). An open PR not
-ranked yet shows a dashed `P?`, whose tooltip says whether the agent ranks it shortly or on its next
-review, and goes last in its group. Ties go newest PR first, as GitHub lists them. A merged or
-closed PR keeps its last priority, but that section stays ordered by when it ended.
-
-A PR built on another open PR (it carries that PR's commits, because it was branched off it rather
-than off its base) is not ready for your review: a grey `depends on #N` pill, linked to that PR,
-says so. Such a PR sorts with the drafts, and the badge doesn't count it. The agent still reviews it, but only
-its own commits (the plugin gives it `own.patch`, the diff after the last commit it carries), and
-the review body says the changes from #N are reviewed there. The poll reads each open PR's commits
-(one more field in the query it already makes) and finds the dependency itself, even on a PR of
-yours. Of two PRs that share commits, the one that has all of them, or else the older, is the one
-depended on. When #N is squash-merged the pill turns to `rebase after #N` until the PR no longer
-carries those commits; a rebase, or a merge that puts them on the base, makes it ready.
-
-Next to the priority, an effort pill says how much focus a review of the PR takes, so you can pick
-one to fit your energy: `easy` (green: docs, config, a mechanical change, or a small contained fix),
-`medium` (ordinary focus: logic across a few files, or one new idea) or `hard` (purple: concurrency,
-security, a protocol or storage format, subtle invariants, or a design to judge). The agent judges
-it from how hard the change is to understand and verify, not its size alone, and its one-sentence
-reason is the tooltip. A review block without it is still valid; the rank turn asks for it, as it
-does for a missing priority, so a PR reviewed before the effort existed gets one. It doesn't change
-the order. An open PR with no effort yet shows no pill.
-
-A PR reviewed before the priority existed would wait for new commits or discussion to get one, so
-the plugin asks for it in a **rank turn**: one short message to the PR's existing session, which
-gives the scale from the review prompt and asks for just the `priority` and `priorityWhy` pair,
-judged from the review it already did. It costs one short turn per unranked PR, once. A rank turn
-goes only to a reviewed PR with a session CloudCLI still has and no review due. It runs in the
-PR's own mode, through the same one-at-a-time queue, only when no review is ready to run, and
-the per-PR interval doesn't apply to it. The row shows `running` with `ranking` under it. It prepares nothing,
-writes nothing to GitHub and skips the skill check: only the priority lands on the PR's entry. A bad
-reply is asked once more. A busy session (409) is asked on the next poll, and any other failure
-waits an hour (`rankFailedAt`). A fresh answer without a valid
-priority, or without a brief, counts as bad output, so the agent is asked once more. A block from
-before the priority or the brief existed (a saved answer, or one that **Apply from session** finds)
-still applies, and the PR keeps the priority and the brief it had. A session briefed with the older
-prompt gets the new one in full on its next run, and is told that a point an earlier run put only
-in its summary becomes a comment now.
-
-The tab re-reads the plugin's status every 30 s. **Refresh** polls GitHub now (a poll already in
-progress isn't started twice; the button says `polling…`). Each row's **Review now** queues that PR
-to run next, past the per-PR interval once, and asks the agent even when nothing changed; it is off
-for rows that are running, merged or closed, and the row says `queued` until its run starts. A
-skipped row has **Review anyway** instead (below). It
-also re-runs a PR held by a partial write. A row with an open draft has **Publish** (below). The
-buttons refuse while a `--once` is reviewing.
-
-When you keep talking to the agent in the PR's session and it ends a reply with a new review block,
-the row's **Apply from session** writes that block (the newest one in the transcript) to the
-pending review and says what it applied, or why not, in the row. It never calls the agent. It goes
-through a run's own steps: a fresh read of the PR and the draft, safety rule 2, the same checks
-against the draft, the secret scan, a backup and the change log. It writes nothing when the block
-is the one last applied, fails a check, or edits or removes a comment that changed since the
-agent's last view of the draft (comments carry no edit time, so it compares their text). It is off
-while the row is running, queued, merged, closed or skipped.
-
-A PR that leaves the open list is looked up once (read-only) and shows as `merged` or `closed`.
-Either way the plugin puts it away, once, in order, through the Agent API routes launcher
-[patch 29](#how-the-patching-works) adds:
-
-1. Its sessions, the one it opened and an earlier one it imported (one you started by hand
-   included), move to the repo's clone, as the folder chip would move them.
-2. Its worktree `<clone>.pr-review.<N>` is removed, with the refs it was checked out from
-   (`refs/pr-review/<N>` and `<N>-base`). A worktree with uncommitted work (a change to a tracked
-   file, or an untracked file that isn't the plugin's own `.pr-review/` or
-   `.claude/settings.local.json`) is kept, and the row says `worktree kept: uncommitted changes`.
-   No other worktree is ever touched.
-3. The sessions are archived.
-
-Each step is recorded, so one that fails is retried on a later poll from where it stopped. A PR
-that reopens gets it all back in reverse: the worktree is recreated, each session moves back to
-where it was and is restored, and the PR doesn't run until that is done. `pruneDays` (7) after the
-plugin first saw it end, a PR that is still merged or closed is forgotten: its sessions are removed
-as the sidebar's Delete removes them (transcripts included), its worktree goes unless it holds
-uncommitted work, and its refs, its record in `~/.local/share/cloudcli-pr-review/prs/` and its state
-entry are deleted. Seen again after that, it is a new PR. The tab lists merged and closed PRs from
-every repo in one section at the bottom, newest end first, each with its repo and when it will be
-removed. When a route isn't loaded yet the tab says `patch 29 (archive, move and remove sessions
-through the Agent API) is missing`, and each later poll tries again.
-
-The agent is asked only when something changed. Its last valid answer is kept in the PR's record
-(`answer.json`) until some of it lands on GitHub. So when a run fails after the agent answered (a
-failed write, or a draft you edited during the run), the next run applies that answer without
-asking, as long as the PR head and its discussion are as the agent saw them and the answer still
-validates against the draft as it is then (none of the comments it edits or removes has changed
-since). Otherwise the agent is asked, and told the real reasons. An answer that held a secret is
-never applied: the agent is asked again, told which key. When the plugin restarts during a run (it
-does when you toggle it in Settings > Plugins), the Agent API run goes on inside CloudCLI. The next
-run looks for its answer in the session's transcript (read-only) before asking, and while that
-session is still busy its 409 keeps the PR waiting for a later poll.
-
-The agent reviews with the repo's own `pr-review`, `development` and `tests` skills and
-`ponytail:ponytail-review`, invoked with the Skill tool before it reads the diff, and writes in the
-`pr-review` skill's format: Major 🔴 / Minor 🟡 / Nit 🔵 labels, ✅/⚠️/❌ assessments with **Why:** and
-**Recommendation:**, `suggestion` blocks and `<details>`, "we" language. Its findings from all four,
-ponytail-review's included, are comments, and a comment from a convention names it. The brief has
-`### What it does`, `### How it is built`, `### Look closely at` and `### What I checked` sections.
-The skill's local review document goes to the run's context dir as `PR_<N>_REVIEW.md`. After a valid
-answer, the plugin reads the session's transcript for the Skill calls since its last compaction (a
-skill Claude Code carries over a compaction whole counts too). If one of `requiredSkills` is
-missing, it sends one follow-up in the same session asking the agent to invoke it and revise the
-block. Still missing after that, the review is written anyway and the row says `skills not used: …`;
-with no transcript to read it says `skill check skipped: no transcript`. A repo skill is required
-only where the session's folder has it; a plugin skill (`plugin:name`) always is. A saved answer
-applied without asking the agent is not checked.
-
-Every review can read the other repos of its PR's org (for Chaguar, all its repos that aren't
-archived, a new one included once it exists), at their default branch's tip. They are the plugin's
-own shallow copies in `~/.cache/cloudcli-pr-review/repos/<owner>/<repo>`, never your checkouts,
-refreshed before every run and put back exactly, so nothing a run changed in one outlives it. The
-run's `settings.local.json` opens them as `additionalDirectories` and denies `Edit` and `Write`
-there, and `pr.md` lists each with its commit. A copy that can't be refreshed is left out of that
-run, which goes on without it, and the run's details say so.
-
-Config is `~/.config/cloudcli/pr-review.json` (mode 600, read again on every poll). `install.sh`
-seeds it once and never overwrites it. The tab's **Settings** opens a panel in place of the list
-for the settings below that you'd change: where each repo's review skills come from, publishing,
-the schedule, the trusted associations, and the ignored authors, skipped labels and required
-skills. **Save** checks every value first (one bad value saves nothing and is named in the panel),
-writes them into the file, still mode 600, without touching its other keys, and uses them at once.
-The API key never reaches the page (the panel says only whether it is set), and the repos and
-their clones are shown but changed only in the file. A refresh doesn't redraw over the open panel.
-
-
-| Key | Default |
-|---|---|
-| `repos` | `owner/repo` mapped to your clone, for example `"Chaguar/committer": "~/workspace/chaguar-committer"` |
-| `apiKey` | `""`: create one in Settings > API & Tokens |
-| `cloudcliUrl` | `http://127.0.0.1:3001` |
-| `pollMinutes`, `perPrMinMinutes` | `10`, `60`: the poll interval, and the least time between runs of one PR |
-| `pruneDays` | `7`: how long a merged or closed PR stays before its sessions, worktree and record are removed |
-| `model` | `opus` |
-| `trustedAssociations` | `OWNER`, `MEMBER`, `COLLABORATOR` |
-| `allowAuthors` | `[]`: authors with no commit in the repo yet whose PRs are reviewed anyway (read-only); **Allow** on a row adds one |
-| `ignoreAuthors` | `coveralls` |
-| `promptFile` | `null`: a replacement for [`review-prompt.md`](pr-review/plugin/review-prompt.md) |
-| `secretFiles` | `~/.config/secrets.sh`: `KEY=VALUE` files whose secret-named values join the secret scan |
-| `requiredSkills` | `pr-review`, `development`, `tests`, `ponytail:ponytail-review`: the skills a run checks the agent invoked; `[]` turns the check off |
-| `autoPublish` | `true`: publish a review when it ends, a read-only one too; `false` holds every review for **Publish**. A review of your own PR is always held |
-| `skipLabels` | `["go"]`: repo labels the agent never picks and the plugin never adds (`go`, Dependabot's "Pull requests that update go code", fits every PR of a Go repo) |
-| `skillsFrom` | `{}`: per repo, where the review skills come from: `"base"` (the default, the base branch as it is now) or an open PR's number, such as a PR that updates them (`{"Chaguar/committer": 997}`). Once that PR is no longer open, the base branch is used |
-
-The review skills are every skill in the repo's `.claude/skills` (`pr-review`, `development`,
-`tests`, and those they call, such as `doc-audit`), and a run uses the copy you choose, not the PR's. A PR branched before the skills changed would otherwise
-be reviewed with its own old copy, even after the update merged. For each run the plugin puts that
-copy in place of the PR's in its worktree (`git checkout <ref> -- .claude/skills/<name>`), and
-puts the PR's own back when the run ends, so the worktree is clean between runs. `pr.md` tells the
-agent that `git status` shows them as changed and that they aren't part of the PR. A skill the
-chosen copy lacks stays as the PR has it, and a PR that changes such a skill is still held for
-**Review anyway**. Since the PR's copy of the other skills never loads, a PR that changes only
-them is not held. When a run's skills differ from those of
-the PR's last review, the run's message says so and asks for the whole PR to be reviewed again with
-them. **Review now** on a PR re-runs it that way.
-
-The PR is untrusted input, so:
-
-- **No review for an author who isn't a contributor yet**, unless you allow them. A PR whose
-  author is `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER` or `NONE` (no commit in the repo) and not in
-  `allowAuthors` starts no agent work: no run, no rank turn. Its row says `not a contributor`
-  and has **Allow <author>**. After a confirmation, that adds the author to `allowAuthors` in the
-  config and queues the PR, and their other PRs are queued too. An allowed author's PRs run
-  read-only like any untrusted one, and their reviews publish when they end. A PR reviewed before its author was blocked keeps its review,
-  but its new commits start nothing. Your own PRs never wait, and **Settings > Lists** edits the
-  allowed authors.
-- **Auto mode only for trusted authors.** A PR whose `author_association` is in
-  `trustedAssociations` runs in `auto` (it can build and test); any other runs in `default`, where
-  only reads and your own allow rules run. The worktree's `.claude/settings.local.json` then also
-  denies `Bash`, `WebFetch`, `WebSearch`, `Edit`, `Write` and `NotebookEdit`, so they fail at once
-  instead of waiting on an approval nobody gives. If you continue a read-only session yourself,
-  `Bash` stays denied in that worktree until you edit its `.claude/settings.local.json`.
-- **A PR that touches `.claude` or `.mcp.json` is skipped**, whoever wrote it, because its
-  hooks would run in the session. The check reads the commit checked out in the worktree, before
-  the plugin writes anything there. The row's **Review anyway** overrules it after a confirmation
-  that names the files: the PR is reviewed with its own Claude files, as they are. Later commits
-  run without asking while every Claude file the PR touches stays as you allowed it (the plugin
-  keeps each file's git object id). A push that edits one of them, or touches a new one, is
-  skipped again, naming only those. A worktree held behind by uncommitted changes is always
-  skipped.
-- **The plugin is the only writer to GitHub, and only to its own pending review and the PR's labels.** The agent produces
-  text; it is told never to touch GitHub, and the worktree denies it `gh` (the repos' own
-  `pr-review` skills, which the prompt asks it to use, end by posting with `gh`). The plugin
-  writes the draft's comments, then submits that review as a `COMMENT`, with the agent's text
-  marked (see [Publishing](#publishing)). On a PR's first published review it adds labels: the
-  priority one, unless the PR has one, and those the agent picked from the repo's own. It never approves, requests changes or posts anything else.
-- **A secret scan before every write.** The API key and the `gh` token must not appear in the
-  draft or either summary, nor in the review body and comments a publish posts, nor must the `env` values in `~/.claude/settings.json` and the values in `secretFiles`
-  whose key name contains `TOKEN`, `KEY`, `SECRET`, `PASS`, `CRED`, `AUTH`, `URL` or `HOST` (8
-  characters or more). A hit fails the run as `secret in review (value of <KEY>)`.
-- **The plugin's record of the draft is outside the agent's reach**, in
-  `~/.local/share/cloudcli-pr-review/`, and the worktree denies the agent that directory along
-  with `~/.ssh`, `~/.config`, `~/.claude`, `~/.claude-code-ui` and `~/.cloudcli`. An imported
-  session has no such deny file, so there the scan is the backstop.
-
-To review one PR now, run `node ~/.claude-code-ui/plugins/pr-review/server.mjs --once
-<owner/repo>#<n>`. It needs the config, ignores the per-PR interval, still obeys the skip
-rule, and publishes as a run does. Only one process reviews at a time: `--once` refuses while the plugin's poller runs (turn
-PR Reviews off in Settings > Plugins first), and the poller skips its polls while a `--once` runs.
-
-Checks: `node pr-review/plugin/check.mjs` is offline; `--live` adds read-only calls to GitHub, git
-and the session database; `--dom <jsdom dir>` renders the tab. Any working jsdom install will do.
-
-### The fix loop on your own PRs
-
-On your own PR, the row's ⋯ menu has **Assign fixer…**. It lists your sessions, with sessions in the
-PR's clone first; pick the one that works on the PR, usually the one that opened it. From then on,
-each review of that PR is followed by a request into the fixer's session, sent in `auto` mode and
-never waited on. The reviewer and the fixer talk through the plugin, not through your draft: while
-a fixer is assigned, the reviewer's comments live in the plugin's `loop-draft.json`, and only its
-edits to your own pending comments reach GitHub. Assigning a fixer moves the reviewer's comments
-already in your draft into the loop. The request lists the reviewer's comments and your own pending
-comments. The fixer:
-
-1. makes the simple fixes, then commits and pushes;
-2. hands off with `node ~/.claude-code-ui/plugins/pr-review/handoff.mjs <owner/repo#N> <file>`. The
-   file sorts each comment as `fixed`, `disputed` (with the reason) or `waiting` (with the question
-   for you);
-3. then asks you its questions in plain text and ends its turn.
-
-**External reviewers.** A comment on your PR from anyone else (a review thread, an issue comment or
-a review) starts the review at once, past the hourly limit. The reviewer gives its take on each one
-that still needs a response: a change is needed, or none is, with its case. The fixer gets the
-external reviewer's own words with that take beside them, and decides: it fixes the point or
-answers it without a change, writing the reply for the external reviewer in its hand-off, or leaves
-it waiting for you. The reviewer then judges the fix and the reply, and may send it back. A pending
-reply of your own on an external thread is your answer, and the loop leaves that comment to you.
-
-**When the loop rests** (`fix loop done`, `waiting for you`, paused, or a fixer error), the plugin
-writes your draft once, for you to review: the reviewer's comments still standing, with the fixer's
-question under each one waiting for you, and the fixer's replies, as pending replies on the
-external threads. A reply is marked AI-generated unless the fixer says you gave it the words. An
-external comment that waits for you gets no reply. A reply to an issue comment or a review goes in
-the summary, for the review body. Nothing reaches an external reviewer until you publish. The row
-says how many replies are in your draft, and **Publish replies** in its menu sends them: it takes
-the waiting comments out of the draft, submits the draft (your own comments in it go out too), and
-writes the waiting comments back. The next loop takes the plugin's comments back out of your
-draft; what you edited there stays yours.
-
-The command checks the file at once, adds the commit checked out where it runs, and drops the
-hand-off into `~/.local/share/cloudcli-pr-review/inbox/`. The plugin watches that folder. A
-hand-off starts the PR's next review at once, past the hourly limit; that review gets
-`handoff.md`, removes the comments that are resolved, and leaves the waiting ones. After you answer
-the fixer, it hands off again and the loop picks up.
-
-While a request is out, a push or new discussion starts no review of that PR: the hand-off does.
-The loop stops when nothing actionable is left: `fix loop done`, or `waiting for you: N comments
-need your call`. Waiting for you counts in the badge; a loop that is fixing never does. `fix loop
-done` counts only once GitHub says the PR is approved (yours to merge) or while the fixer's replies
-sit unsent in your draft: otherwise it waits for the external reviewer, not you. A loop that stopped
-starts its round count again when a later review leaves new comments.
-
-While the review runs, a hand-off already in the inbox holds back that review's request: the fixer
-has answered, so its hand-off queues the next review, and the request follows that.
-
-- **Pause.** Five rounds without a step from you pause it (`fix loop paused after 5 rounds`), with
-  **Continue fix loop** in the menu. A hand-off that resolves a comment that was waiting for you
-  starts the count again.
-- **Disputes.** A comment disputed twice and kept by the reviewer becomes yours to decide.
-- **Push not on GitHub.** A hand-off at a commit GitHub doesn't have yet shows `not pushed: <sha>`
-  until the push lands.
-- **Faults.** A busy fixer session (409) gets the request again on a later poll, and a gone one
-  stops the loop with `fixer session not found`. A fixer turn that ends (or that you stop) with no
-  hand-off stops it with `the fixer ended its turn without a hand-off`, so the PR's reviews go on;
-  a hand-off the fixer sends later picks the loop up again. A bad hand-off file goes to `inbox/rejected/`
-  with its error.
-- **What never runs the command.** Review sessions are denied running `handoff.mjs`.
-
-**Unassign fixer** stops the loop, writing what it holds to your draft first.
-
-### Publishing
-
-Your own PRs are reviewed too, as a trusted author's, but their review is only for you: it is
-always held (`held: your own PR, press Publish`), so nothing goes out under your name on your own PR
-unless you press Publish, and an agent-approved one does not count as needing you.
-
-The review goes out under your account, so everything the agent wrote is marked as AI-written:
-
-- each comment or reply the agent wrote starts with the line `<sub>🤖 AI-generated</sub>`, and one
-  of the agent's that you edited with `<sub>🤖 AI-generated, edited by Liran</sub>`, so the author
-  sees it before the text. Your own comments get no mark; context the agent adds under one of
-  yours goes under its own `<sub>🤖 AI-added context:</sub>` line. The agent never writes the mark:
-  the plugin adds it as it writes the draft, so a draft you submit on GitHub yourself is marked too
-  (one written before this gets its marks on its next run, or at Publish). Take a mark off in the
-  draft and it stays off; keep it on a comment you edit and Publish turns it into the "edited by
-  Liran" one. It is never added twice, and a mark at the foot (comments marked before it moved to
-  the top) moves up;
-- a PR summary goes out as the review body, under the line `🤖 This review was written by an AI
-  agent (Claude) and posted automatically from Liran's account. Comments marked 🤖 are
-  AI-generated.`, followed by any body you started by hand. With no PR summary there is no body
-  (your own, if you started one), so a review that only replies to threads posts no empty comment:
-  the marked comments and replies say it all. Should GitHub refuse a comment review without a
-  body, it is sent again with that line.
-
-At the end of a run that wrote the draft, the plugin submits it as a `COMMENT` review, never an
-approval or a change request. A run whose draft has no comments and no PR summary publishes
-nothing. A **read-only** run (an author outside `trustedAssociations`) publishes as a trusted one
-does: the author gate decides who is reviewed at all, and a read-only run has no tools to reach a
-secret with. With `autoPublish` set to `false`, every review is held
-(`held: autoPublish is off, press Publish`). A draft that was open before this change, or that you
-started yourself, is published only when its next run writes it, or when you press **Publish**:
-loading the plugin publishes nothing. **Publish** (POST `/publish`) asks first, naming the PR ("Publish
-this review to GitHub from your account, with the bot marks?"), and goes through the same step as a
-run, without the agent. It is off while the row runs or is queued, and refused for a merged, closed
-or skipped PR.
-
-Your own draft comments sit in the same pending review, so they would go out with it. So every run
-(new commits, new discussion, or **Review now**; your draft never starts one) also audits each of
-your pending comments, in the block's `audit`: **agree** (right and worth posting) or **doubt**
-(wrong, unclear, unverified or contradicted by the code, with a short `why`). An agree may carry
-`context` for the author (evidence, a `file:line`, a failing scenario), which the plugin appends
-under your text as `<sub>🤖 AI-added context:</sub>` and the context, leaving your words as you
-wrote them. Each run replaces it, an agree without one removes it, it is logged in
-`your-comments.log.md` as "AI-added context", and the agent is shown your comments without it.
-A run publishes only when every comment of yours in the draft, as it stands at the publish, has an
-agree from the latest block; otherwise it is held, on a trusted PR too: `held: the agent doubts N of
-your comments`, or `held: N of your comments were not audited` (one you added since, one the agent
-edited, or a block from before the audit). A held draft is `pending-review`, so the dot and the
-badge count it, and the doubts show in the row's summary and the brief. **Publish** ignores the
-audit: you decide. A fresh block needs one verdict for each of your comments it neither edits nor
-removes, or the agent is asked again.
-
-The secret scan runs again over the review body and every comment as they stand just before the
-publish, since your edits since the run are published too. A failed publish loses nothing: the
-draft stays pending as it was, the row says `publish failed: …` with the reason, and **Publish** or
-the next run tries again (a mark that landed before the failure is not added again). Once
-published, the draft is gone from GitHub, so the plugin drops the PR's `posted.json` (the draft as
-it last left it), or the next run would take the agent's published comments for comments you
-deleted. It also clears `summary.md`, so a later block without a PR summary can't post it twice,
-and records `publishedAt` and the review's id on the PR's entry. The row shows `published-review`
-at once, as the next poll does. The next run starts a fresh draft: the prompt tells the agent that
-earlier reviews may be published, that their comments are now in the discussion under your account
-with the 🤖 mark, not to repeat them, and that the PR summary covers only what is new since the last
-published review.
-
-The first published review also labels the PR. Its priority label is `P0` (red), `P1` (orange),
-`P2` (yellow) or `P3` (grey), the tab's pill colours, each with the scale's meaning as its
-description; the plugin creates a missing one in the repo. The other labels are the agent's pick
-from the repo's own (it gets them, with their descriptions, as `labels.md`, without `skipLabels`):
-the PR's kind and the components it touches. A name the repo lacks is dropped; the plugin never creates one. A PR that
-already has a priority label keeps it, so yours or anyone's choice stands, no label is ever removed,
-and the plugin never labels a PR again after that. A failed label leaves the review published (the
-detail says `label failed: …`), and every poll tries again, its error in the tab's banner. Each poll
-also labels any open PR with a published review, yours or the plugin's, that has none from the
-plugin yet. A PR reviewed before labels existed gets them from a rank turn: its session is asked for
-its priority and its labels together, from the repo's list.
+The plugin runs on plain CloudCLI. Four kit patches add the rest: 28 lets the Agent API run in
+auto mode (trusted authors' PRs and the fixer), 29 adds the session archive, move and remove routes
+it uses to put a merged or closed PR away, 30 is the badge on its tab, and 31 is the sidebar's
+[Reviews tab](#the-reviews-tab), which finds review sessions by their `.pr-review.<N>` folder.
+`launcher/pr-review-install-check.sh` proves the install against a temp HOME and a local repo.
 
 ## Checks
 
@@ -1356,7 +960,7 @@ After an upgrade, run them all.
 | cost key order | `node cost/key-check.mjs` |
 | cost number formats | `bash cost/format-check.sh` |
 | Slack command | `notify/test-cloudcli-slack-report` |
-| PR reviews | `node pr-review/plugin/check.mjs [--live] [--dom <jsdom dir>]` |
+| PR Reviews install | `bash launcher/pr-review-install-check.sh` (the plugin's own checks are in [its repo](https://github.com/liran-funaro/cloudcli-pr-review#checks)) |
 | Mac client | `node client/devproxyd-check.mjs` |
 | model names | `cloudcli-model-check --self-check` |
 

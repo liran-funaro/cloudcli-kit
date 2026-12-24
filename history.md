@@ -25,6 +25,7 @@ all), is in git at `2aa4773`: `git show 2aa4773:README.md`.
 | **Upstream's background-task strip** (the purple chips above the transcript) | upstream's own list of running work | Nov 2026 | **Replaced by a kit feature**: the agent map. The theme hides the strip; the export menu beside it stays |
 | **Prices on the pinned model rows**, and a version written by hand | the menu said "Opus 5" while the pin sent 5.5 | Sep 2026 | **Replaced**: the pinned rows are generated from the pin, and carry no price, a hand-kept fact that goes stale |
 | **Guessing a session's permission mode** for autonomy | read a `localStorage` key that never existed | Sep 2026 | **Replaced**: the arming dialog asks, and `--permission` sets it from the CLI |
+| **The PR Reviews plugin's code** (`pr-review/plugin/`), its config seeding, and its specs and plans | the tab that reviews other people's PRs, copied into `plugins/pr-review/` with a config written for one user | Dec 2026 | **Moved to its own repo, [cloudcli-pr-review](https://github.com/liran-funaro/cloudcli-pr-review), made general.** It is configured from its tab now, so `install.sh` clones that repo instead and writes no config. The kit keeps the patches it uses (28 to 31). `git log -- pr-review` has the kit's history of it |
 
 ## Fixes that shaped the current design
 
